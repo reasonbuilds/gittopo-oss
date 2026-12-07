@@ -1,0 +1,31 @@
+{
+  "name": "@gittopo/cli",
+  "version": "0.1.0",
+  "description": "Local CLI for GitTopo architecture mapping, blast-radius simulation, and circular dependency checks.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "gittopo": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && vitest run"
+  },
+  "dependencies": {
+    "@gittopo/analyzer": "workspace:*",
+    "@gittopo/graph-ir": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

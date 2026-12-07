@@ -1,0 +1,33 @@
+{
+  "name": "@gittopo/mcp-local",
+  "version": "0.1.0",
+  "description": "Zero-install local stdio MCP server exposing GitTopo deterministic architecture and blast-radius tools to AI coding agents.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "gittopo-mcp": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@gittopo/analyzer": "workspace:*",
+    "@gittopo/graph-ir": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

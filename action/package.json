@@ -1,0 +1,28 @@
+{
+  "name": "@gittopo/action",
+  "version": "0.1.0",
+  "description": "Zero-trust MIT GitHub Action that parses private repos inside customer CI and uploads sanitized GraphIR metadata via GitHub OIDC.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@gittopo/analyzer": "workspace:*",
+    "@gittopo/graph-ir": "workspace:*",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "@gittopo/graph-ir",
+  "version": "0.1.0",
+  "description": "Versioned GraphIR v1 contract, blast-radius BFS, Tarjan SCC cycles, gravity-sink utility scorer, and L0-L3 semantic zoom projector.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

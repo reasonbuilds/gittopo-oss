@@ -1,0 +1,119 @@
+import type { Directive, HttpMethod } from "@gittopo/graph-ir";
+
+export interface AnalyzeRepositoryOptions {
+  rootDir: string;
+  owner: string;
+  name: string;
+  commitSha: string;
+  defaultBranch?: string;
+  ref?: string;
+  redact?: boolean;
+  maxFiles?: number;
+}
+
+export interface ImportBinding {
+  importedName: string;
+  localName: string;
+  isType: boolean;
+}
+
+export interface ParsedImport {
+  specifier: string;
+  bindings: ImportBinding[];
+  isNamespace: boolean;
+  namespaceLocalName?: string;
+  isSideEffect: boolean;
+  isTypeOnly: boolean;
+  line: number;
+}
+
+export interface ParsedDynamicImport {
+  specifier: string;
+  line: number;
+}
+
+export interface ParsedReExport {
+  specifier: string;
+  exportedName: string;
+  importedName: string;
+  isType: boolean;
+  line: number;
+}
+
+export interface ParsedStarExport {
+  specifier: string;
+  namespaceAlias?: string;
+  isType: boolean;
+  line: number;
+}
+
+export interface ParsedFetchCall {
+  path: string;
+  line: number;
+}
+
+export interface ParsedPrismaCall {
+  modelDelegate: string;
+  operation: string;
+  line: number;
+}
+
+export interface DrizzleForeignKeyRef {
+  columnName: string;
+  targetVarName: string;
+  targetColumn?: string;
+  line: number;
+}
+
+export interface ParsedDrizzleTable {
+  varName: string;
+  tableName: string;
+  dialect: "pg" | "mysql" | "sqlite" | "singlestore";
+  exported: boolean;
+  references: DrizzleForeignKeyRef[];
+  line: number;
+}
+
+export interface ParsedModule {
+  filePath: string;
+  loc: number;
+  directive?: Directive;
+  hasFunctionLevelUseServer: boolean;
+  hasJsx: boolean;
+  hasLocalDeclarations: boolean;
+  definedExports: string[];
+  allExportedSymbols: string[];
+  httpMethods: HttpMethod[];
+  imports: ParsedImport[];
+  dynamicImports: ParsedDynamicImport[];
+  reExports: ParsedReExport[];
+  starExports: ParsedStarExport[];
+  fetchCalls: ParsedFetchCall[];
+  envKeys: string[];
+  prismaCalls: ParsedPrismaCall[];
+  drizzleTables: ParsedDrizzleTable[];
+}
+
+export interface ExtractedTable {
+  id: string;
+  name: string;
+  source: "prisma" | "drizzle" | "sql";
+  filePath: string;
+  modelName?: string;
+  varName?: string;
+}
+
+export interface ExtractedForeignKey {
+  sourceTableId: string;
+  targetTableId: string;
+  symbol: string;
+  line?: number;
+}
+
+export interface ExternalSdkDefinition {
+  id: string;
+  label: string;
+  category: string;
+  packages: ReadonlyArray<string>;
+  prefixes?: ReadonlyArray<string>;
+}

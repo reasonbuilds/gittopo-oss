@@ -1,0 +1,268 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { analyzeRepository } from "@gittopo/analyzer";
+import type { GraphIR } from "@gittopo/graph-ir";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  checkBoundaryHealth,
+  createLocalMcpServer,
+  getArchitectureOverview,
+  getBlastRadius,
+  getPrArchitectureDiff,
+  parseBinArgs,
+  serializeCompactToolOutput,
+  tracePath,
+} from "../src/index.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURE_DIR = path.resolve(__dirname, "../../../fixtures/next-saas-demo");
+
+describe("@gittopo/mcp-local", () => {
+  let fixtureIr: GraphIR;
+
+  beforeAll(async () => {
+    fixtureIr = await analyzeRepository({
+      rootDir: FIXTURE_DIR,
+      owner: "acme",
+      name: "next-saas-demo",
+      commitSha: "abcdef1234567890",
+      defaultBranch: "main",
+    });
+  });
+
+  it("get_architecture_overview projects L0, L1, and domain-focused L2 views with deep-links", () => {
+    const l1 = getArchitectureOverview({ ir: fixtureIr }, { zoom_level: "L1" });
+
+    expect(l1.zoomLevel).toBe("L1");
+    expect(l1.domains.length).toBeGreaterThan(0);
+    expect(l1.externalSdks.some((s) => s.id === "sdk:stripe")).toBe(true);
+    expect(l1.dbTables.length).toBeGreaterThan(0);
+    expect(l1.topSuperEdges.length).toBeGreaterThan(0);
+    expect(l1.utilityCount).toBeGreaterThan(0);
+    expect(l1.canvasUrl).toBe("https://gittopo.com/acme/next-saas-demo?zoom=L1");
+    expect(serializeCompactToolOutput(l1).length).toBeLessThan(8000);
+
+    const l0 = getArchitectureOverview({ ir: fixtureIr }, { zoom_level: "L0" });
+    expect(l0.zoomLevel).toBe("L0");
+    expect(l0.canvasUrl).toBe("https://gittopo.com/acme/next-saas-demo?zoom=L0");
+    expect(serializeCompactToolOutput(l0).length).toBeLessThan(8000);
+
+    const billingDomain = getArchitectureOverview({ ir: fixtureIr }, { domain: "billing" });
+    expect(billingDomain.zoomLevel).toBe("L2");
+    expect(billingDomain.focusDomain).toBe("domain:billing");
+    expect(billingDomain.domainNodes?.length).toBeGreaterThan(0);
+    expect(billingDomain.canvasUrl).toBe(
+      "https://gittopo.com/acme/next-saas-demo?zoom=L2&domain=domain%3Abilling",
+    );
+    expect(serializeCompactToolOutput(billingDomain).length).toBeLessThan(8000);
+  });
+
+  it("get_blast_radius resolves file paths deterministically with risk level, surfaces, hop breakdown, and deep-link", () => {
+    const first = getBlastRadius({ ir: fixtureIr }, { targets: ["lib/billing.ts"], max_hops: 3 });
+    const second = getBlastRadius(
+      { ir: fixtureIr },
+      { targets: ["file:lib/billing.ts"], max_hops: 3 },
+    );
+
+    expect(first).toEqual(second);
+    expect(first.riskLevel).toBe("high");
+    expect(first.targets).toEqual(["file:lib/billing.ts"]);
+    expect(first.unresolvedTargets).toEqual([]);
+    expect(first.impactedRoutes.some((r) => r.id === "file:app/checkout/page.tsx")).toBe(true);
+    expect(first.impactedApiRoutes.some((r) => r.id === "file:app/api/checkout/route.ts")).toBe(
+      true,
+    );
+    expect(first.impactedTables.length).toBeGreaterThan(0);
+    expect(first.impactedExternals.some((s) => s.id === "sdk:stripe")).toBe(true);
+    expect(first.crossedDomains.length).toBeGreaterThanOrEqual(2);
+    expect(first.hopBreakdown["0"]?.[0]?.id).toBe("file:lib/billing.ts");
+    expect(first.hopBreakdown["1"]?.length).toBeGreaterThan(0);
+
+    const parsedUrl = new URL(first.canvasUrl);
+    expect(parsedUrl.origin).toBe("https://gittopo.com");
+    expect(parsedUrl.pathname).toBe("/acme/next-saas-demo");
+    expect(parsedUrl.searchParams.get("focus")).toBe("lib/billing.ts");
+    expect(parsedUrl.searchParams.get("hops")).toBe("3");
+    expect(serializeCompactToolOutput(first).length).toBeLessThan(8000);
+  });
+
+  it("trace_path finds deterministic shortest directed path from checkout to stripe", () => {
+    const trace = tracePath({ ir: fixtureIr }, { from: "checkout", to: "stripe" });
+
+    expect(trace.found).toBe(true);
+    expect(trace.from?.nodeId).toBe("file:app/checkout/page.tsx");
+    expect(trace.to?.nodeId).toBe("sdk:stripe");
+    expect(trace.hopCount).toBe(2);
+    expect(trace.hops).toHaveLength(2);
+    expect(trace.hops[0]).toMatchObject({
+      step: 1,
+      from: "file:app/checkout/page.tsx",
+      to: "file:lib/billing.ts",
+      edgeKind: "import",
+      confidence: "deterministic",
+    });
+    expect(trace.hops[0]?.symbols).toContain("createCheckout");
+    expect(trace.hops[1]).toMatchObject({
+      step: 2,
+      from: "file:lib/billing.ts",
+      to: "sdk:stripe",
+      edgeKind: "sdk_call",
+      confidence: "deterministic",
+    });
+    expect(trace.hops[1]?.symbols).toContain("Stripe");
+    expect(trace.canvasUrl).toContain("https://gittopo.com/acme/next-saas-demo?");
+    expect(serializeCompactToolOutput(trace).length).toBeLessThan(8000);
+  });
+
+  it("get_pr_architecture_diff supports both full base_ir diff and blast-radius-only mode", () => {
+    // Construct a base IR without the cycle-b -> cycle-a edge to simulate PR introducing a cycle
+    const baseIr: GraphIR = {
+      ...fixtureIr,
+      repo: { ...fixtureIr.repo, commitSha: "1111111222222222" },
+      edges: fixtureIr.edges.filter(
+        (e) => !(e.source === "file:lib/cycle-b.ts" && e.target === "file:lib/cycle-a.ts"),
+      ),
+    };
+    baseIr.stats = { ...baseIr.stats, totalEdges: baseIr.edges.length };
+
+    const fullDiff = getPrArchitectureDiff(
+      { ir: fixtureIr },
+      {
+        changed_files: ["lib/cycle-b.ts", "lib/billing.ts"],
+        base_ir: baseIr,
+        pr_number: 42,
+      },
+    );
+
+    expect(fullDiff.mode).toBe("full_diff");
+    expect(fullDiff.riskLevel).toBe("high");
+    expect(fullDiff.shouldComment).toBe(true);
+    expect(fullDiff.introducedCycles).toHaveLength(1);
+    expect(fullDiff.introducedCycles[0]).toEqual(["lib/cycle-a.ts", "lib/cycle-b.ts"]);
+    expect(fullDiff.newCrossDomainEdges.length).toBeGreaterThanOrEqual(1);
+    expect(fullDiff.impactedSurfaces.routes).toContain("app/checkout/page.tsx");
+    expect(fullDiff.prUrl).toBe("https://gittopo.com/acme/next-saas-demo/pull/42");
+    expect(serializeCompactToolOutput(fullDiff).length).toBeLessThan(8000);
+
+    const blastOnly = getPrArchitectureDiff(
+      { ir: fixtureIr },
+      { changed_files: ["lib/billing.ts"] },
+    );
+    expect(blastOnly.mode).toBe("blast_radius_only");
+    expect(blastOnly.riskLevel).toBe("high");
+    expect(blastOnly.impactedSurfaces.externals).toContain("Stripe");
+    expect(serializeCompactToolOutput(blastOnly).length).toBeLessThan(8000);
+  });
+
+  it("check_boundary_health detects cycle-a <-> cycle-b, client-to-server leaks, and top 10 coupled nodes", () => {
+    const health = checkBoundaryHealth({ ir: fixtureIr }, { exclude_utilities: true });
+
+    expect(health.status).toBe("unhealthy");
+    expect(health.cycleCount).toBe(1);
+    expect(health.cycles[0]?.nodes).toEqual(["lib/cycle-a.ts", "lib/cycle-b.ts"]);
+
+    // app/checkout/page.tsx has "use client" and imports lib/billing.ts (non-action server module)
+    expect(health.clientToServerLeakCount).toBeGreaterThanOrEqual(1);
+    expect(
+      health.clientToServerLeaks.some(
+        (leak) => leak.source === "app/checkout/page.tsx" && leak.target === "lib/billing.ts",
+      ),
+    ).toBe(true);
+
+    expect(health.topCoupledNodes.length).toBeGreaterThan(0);
+    expect(health.topCoupledNodes.length).toBeLessThanOrEqual(10);
+    for (let i = 1; i < health.topCoupledNodes.length; i++) {
+      const prev = health.topCoupledNodes[i - 1];
+      const curr = health.topCoupledNodes[i];
+      if (prev && curr) {
+        expect(prev.totalDegree).toBeGreaterThanOrEqual(curr.totalDegree);
+      }
+    }
+    expect(health.canvasUrl).toBe("https://gittopo.com/acme/next-saas-demo?view=health");
+    expect(serializeCompactToolOutput(health).length).toBeLessThan(8000);
+  });
+
+  it("wires all 5 tools onto McpServer and responds cleanly over MCP transport", async () => {
+    const server = createLocalMcpServer({ ir: fixtureIr });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const listed = await client.listTools();
+      const names = listed.tools.map((t) => t.name).sort();
+      expect(names).toEqual([
+        "check_boundary_health",
+        "get_architecture_overview",
+        "get_blast_radius",
+        "get_pr_architecture_diff",
+        "trace_path",
+      ]);
+
+      const callResults = await Promise.all([
+        client.callTool({ name: "get_architecture_overview", arguments: { zoom_level: "L1" } }),
+        client.callTool({
+          name: "get_blast_radius",
+          arguments: { targets: ["lib/billing.ts"], max_hops: 2 },
+        }),
+        client.callTool({
+          name: "trace_path",
+          arguments: { from: "app/checkout/page.tsx", to: "sdk:stripe" },
+        }),
+        client.callTool({
+          name: "get_pr_architecture_diff",
+          arguments: { changed_files: ["lib/billing.ts"], pr_number: 7 },
+        }),
+        client.callTool({
+          name: "check_boundary_health",
+          arguments: { exclude_utilities: true },
+        }),
+      ]);
+
+      for (const res of callResults) {
+        const content = res.content as Array<{ type: string; text?: string }>;
+        expect(content[0]?.type).toBe("text");
+        const text = content[0]?.text ?? "";
+        expect(text.length).toBeGreaterThan(20);
+        expect(text.length).toBeLessThan(8000);
+        const parsed = JSON.parse(text) as { canvasUrl?: string };
+        expect(parsed.canvasUrl).toContain("https://gittopo.com/acme/next-saas-demo");
+      }
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it("handles unresolved targets, missing trace paths, and strict output compaction", () => {
+    const missingTrace = tracePath({ ir: fixtureIr }, { from: "sdk:stripe", to: "checkout" });
+    expect(missingTrace.found).toBe(false);
+    expect(missingTrace.hopCount).toBeNull();
+    expect(missingTrace.hops).toEqual([]);
+    expect(missingTrace.reason).toContain("No directed path");
+
+    const unknownBlast = getBlastRadius(
+      { ir: fixtureIr },
+      { targets: ["nonexistent/file.ts"], max_hops: 2 },
+    );
+    expect(unknownBlast.targets).toEqual([]);
+    expect(unknownBlast.unresolvedTargets).toEqual(["nonexistent/file.ts"]);
+
+    const oversized = { data: "x".repeat(20_000) };
+    const compacted = serializeCompactToolOutput(oversized, 1000);
+    expect(compacted.length).toBeLessThanOrEqual(1000);
+    expect(JSON.parse(compacted).truncated).toBe(true);
+  });
+
+  it("parses bin CLI arguments cleanly", () => {
+    const parsedDir = parseBinArgs(["--dir", "./repo", "--base-url", "https://custom.example"]);
+    expect(parsedDir.dir).toBe("./repo");
+    expect(parsedDir.baseUrl).toBe("https://custom.example");
+    expect(parsedDir.help).toBe(false);
+
+    const parsedIr = parseBinArgs(["--ir", "./graph.json"]);
+    expect(parsedIr.irPath).toBe("./graph.json");
+  });
+});

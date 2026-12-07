@@ -1,0 +1,52 @@
+name: "GitTopo Zero-Trust Architecture Sync"
+description: "Analyze your repository inside CI with zero source code egress and upload sanitized GraphIR metadata via GitHub OIDC."
+author: "GitTopo"
+branding:
+  icon: "git-branch"
+  color: "blue"
+
+inputs:
+  working-directory:
+    description: "Directory inside the workspace to analyze."
+    required: false
+    default: "."
+  api-url:
+    description: "GitTopo Cloud ingest API base URL."
+    required: false
+    default: "https://api.gittopo.com"
+  audience:
+    description: "OIDC audience requested from GitHub Actions."
+    required: false
+    default: "https://api.gittopo.com"
+  redact:
+    description: "Hash file paths and internal symbol names with a salted SHA-256 redactor before egress."
+    required: false
+    default: "false"
+  dry-run:
+    description: "Analyze and verify zero-source-code egress offline without requesting OIDC or uploading."
+    required: false
+    default: "false"
+  fail-on-cycles:
+    description: "Exit non-zero if circular dependencies are detected."
+    required: false
+    default: "false"
+  out-file:
+    description: "Optional path to write the generated GraphIR artifact (.json or .json.gz)."
+    required: false
+    default: ""
+
+outputs:
+  node-count:
+    description: "Total nodes in the generated GraphIR."
+  edge-count:
+    description: "Total edges in the generated GraphIR."
+  cycle-count:
+    description: "Number of circular dependency SCCs detected."
+  risk-level:
+    description: "Computed architecture risk level (low, medium, high)."
+  map-url:
+    description: "Clickable GitTopo interactive map URL for this repository commit."
+
+runs:
+  using: "node20"
+  main: "dist/main.js"

@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import {
+  GRAPH_IR_SCHEMA_VERSION,
+  assertZeroSourceCodeEgress,
+  canonicalizeGraphIR,
+  parseGraphIR,
+} from "../src/index.js";
+
+function makeValidIR() {
+  return {
+    schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+    repo: {
+      owner: "acme",
+      name: "shop",
+      commitSha: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      defaultBranch: "main",
+    },
+    generatedAt: "2026-12-06T21:00:00.000Z",
+    analyzerVersion: "0.1.0",
+    redacted: false,
+    stats: {
+      totalFiles: 2,
+      totalNodes: 2,
+      totalEdges: 1,
+      truncated: false,
+    },
+    domains: [
+      {
+        id: "domain:billing",
+        label: "Billing",
+        lane: "api" as const,
+        nodeCount: 2,
+      },
+    ],
+    nodes: [
+      {
+        id: "sdk:stripe",
+        label: "Stripe",
+        kind: "external_sdk" as const,
+        lane: "external" as const,
+        exportedSymbols: [],
+      },
+      {
+        id: "file:app/api/checkout/route.ts",
+        label: "checkout/route.ts",
+        kind: "api_route" as const,
+        lane: "api" as const,
+        filePath: "app/api/checkout/route.ts",
+        domainId: "domain:billing",
+        exportedSymbols: ["POST", "GET"],
+        httpMethods: ["POST", "GET"] as const,
+        loc: 42,
+      },
+    ],
+    edges: [
+      {
+        id: "file:app/api/checkout/route.ts->sdk:stripe:sdk_call",
+        source: "file:app/api/checkout/route.ts",
+        target: "sdk:stripe",
+        kind: "sdk_call" as const,
+        confidence: "deterministic" as const,
+        symbols: ["Stripe", "checkout"],
+        line: 18,
+      },
+    ],
+  };
+}
+
+describe("GraphIR boundary validation and zero-trust guard", () => {
+  it("parses a valid GraphIR v1 payload", () => {
+    const parsed = parseGraphIR(makeValidIR());
+
+    expect(parsed.schemaVersion).toBe("1.0.0");
+    expect(parsed.nodes).toHaveLength(2);
+    expect(parsed.edges).toHaveLength(1);
+  });
+
+  it("rejects dangling edges that reference nonexistent nodes", () => {
+    const invalid = makeValidIR();
+    invalid.edges.push({
+      id: "file:app/api/checkout/route.ts->file:missing.ts:import",
+      source: "file:app/api/checkout/route.ts",
+      target: "file:missing.ts",
+      kind: "import",
+      confidence: "deterministic",
+      symbols: ["missing"],
+      line: 3,
+    });
+
+    expect(() => parseGraphIR(invalid)).toThrow(/dangling edge/i);
+  });
+
+  it("rejects duplicate node IDs", () => {
+    const invalid = makeValidIR();
+    const first = invalid.nodes[0];
+    if (!first) throw new Error("expected fixture node");
+    invalid.nodes.push({ ...first });
+
+    expect(() => parseGraphIR(invalid)).toThrow(/duplicate node/i);
+  });
+
+  it("rejects payloads containing forbidden source code body fields", () => {
+    const leaked = makeValidIR() as Record<string, unknown>;
+    const nodes = leaked.nodes as Array<Record<string, unknown>>;
+    nodes[0] = { ...nodes[0], sourceCode: "export function secret() { return 42; }" };
+
+    expect(() => assertZeroSourceCodeEgress(leaked)).toThrow(/forbidden key/i);
+    expect(() => parseGraphIR(leaked)).toThrow();
+  });
+
+  it("rejects payloads containing live API secret patterns", () => {
+    const leaked = makeValidIR();
+    const first = leaked.nodes[0];
+    if (!first) throw new Error("expected fixture node");
+    first.label = ["sk", "live", "51N9xYzAbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+
+    expect(() => assertZeroSourceCodeEgress(leaked)).toThrow(/secret pattern/i);
+    expect(() => parseGraphIR(leaked)).toThrow(/secret pattern/i);
+  });
+
+  it("canonicalizes nodes, edges, domains, and symbols deterministically", () => {
+    const input = parseGraphIR(makeValidIR());
+    const canonical = canonicalizeGraphIR(input);
+
+    expect(canonical.nodes.map((n) => n.id)).toEqual([
+      "file:app/api/checkout/route.ts",
+      "sdk:stripe",
+    ]);
+    expect(canonical.nodes[0]?.exportedSymbols).toEqual(["GET", "POST"]);
+    expect(canonical.edges[0]?.symbols).toEqual(["Stripe", "checkout"]);
+  });
+});

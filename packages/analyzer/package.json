@@ -1,0 +1,30 @@
+{
+  "name": "@gittopo/analyzer",
+  "version": "0.1.0",
+  "description": "Deterministic Oxc, Prisma, Drizzle, and SQL codebase analyzer producing GraphIR v1 payloads.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@gittopo/graph-ir": "workspace:*",
+    "@mrleebo/prisma-ast": "^0.16.0",
+    "oxc-parser": "^0.161.0",
+    "oxc-resolver": "^11.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

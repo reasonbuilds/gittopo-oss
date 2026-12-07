@@ -1,0 +1,250 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+import {
+  GraphIRValidationError,
+  assertZeroSourceCodeEgress,
+  parseGraphIR,
+} from "@gittopo/graph-ir";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  OidcTokenError,
+  prepareUploadPayload,
+  readActionOptionsFromEnv,
+  requestGitHubOidcToken,
+  runMain,
+  runZeroTrustAction,
+} from "../src/index.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURE_DIR = path.resolve(__dirname, "../../fixtures/next-saas-demo");
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-action-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("@gittopo/action", () => {
+  it("enforces zero-source-code egress and hard-fails on forbidden keys or leaked secrets", () => {
+    expect(() =>
+      prepareUploadPayload({
+        sourceCode: "export const secret = 1;",
+      }),
+    ).toThrow(GraphIRValidationError);
+
+    expect(() =>
+      prepareUploadPayload({
+        notes: ["sk", "live", "51AbCdEfGhIjKlMnOpQrStUvWxYz"].join("_"),
+      }),
+    ).toThrow(GraphIRValidationError);
+  });
+
+  it("exchanges GitHub OIDC token and uploads gzipped sanitized GraphIR with zero source code", async () => {
+    const tmpDir = await makeTempDir();
+    const outputFile = path.join(tmpDir, "github_output.txt");
+    const summaryFile = path.join(tmpDir, "github_summary.md");
+
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fakeFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requests.push({ url, init });
+
+      if (url.startsWith("https://token.actions.githubusercontent.com/oidc")) {
+        return new Response(JSON.stringify({ value: "signed.oidc.jwt.token" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url === "https://api.gittopo.com/v1/oidc/upload") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            mapUrl: "https://gittopo.com/acme/next-saas-demo?run=run_123",
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const result = await runZeroTrustAction({
+      workingDirectory: FIXTURE_DIR,
+      owner: "acme",
+      name: "next-saas-demo",
+      commitSha: "abcdef1234567890",
+      defaultBranch: "main",
+      apiUrl: "https://api.gittopo.com",
+      audience: "https://api.gittopo.com",
+      oidcRequestUrl: "https://token.actions.githubusercontent.com/oidc?existing=1",
+      oidcRequestToken: "gh-actions-request-token",
+      githubOutputPath: outputFile,
+      stepSummaryPath: summaryFile,
+      fetchImpl: fakeFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(result.uploaded).toBe(true);
+    expect(result.outputs.nodeCount).toBeGreaterThan(10);
+    expect(result.outputs.edgeCount).toBeGreaterThan(10);
+    expect(result.outputs.cycleCount).toBe(1);
+    expect(result.outputs.riskLevel).toBe("high");
+    expect(result.outputs.mapUrl).toBe("https://gittopo.com/acme/next-saas-demo?run=run_123");
+
+    // Verify OIDC request
+    expect(requests).toHaveLength(2);
+    const oidcReq = requests[0];
+    expect(oidcReq?.url).toContain("audience=https%3A%2F%2Fapi.gittopo.com");
+    const oidcHeaders = new Headers(oidcReq?.init?.headers);
+    expect(oidcHeaders.get("authorization")).toBe("Bearer gh-actions-request-token");
+
+    // Verify gzipped GraphIR upload
+    const uploadReq = requests[1];
+    expect(uploadReq?.url).toBe("https://api.gittopo.com/v1/oidc/upload");
+    expect(uploadReq?.init?.method).toBe("POST");
+    const uploadHeaders = new Headers(uploadReq?.init?.headers);
+    expect(uploadHeaders.get("authorization")).toBe("Bearer signed.oidc.jwt.token");
+    expect(uploadHeaders.get("content-encoding")).toBe("gzip");
+    expect(uploadHeaders.get("content-type")).toBe("application/json");
+
+    const bodyBytes = uploadReq?.init?.body as Uint8Array;
+    const gunzippedText = gunzipSync(Buffer.from(bodyBytes)).toString("utf8");
+    const uploadedIr = parseGraphIR(JSON.parse(gunzippedText));
+    assertZeroSourceCodeEgress(uploadedIr);
+
+    // Zero source code bodies in uploaded payload
+    expect(gunzippedText).not.toContain("handleCheckout");
+    expect(gunzippedText).not.toContain("stripe.checkout.sessions.create");
+    expect(gunzippedText).not.toContain("return Response.json");
+
+    // Verify GitHub outputs and Step Summary written
+    const outputsRaw = await readFile(outputFile, "utf8");
+    expect(outputsRaw).toContain(`node-count=${result.outputs.nodeCount}`);
+    expect(outputsRaw).toContain("cycle-count=1");
+    expect(outputsRaw).toContain("map-url=https://gittopo.com/acme/next-saas-demo?run=run_123");
+
+    const summaryRaw = await readFile(summaryFile, "utf8");
+    expect(summaryRaw).toContain("## GitTopo Zero-Trust Architecture Sync");
+    expect(summaryRaw).toContain("lib/cycle-a.ts");
+  });
+
+  it("supports dryRun offline mode and writes --out-file without calling fetch", async () => {
+    const tmpDir = await makeTempDir();
+    const outPath = path.join(tmpDir, "artifacts/graph.json");
+    const fakeFetch = vi.fn();
+
+    const result = await runZeroTrustAction({
+      workingDirectory: FIXTURE_DIR,
+      owner: "acme",
+      name: "next-saas-demo",
+      commitSha: "1234567890abcdef",
+      dryRun: true,
+      outFile: outPath,
+      fetchImpl: fakeFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.uploaded).toBe(false);
+    expect(result.dryRun).toBe(true);
+    expect(fakeFetch).not.toHaveBeenCalled();
+
+    const written = JSON.parse(await readFile(outPath, "utf8"));
+    const parsed = parseGraphIR(written);
+    expect(parsed.repo.owner).toBe("acme");
+    expect(result.stepSummary).toContain("DRY RUN");
+  });
+
+  it("redacts file paths and internal symbol names when redact is enabled", async () => {
+    const result = await runZeroTrustAction({
+      workingDirectory: FIXTURE_DIR,
+      owner: "acme",
+      name: "next-saas-demo",
+      commitSha: "1234567890abcdef",
+      redact: true,
+      dryRun: true,
+    });
+
+    expect(result.redacted).toBe(true);
+    expect(result.ir.redacted).toBe(true);
+    const serialized = JSON.stringify(result.ir);
+    expect(serialized).not.toContain("lib/billing.ts");
+    expect(serialized).not.toContain("app/checkout/page.tsx");
+    expect(serialized).not.toContain("createCheckout");
+    const fileNodes = result.ir.nodes.filter((n) => n.id.startsWith("file:"));
+    expect(fileNodes.length).toBeGreaterThan(0);
+    for (const node of fileNodes) {
+      expect(node.filePath?.startsWith("redacted/")).toBe(true);
+    }
+  });
+
+  it("fails with exitCode 1 when failOnCycles is enabled and cycles exist", async () => {
+    const result = await runZeroTrustAction({
+      workingDirectory: FIXTURE_DIR,
+      owner: "acme",
+      name: "next-saas-demo",
+      commitSha: "1234567890abcdef",
+      dryRun: true,
+      failOnCycles: true,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(result.outputs.cycleCount).toBe(1);
+    expect(result.outputs.riskLevel).toBe("high");
+    expect(result.failureReason).toContain("Circular dependencies detected");
+    expect(result.stepSummary).toContain("FAILED");
+  });
+
+  it("throws actionable OidcTokenError when OIDC env credentials are missing", async () => {
+    await expect(
+      requestGitHubOidcToken({
+        requestUrl: "",
+        requestToken: "",
+        audience: "https://api.gittopo.com",
+      }),
+    ).rejects.toThrow(OidcTokenError);
+  });
+
+  it("reads INPUT_* and GITHUB_* environment variables in runMain", async () => {
+    const env: NodeJS.ProcessEnv = {
+      "INPUT_WORKING-DIRECTORY": FIXTURE_DIR,
+      "INPUT_DRY-RUN": "true",
+      "INPUT_FAIL-ON-CYCLES": "false",
+      INPUT_REDACT: "true",
+      GITHUB_REPOSITORY: "octocat/demo-app",
+      GITHUB_SHA: "deadbeef12345678",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_REF_NAME: "main",
+    };
+
+    const options = readActionOptionsFromEnv(env);
+    expect(options.owner).toBe("octocat");
+    expect(options.name).toBe("demo-app");
+    expect(options.dryRun).toBe(true);
+    expect(options.redact).toBe(true);
+
+    const result = await runMain(env);
+    expect(result.ok).toBe(true);
+    expect(result.redacted).toBe(true);
+    expect(result.uploaded).toBe(false);
+  });
+});

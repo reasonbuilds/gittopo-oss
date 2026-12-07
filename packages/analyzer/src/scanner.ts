@@ -1,0 +1,121 @@
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".output",
+  "dist",
+  "build",
+  "out",
+  ".turbo",
+  "coverage",
+  ".vercel",
+  ".cache",
+  ".pnpm-store",
+  ".yarn",
+  "vendor",
+  "__pycache__",
+  ".venv",
+]);
+
+const CODE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
+
+export interface ScannedRepository {
+  codeFiles: string[];
+  prismaFiles: string[];
+  sqlFiles: string[];
+  packageJsonFiles: string[];
+  totalFilesDiscovered: number;
+  truncated: boolean;
+}
+
+function compareLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function toPosixPath(relPath: string): string {
+  return relPath.split(path.sep).join("/");
+}
+
+export function isSupportedCodeFile(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
+    return false;
+  }
+  const ext = path.extname(lower);
+  return CODE_EXTENSIONS.has(ext);
+}
+
+export async function scanRepositoryFiles(
+  rootDir: string,
+  maxFiles = 5000,
+): Promise<ScannedRepository> {
+  const resolvedRoot = path.resolve(rootDir);
+  const codeFiles: string[] = [];
+  const prismaFiles: string[] = [];
+  const sqlFiles: string[] = [];
+  const packageJsonFiles: string[] = [];
+
+  async function walk(currentDir: string): Promise<void> {
+    const entries = await readdir(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => compareLex(a.name, b.name));
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name)) {
+          continue;
+        }
+        await walk(fullPath);
+        continue;
+      }
+
+      if (!entry.isFile()) {
+        continue;
+      }
+
+      const rel = toPosixPath(path.relative(resolvedRoot, fullPath));
+      if (entry.name === "package.json") {
+        packageJsonFiles.push(rel);
+      } else if (entry.name.endsWith(".prisma")) {
+        prismaFiles.push(rel);
+      } else if (entry.name.endsWith(".sql")) {
+        sqlFiles.push(rel);
+      } else if (isSupportedCodeFile(rel)) {
+        codeFiles.push(rel);
+      }
+    }
+  }
+
+  await walk(resolvedRoot);
+
+  codeFiles.sort(compareLex);
+  prismaFiles.sort(compareLex);
+  sqlFiles.sort(compareLex);
+  packageJsonFiles.sort(compareLex);
+
+  const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
+  let truncated = false;
+
+  if (maxFiles > 0 && codeFiles.length > maxFiles) {
+    codeFiles.splice(maxFiles);
+    truncated = true;
+  }
+
+  return {
+    codeFiles,
+    prismaFiles,
+    sqlFiles,
+    packageJsonFiles,
+    totalFilesDiscovered,
+    truncated,
+  };
+}

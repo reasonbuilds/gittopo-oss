@@ -1,0 +1,67 @@
+import { z } from "zod";
+
+export interface GitHubOidcTokenOptions {
+  requestUrl: string;
+  requestToken: string;
+  audience: string;
+  fetchImpl?: typeof fetch;
+}
+
+const GitHubOidcResponseSchema = z.object({
+  value: z.string().min(1),
+});
+
+export class OidcTokenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OidcTokenError";
+  }
+}
+
+export async function requestGitHubOidcToken(options: GitHubOidcTokenOptions): Promise<string> {
+  const requestUrl = options.requestUrl.trim();
+  const requestToken = options.requestToken.trim();
+  const audience = options.audience.trim();
+
+  if (!requestUrl || !requestToken) {
+    throw new OidcTokenError(
+      "Missing ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN. Ensure your GitHub Actions workflow grants `permissions: { id-token: write }`.",
+    );
+  }
+  if (!audience) {
+    throw new OidcTokenError("OIDC audience must be a non-empty string.");
+  }
+
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(requestUrl);
+  } catch {
+    throw new OidcTokenError(`Invalid ACTIONS_ID_TOKEN_REQUEST_URL: "${requestUrl}"`);
+  }
+  targetUrl.searchParams.set("audience", audience);
+
+  const fetchFn = options.fetchImpl ?? fetch;
+  const response = await fetchFn(targetUrl.toString(), {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${requestToken}`,
+      Accept: "application/json; api-version=2.0",
+      "User-Agent": "gittopo-action/0.1.0",
+    },
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new OidcTokenError(
+      `GitHub OIDC token request failed with HTTP ${response.status}${errorText ? `: ${errorText.slice(0, 200)}` : ""}`,
+    );
+  }
+
+  const json: unknown = await response.json();
+  const parsed = GitHubOidcResponseSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new OidcTokenError("GitHub OIDC token endpoint returned an unexpected payload.");
+  }
+
+  return parsed.data.value;
+}

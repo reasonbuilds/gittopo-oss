@@ -1,0 +1,227 @@
+# GitTopo
+
+**Google Maps for any codebase — deterministic Oxc AST, semantic zoom, zero LLM edge hallucinations, live PR blast radius & MCP.**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/reasonbuilds/gittopo-oss/actions/workflows/ci.yml/badge.svg)](https://github.com/reasonbuilds/gittopo-oss/actions/workflows/ci.yml)
+[![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org)
+[![GraphIR v1](https://img.shields.io/badge/GraphIR-v1-6366f1.svg)](packages/graph-ir)
+
+GitTopo turns any TypeScript, JavaScript, or Next.js repository into a deterministic architectural map you can zoom like Google Maps, query from AI coding agents over MCP, and diff on every pull request—without uploading a single line of private source code.
+
+- **Zero hallucinated edges:** Every import, route, API endpoint, server action, Prisma/Drizzle/SQL table, and external SDK dependency is extracted deterministically with `oxc-parser` + `oxc-resolver`.
+- **Google-Maps semantic zoom (`L0`–`L3`):** Enforces a hard `<= 150` mounted node budget with gravity-sink utility demotion (`cn`, `logger`, `env`), eliminating hairball diagrams on 50k+ LOC monorepos.
+- **Deterministic PR blast radius & cycle detection:** N-hop upstream/downstream BFS impact analysis and Tarjan SCC circular dependency checks run locally, in CI, or on GitHub PRs.
+- **Zero-trust private CI:** Run the MIT GitHub Action inside your own runner—`0 bytes` of source code leave your environment, and only sanitized `GraphIR` metadata is uploaded via short-lived GitHub OIDC.
+
+---
+
+## Instant URL-Swap Demo
+
+Swap `github.com` for **`gittopo.com`** on any public repository or pull request:
+
+| GitHub URL | GitTopo Interactive Map |
+| --- | --- |
+| `github.com/dubinc/dub` | **`gittopo.com/dubinc/dub`** |
+| `github.com/vercel/ai` | **`gittopo.com/vercel/ai`** |
+| `github.com/owner/repo/pull/123` | **`gittopo.com/owner/repo/pull/123`** |
+
+Add a live architecture map badge to your README:
+
+```markdown
+[![Architecture Map](https://gittopo.com/api/badge/<owner>/<repo>)](https://gittopo.com/<owner>/<repo>)
+```
+
+---
+
+## Zero-Install CLI (`@gittopo/cli`)
+
+Analyze any local repository, simulate blast radius before opening a PR, or gate CI on circular dependencies:
+
+```bash
+# 1. Extract deterministic GraphIR v1 JSON (zero source code bodies)
+npx @gittopo/cli analyze . --out gittopo.graph.json
+
+# Preview sanitized payload without writing to disk (or hash paths with --redact)
+npx @gittopo/cli analyze . --dry-run --redact
+
+# 2. Compute N-hop upstream/downstream blast radius for changed files
+npx @gittopo/cli blast gittopo.graph.json \
+  --changed src/lib/auth.ts,src/db/schema.ts \
+  --hops 3
+
+# 3. Check domain boundary health & fail CI if circular dependencies exist
+npx @gittopo/cli check . --fail-on-cycles
+```
+
+---
+
+## MCP Setup for Coding Agents (`gittopo-mcp`)
+
+Give Claude Code, Cursor, or Antigravity deterministic architectural awareness instead of grepping blindly across hundreds of files. `@gittopo/mcp-local` runs locally over `stdio` and caps every tool response for clean context budgets.
+
+### Claude Code
+
+```bash
+claude mcp add gittopo -- npx -y @gittopo/mcp-local --dir .
+```
+
+Or check `.mcp.json` into your repository:
+
+```json
+{
+  "mcpServers": {
+    "gittopo": {
+      "command": "npx",
+      "args": ["-y", "@gittopo/mcp-local", "--dir", "."]
+    }
+  }
+}
+```
+
+### Cursor
+
+Add to `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "gittopo": {
+      "command": "npx",
+      "args": ["-y", "@gittopo/mcp-local", "--dir", "."]
+    }
+  }
+}
+```
+
+### Antigravity
+
+Add to your Antigravity MCP config (`~/.gemini/antigravity/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "gittopo": {
+      "command": "npx",
+      "args": ["-y", "@gittopo/mcp-local", "--dir", "."]
+    }
+  }
+}
+```
+
+> **Pre-built graph mode:** Pass `--ir gittopo.graph.json` instead of `--dir .` to skip startup analysis on large monorepos.
+
+### Available MCP Tools
+
+| Tool | What it answers deterministically |
+| --- | --- |
+| `get_architecture_overview` | L0/L1/L2 semantic-zoom domains, DB tables, external SDKs, top super-edges, and canvas deep-link |
+| `get_blast_radius` | N-hop impacted routes, API endpoints, server actions, DB tables, SDKs, and risk level for target files |
+| `trace_path` | Shortest directed BFS dependency path between any two files, routes, tables, or SDKs with imported symbols |
+| `get_pr_architecture_diff` | Full GraphIR diff or blast-radius report for PR changed files, introduced cycles, and new cross-domain edges |
+| `check_boundary_health` | Tarjan SCC circular dependencies, `'use client'` → server/DB leaks, and top 10 highest-coupling nodes |
+
+---
+
+## Zero-Trust GitHub Action (`0 bytes` of source code uploaded)
+
+For private repositories, AST parsing runs **inside your own GitHub Actions runner**. GitTopo validates `assertZeroSourceCodeEgress(ir)` before any network call and authenticates using a short-lived **GitHub OIDC JWT**—no static API keys, no source code egress.
+
+Create `.github/workflows/gittopo.yml`:
+
+```yaml
+name: GitTopo Architecture Sync
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write # Required for keyless GitHub OIDC auth
+
+jobs:
+  architecture-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Analyze & Sync Sanitized GraphIR
+        id: gittopo
+        uses: reasonbuilds/gittopo-oss/action@v1
+        with:
+          working-directory: "."
+          redact: "false" # Set "true" to SHA-256 hash file paths & symbol names
+          fail-on-cycles: "false" # Set "true" to gate PRs on circular dependencies
+          dry-run: "false" # Set "true" to audit payload offline with zero network calls
+```
+
+**Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
+
+---
+
+## Architecture
+
+```text
+  Source Repo (JS/TS/Next.js + Prisma/Drizzle/SQL + SDKs)
+                         │
+                         ▼
+         @gittopo/analyzer (oxc-parser + oxc-resolver)
+                         │  zero source bodies (assertZeroSourceCodeEgress)
+                         ▼
+         @gittopo/graph-ir (GraphIR v1 Zod Schema)
+         ├─ Semantic Zoom Projector (L0–L3, <= 150 mounted nodes)
+         ├─ Gravity-Sink Utility Demotion (high in-degree utils -> dock)
+         ├─ N-Hop Blast-Radius BFS + PR Architecture Diff
+         └─ Tarjan SCC Cycle Detection
+                         │
+       ┌─────────────────┼─────────────────┬──────────────────────┐
+       ▼                 ▼                 ▼                      ▼
+  @gittopo/cli    @gittopo/mcp-local  @gittopo/action     GitTopo Cloud
+  (local CLI)     (stdio MCP server)  (Zero-Trust OIDC)   (gittopo.com)
+```
+
+### Packages
+
+| Package | Description |
+| --- | --- |
+| [`@gittopo/graph-ir`](packages/graph-ir) | Versioned GraphIR v1 Zod contract, zero-egress validator, N-hop blast-radius BFS, PR architecture diff, Tarjan SCC cycle detection, gravity-sink scorer, and L0–L3 semantic zoom projector. |
+| [`@gittopo/analyzer`](packages/analyzer) | Fast Oxc AST extractor for JS/TS/Next.js App & Pages Router, Prisma/Drizzle/SQL tables, external SDKs, and salted SHA-256 path/symbol redaction. |
+| [`@gittopo/cli`](packages/cli) | Zero-install CLI (`gittopo analyze`, `gittopo blast`, `gittopo check`). |
+| [`@gittopo/mcp-local`](packages/mcp-local) | Local stdio MCP server (`gittopo-mcp`) exposing 5 deterministic architecture tools to AI coding agents. |
+| [`@gittopo/action`](action) | Zero-trust GitHub Action that parses inside CI and uploads sanitized GraphIR via GitHub OIDC. |
+
+---
+
+## Open-Source (MIT) vs GitTopo Cloud
+
+Everything that parses code, builds graphs, computes blast radius, checks cycles, or runs local MCP/CI is **100% open source under MIT** in this repository.
+
+| Capability | GitTopo OSS (MIT — Free Forever) | GitTopo Cloud (`gittopo.com`) |
+| --- | --- | --- |
+| Oxc AST analyzer + GraphIR v1 engine | Included | Included |
+| CLI (`analyze`, `blast`, `check`) | Included | Included |
+| Local stdio MCP server (`gittopo-mcp`) | Included | Included + Hosted Streamable HTTP MCP |
+| Zero-trust OIDC GitHub Action | Included | Included |
+| Interactive L0–L3 Web Canvas & URL-swap (`gittopo.com/o/r`) | — | **Free** for all public repos |
+| PR Blast-Radius Bot + Live SVG Badges + OG Cards | — | **Free** for all public repos |
+| Private Workspaces (unlimited seats, up to 20 private repos, 14-day free trial) | — | **$39/mo** flat (or **$390/yr**) |
+
+---
+
+## Local Development
+
+Requires **Node.js 22+** and **pnpm 12+**.
+
+```bash
+pnpm install
+pnpm build
+pnpm typecheck
+pnpm test
+pnpm lint
+```
+
+## License
+
+[MIT](LICENSE)

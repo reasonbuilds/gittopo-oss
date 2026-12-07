@@ -1,0 +1,58 @@
+export {
+  type BlastRadiusOptions,
+  computeBlastRadius,
+  computePrArchitectureDiff,
+} from "./blast-radius.js";
+export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
+export { projectSemanticZoom } from "./projection.js";
+export {
+  ARCH_LANE_PARTITION,
+  type ArchLane,
+  ArchLaneSchema,
+  type BlastRadiusResult,
+  type Directive,
+  DirectiveSchema,
+  type EdgeConfidence,
+  EdgeConfidenceSchema,
+  type EdgeKind,
+  EdgeKindSchema,
+  GRAPH_IR_SCHEMA_VERSION,
+  type GraphDomain,
+  GraphDomainSchema,
+  type GraphEdge,
+  GraphEdgeSchema,
+  type GraphIR,
+  GraphIRSchema,
+  type GraphNode,
+  GraphNodeSchema,
+  type GraphStats,
+  GraphStatsSchema,
+  type HttpMethod,
+  HttpMethodSchema,
+  type ImpactDirection,
+  MAX_MOUNTED_NODES,
+  type NodeImpact,
+  type NodeKind,
+  NodeKindSchema,
+  type PrArchitectureDiff,
+  type ProjectedEdge,
+  type ProjectedGraph,
+  type ProjectedNode,
+  type RepoMeta,
+  RepoMetaSchema,
+  type RiskLevel,
+  type ZoomLevel,
+  type ZoomQuery,
+} from "./schema.js";
+export {
+  type UtilityReport,
+  type UtilityScoreOptions,
+  applyUtilityScoring,
+  scoreUtilities,
+} from "./utility-scorer.js";
+export {
+  GraphIRValidationError,
+  assertZeroSourceCodeEgress,
+  canonicalizeGraphIR,
+  parseGraphIR,
+} from "./validate.js";

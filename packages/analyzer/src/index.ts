@@ -1,0 +1,46 @@
+export { ANALYZER_VERSION, analyzeRepository } from "./analyze.js";
+export { BarrelSymbolResolver, type SymbolOrigin } from "./barrel-resolver.js";
+export {
+  type FileClassification,
+  buildDomains,
+  classifyCodeFile,
+  extractApiRoutePattern,
+  formatDomainLabel,
+  matchApiRouteUrl,
+} from "./classifier.js";
+export { type DrizzleExtractionResult, extractDrizzleSchemas } from "./drizzle-extractor.js";
+export { extractModuleInfo } from "./oxc-extractor.js";
+export {
+  type PrismaExtractionResult,
+  extractPrismaSchema,
+  normalizeTableId,
+} from "./prisma-extractor.js";
+export { redactGraphIR } from "./redactor.js";
+export { ModuleResolver, type ResolvedImport } from "./resolver.js";
+export {
+  EXTERNAL_SDK_REGISTRY,
+  extractPackageName,
+  matchExternalSdk,
+} from "./sdk-registry.js";
+export {
+  type ScannedRepository,
+  isSupportedCodeFile,
+  scanRepositoryFiles,
+} from "./scanner.js";
+export { type SqlExtractionResult, extractSqlSchema } from "./sql-extractor.js";
+export type {
+  AnalyzeRepositoryOptions,
+  DrizzleForeignKeyRef,
+  ExtractedForeignKey,
+  ExtractedTable,
+  ExternalSdkDefinition,
+  ImportBinding,
+  ParsedDrizzleTable,
+  ParsedDynamicImport,
+  ParsedFetchCall,
+  ParsedImport,
+  ParsedModule,
+  ParsedPrismaCall,
+  ParsedReExport,
+  ParsedStarExport,
+} from "./types.js";

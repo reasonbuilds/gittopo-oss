@@ -1,0 +1,232 @@
+import { readFile, realpath } from "node:fs/promises";
+import path from "node:path";
+import { ResolverFactory } from "oxc-resolver";
+import { extractPackageName } from "./sdk-registry.js";
+
+export type ResolvedImport =
+  | { kind: "internal"; filePath: string }
+  | { kind: "external"; packageName: string; specifier: string }
+  | { kind: "builtin"; name: string }
+  | { kind: "unresolved"; specifier: string };
+
+interface WorkspacePackageEntry {
+  name: string;
+  dirRel: string;
+  entryFileRel: string | null;
+}
+
+function toPosixPath(p: string): string {
+  return p.split(path.sep).join("/");
+}
+
+function findEntryInCodeSet(
+  dirRel: string,
+  candidates: string[],
+  codeFileSet: Set<string>,
+): string | null {
+  for (const candidate of candidates) {
+    const cleaned = candidate.replace(/^\.\//, "");
+    const joined = dirRel ? `${dirRel}/${cleaned}` : cleaned;
+    if (codeFileSet.has(joined)) {
+      return joined;
+    }
+    // Map dist/*.js or dist/*.d.ts back to src/*.ts / src/*.tsx
+    const distMatch = cleaned.match(/^dist\/(.+?)(?:\.d\.ts|\.js|\.mjs|\.cjs)$/);
+    if (distMatch?.[1]) {
+      for (const ext of [".ts", ".tsx", ".mts", ".js", ".jsx"]) {
+        const srcCandidate = dirRel
+          ? `${dirRel}/src/${distMatch[1]}${ext}`
+          : `src/${distMatch[1]}${ext}`;
+        if (codeFileSet.has(srcCandidate)) {
+          return srcCandidate;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractExportTargets(exportsField: unknown): string[] {
+  const results: string[] = [];
+  if (typeof exportsField === "string") {
+    results.push(exportsField);
+    return results;
+  }
+  if (!exportsField || typeof exportsField !== "object") {
+    return results;
+  }
+
+  const obj = exportsField as Record<string, unknown>;
+  const rootEntry = obj["."] ?? obj;
+  if (typeof rootEntry === "string") {
+    results.push(rootEntry);
+  } else if (rootEntry && typeof rootEntry === "object") {
+    const rec = rootEntry as Record<string, unknown>;
+    for (const key of ["source", "import", "default", "types", "require"]) {
+      const val = rec[key];
+      if (typeof val === "string") {
+        results.push(val);
+      }
+    }
+  }
+  return results;
+}
+
+export class ModuleResolver {
+  private readonly rootDir: string;
+  private readonly codeFileSet: Set<string>;
+  private readonly resolver: ResolverFactory;
+  private readonly workspacePackages: Map<string, WorkspacePackageEntry>;
+
+  private constructor(
+    rootDir: string,
+    codeFileSet: Set<string>,
+    workspacePackages: Map<string, WorkspacePackageEntry>,
+  ) {
+    this.rootDir = path.resolve(rootDir);
+    this.codeFileSet = codeFileSet;
+    this.workspacePackages = workspacePackages;
+    this.resolver = new ResolverFactory({
+      tsconfig: "auto",
+      extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"],
+      extensionAlias: {
+        ".js": [".ts", ".tsx", ".js", ".jsx"],
+        ".jsx": [".tsx", ".jsx"],
+        ".mjs": [".mts", ".mjs"],
+        ".cjs": [".cts", ".cjs"],
+      },
+      conditionNames: ["types", "import", "node", "default"],
+      mainFields: ["module", "main"],
+      builtinModules: true,
+    });
+  }
+
+  static async create(
+    rootDir: string,
+    codeFiles: string[],
+    packageJsonFiles: string[],
+  ): Promise<ModuleResolver> {
+    const absInput = path.resolve(rootDir);
+    const resolvedRoot = await realpath(absInput).catch(() => absInput);
+    const codeFileSet = new Set(codeFiles);
+    const workspacePackages = new Map<string, WorkspacePackageEntry>();
+
+    for (const pkgRel of packageJsonFiles) {
+      try {
+        const raw = await readFile(path.join(resolvedRoot, pkgRel), "utf8");
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (typeof parsed.name !== "string" || parsed.name.length === 0) {
+          continue;
+        }
+        const dirRel = toPosixPath(path.dirname(pkgRel)).replace(/^\.$/, "");
+        const candidates: string[] = [
+          "src/index.ts",
+          "src/index.tsx",
+          "src/index.js",
+          "index.ts",
+          "index.tsx",
+          "index.js",
+          ...extractExportTargets(parsed.exports),
+        ];
+        if (typeof parsed.module === "string") candidates.push(parsed.module);
+        if (typeof parsed.main === "string") candidates.push(parsed.main);
+
+        const entryFileRel = findEntryInCodeSet(dirRel, candidates, codeFileSet);
+        workspacePackages.set(parsed.name, {
+          name: parsed.name,
+          dirRel,
+          entryFileRel,
+        });
+      } catch {
+        // Ignore malformed package.json files in fixture/target repos
+      }
+    }
+
+    return new ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+  }
+
+  private mapResolvedAbsToRepoFile(absPath: string): string | null {
+    const rel = toPosixPath(path.relative(this.rootDir, absPath));
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      return null;
+    }
+    if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) {
+      return null;
+    }
+    if (this.codeFileSet.has(rel)) {
+      return rel;
+    }
+
+    // If oxc-resolver followed a workspace package into its dist/ folder, map back to src/
+    const distMatch = rel.match(/^(.*?\/)?dist\/(.+?)(?:\.d\.ts|\.js|\.mjs|\.cjs)$/);
+    if (distMatch) {
+      const prefix = distMatch[1] ?? "";
+      const stem = distMatch[2] ?? "";
+      for (const ext of [".ts", ".tsx", ".mts", ".js", ".jsx"]) {
+        const srcPath = `${prefix}src/${stem}${ext}`;
+        if (this.codeFileSet.has(srcPath)) {
+          return srcPath;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private resolveWorkspaceSpecifier(specifier: string): string | null {
+    const pkgName = extractPackageName(specifier);
+    if (!pkgName) return null;
+
+    const ws = this.workspacePackages.get(pkgName);
+    if (!ws) return null;
+
+    if (specifier === pkgName) {
+      return ws.entryFileRel;
+    }
+
+    const subpath = specifier.slice(pkgName.length + 1);
+    const candidates = [
+      `src/${subpath}.ts`,
+      `src/${subpath}.tsx`,
+      `src/${subpath}/index.ts`,
+      `src/${subpath}/index.tsx`,
+      `${subpath}.ts`,
+      `${subpath}.tsx`,
+      `${subpath}/index.ts`,
+    ];
+    return findEntryInCodeSet(ws.dirRel, candidates, this.codeFileSet);
+  }
+
+  resolve(fromRelPath: string, specifier: string): ResolvedImport {
+    if (specifier.startsWith("node:")) {
+      return { kind: "builtin", name: specifier };
+    }
+
+    // Check internal workspace package mapping first (works even without dist/ or node_modules)
+    const workspaceFile = this.resolveWorkspaceSpecifier(specifier);
+    if (workspaceFile) {
+      return { kind: "internal", filePath: workspaceFile };
+    }
+
+    const absFromFile = path.join(this.rootDir, fromRelPath);
+    const result = this.resolver.resolveFileSync(absFromFile, specifier);
+
+    if (result.builtin) {
+      return { kind: "builtin", name: result.builtin.resolved };
+    }
+
+    if (result.path) {
+      const repoFile = this.mapResolvedAbsToRepoFile(result.path);
+      if (repoFile) {
+        return { kind: "internal", filePath: repoFile };
+      }
+    }
+
+    const pkgName = extractPackageName(specifier);
+    if (pkgName) {
+      return { kind: "external", packageName: pkgName, specifier };
+    }
+
+    return { kind: "unresolved", specifier };
+  }
+}

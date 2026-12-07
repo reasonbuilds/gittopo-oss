@@ -1,5 +1,5 @@
 import type { Directive, HttpMethod } from "@gittopo/graph-ir";
-import { type Expression, type Node, type Program, Visitor, parseSync } from "oxc-parser";
+import { type Expression, type Node, type Program, parseSync } from "oxc-parser";
 import type {
   DrizzleForeignKeyRef,
   ParsedDrizzleTable,
@@ -223,12 +223,68 @@ function extractDrizzleArrowTarget(expr: Expression): { varName: string; colName
   return null;
 }
 
+interface AstHandlers {
+  JSXElement?: () => void;
+  JSXFragment?: () => void;
+  BlockStatement?: (node: Extract<Node, { type: "BlockStatement" }>) => void;
+  MemberExpression?: (node: Extract<Node, { type: "MemberExpression" }>) => void;
+  CallExpression?: (node: Extract<Node, { type: "CallExpression" }>) => void;
+  VariableDeclarator?: (node: Extract<Node, { type: "VariableDeclarator" }>) => void;
+}
+
+/**
+ * Iterative pre-order ESTree walker with zero CJS `createRequire` calls
+ * (avoids oxc-parser Visitor's ERR_REQUIRE_ESM crash on Vercel Lambda runtimes).
+ */
+function walkAst(root: unknown, handlers: AstHandlers): void {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        stack.push(current[i]);
+      }
+      continue;
+    }
+
+    const record = current as Record<string, unknown>;
+    const nodeType = record.type;
+    if (typeof nodeType === "string") {
+      const fn = handlers[nodeType as keyof AstHandlers] as ((n: unknown) => void) | undefined;
+      if (fn) {
+        fn(current);
+      }
+    }
+
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (
+        !key ||
+        key === "type" ||
+        key === "start" ||
+        key === "end" ||
+        key === "loc" ||
+        key === "span"
+      ) {
+        continue;
+      }
+      const val = record[key];
+      if (val && typeof val === "object") {
+        stack.push(val);
+      }
+    }
+  }
+}
+
 function extractForeignKeyCallsFromThirdArg(
   expr: Expression,
   lineStarts: number[],
   refs: DrizzleForeignKeyRef[],
 ): void {
-  const innerVisitor = new Visitor({
+  walkAst(expr, {
     CallExpression(call) {
       const isFkCall =
         (call.callee.type === "Identifier" && call.callee.name === "foreignKey") ||
@@ -282,24 +338,6 @@ function extractForeignKeyCallsFromThirdArg(
       }
     },
   });
-
-  // Wrap expression into a minimal Program to safely run Visitor
-  const syntheticProgram: Program = {
-    type: "Program",
-    start: expr.start,
-    end: expr.end,
-    sourceType: "module",
-    hashbang: null,
-    body: [
-      {
-        type: "ExpressionStatement",
-        start: expr.start,
-        end: expr.end,
-        expression: expr,
-      },
-    ],
-  };
-  innerVisitor.visit(syntheticProgram);
 }
 
 function detectTopLevelDirective(program: Program): Directive | undefined {
@@ -477,7 +515,7 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
   const prismaCalls: ParsedPrismaCall[] = [];
   const drizzleTables: ParsedDrizzleTable[] = [];
 
-  const visitor = new Visitor({
+  walkAst(program, {
     JSXElement() {
       hasJsx = true;
     },
@@ -648,8 +686,6 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       });
     },
   });
-
-  visitor.visit(program);
 
   return {
     filePath,

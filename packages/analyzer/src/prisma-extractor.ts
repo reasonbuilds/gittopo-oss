@@ -1,4 +1,3 @@
-import { type BlockAttribute, type Field, type Model, getSchema } from "@mrleebo/prisma-ast";
 import type { ExtractedForeignKey, ExtractedTable } from "./types.js";
 
 export interface PrismaExtractionResult {
@@ -8,16 +7,17 @@ export interface PrismaExtractionResult {
   delegateToTableId: Map<string, string>;
 }
 
-function unquote(val: unknown): string | null {
-  if (typeof val !== "string") return null;
-  const trimmed = val.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
+interface ParsedPrismaField {
+  name: string;
+  baseType: string;
+  hasOwningRelation: boolean;
+  line: number;
+}
+
+interface ParsedPrismaModel {
+  name: string;
+  mappedTableName: string | null;
+  fields: ParsedPrismaField[];
 }
 
 function toCamelCase(modelName: string): string {
@@ -25,27 +25,164 @@ function toCamelCase(modelName: string): string {
   return first ? first.toLowerCase() + modelName.slice(1) : modelName;
 }
 
-function extractMappedTableName(model: Model): string {
-  for (const prop of model.properties) {
-    if (prop.type === "attribute" && (prop as BlockAttribute).name === "map") {
-      const attr = prop as BlockAttribute;
-      const firstArg = attr.args[0];
-      if (firstArg) {
-        const raw =
-          typeof firstArg.value === "object" && firstArg.value !== null && "value" in firstArg.value
-            ? unquote(firstArg.value.value)
-            : unquote(firstArg.value);
-        if (raw) {
-          return raw;
+export function normalizeTableId(tableName: string): string {
+  return `table:${tableName.trim().toLowerCase()}`;
+}
+
+/**
+ * Strips Prisma `//`, `///`, and block comments while preserving newlines so line numbers remain exact.
+ */
+function stripPrismaCommentsPreservingLines(source: string): string {
+  let out = "";
+  let i = 0;
+  let inString: '"' | "'" | null = null;
+
+  while (i < source.length) {
+    const ch = source[i] ?? "";
+    const next = source[i + 1] ?? "";
+
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < source.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === inString) {
+        inString = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") {
+          out += "\n";
         }
+        i += 1;
+      }
+      i = Math.min(source.length, i + 2);
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function countLinesUpTo(text: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i += 1) {
+    if (text[i] === "\n") {
+      line += 1;
+    }
+  }
+  return line;
+}
+
+function findMatchingBrace(text: string, openBraceIndex: number): number {
+  let depth = 0;
+  let inString: '"' | "'" | null = null;
+
+  for (let i = openBraceIndex; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    if (inString) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === inString) {
+        inString = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
       }
     }
   }
-  return model.name;
+
+  return -1;
 }
 
-export function normalizeTableId(tableName: string): string {
-  return `table:${tableName.trim().toLowerCase()}`;
+const BLOCK_HEADER_RE = /\b(?:model|view)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
+const BLOCK_MAP_RE = /@@map\(\s*(?:name\s*:\s*)?["']([^"']+)["']\s*\)/;
+const FIELD_LINE_RE =
+  /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\[\]|\?)?(?:\s+(.*))?$/;
+const RELATION_WITH_FIELDS_RE = /@relation\s*\([^)]*\bfields\s*:/;
+
+function parsePrismaModels(sourceText: string): ParsedPrismaModel[] {
+  const cleaned = stripPrismaCommentsPreservingLines(sourceText);
+  const models: ParsedPrismaModel[] = [];
+
+  BLOCK_HEADER_RE.lastIndex = 0;
+  let match = BLOCK_HEADER_RE.exec(cleaned);
+  while (match !== null) {
+    const modelName = match[1];
+    const openBraceIdx = match.index + match[0].length - 1;
+    const closeBraceIdx = findMatchingBrace(cleaned, openBraceIdx);
+    if (!modelName || closeBraceIdx === -1) {
+      break;
+    }
+
+    const bodyStartLine = countLinesUpTo(cleaned, openBraceIdx + 1);
+    const body = cleaned.slice(openBraceIdx + 1, closeBraceIdx);
+    const mapMatch = BLOCK_MAP_RE.exec(body);
+    const mappedTableName = mapMatch?.[1]?.trim() || null;
+
+    const fields: ParsedPrismaField[] = [];
+    const lines = body.split("\n");
+    for (let offset = 0; offset < lines.length; offset += 1) {
+      const trimmed = (lines[offset] ?? "").trim();
+      if (!trimmed || trimmed.startsWith("@@")) {
+        continue;
+      }
+      const fieldMatch = FIELD_LINE_RE.exec(trimmed);
+      if (!fieldMatch?.[1] || !fieldMatch[2]) {
+        continue;
+      }
+      const rest = fieldMatch[3] ?? "";
+      fields.push({
+        name: fieldMatch[1],
+        baseType: fieldMatch[2],
+        hasOwningRelation: RELATION_WITH_FIELDS_RE.test(rest),
+        line: bodyStartLine + offset,
+      });
+    }
+
+    models.push({ name: modelName, mappedTableName, fields });
+    BLOCK_HEADER_RE.lastIndex = closeBraceIdx + 1;
+    match = BLOCK_HEADER_RE.exec(cleaned);
+  }
+
+  return models;
 }
 
 export function extractPrismaSchema(filePath: string, sourceText: string): PrismaExtractionResult {
@@ -54,67 +191,39 @@ export function extractPrismaSchema(filePath: string, sourceText: string): Prism
   const delegateToTableId = new Map<string, string>();
   const modelNameToTableId = new Map<string, string>();
 
-  let schema: ReturnType<typeof getSchema>;
-  try {
-    schema = getSchema(sourceText);
-  } catch {
-    return { tables, foreignKeys, delegateToTableId };
+  const models = parsePrismaModels(sourceText);
+
+  for (const model of models) {
+    const tableName = model.mappedTableName ?? model.name;
+    const tableId = normalizeTableId(tableName);
+    modelNameToTableId.set(model.name, tableId);
+    delegateToTableId.set(toCamelCase(model.name), tableId);
+    delegateToTableId.set(model.name.toLowerCase(), tableId);
+
+    tables.push({
+      id: tableId,
+      name: tableName,
+      source: "prisma",
+      filePath,
+      modelName: model.name,
+    });
   }
 
-  const models: Model[] = [];
-  for (const block of schema.list) {
-    if (block.type === "model") {
-      models.push(block);
-      const tableName = extractMappedTableName(block);
-      const tableId = normalizeTableId(tableName);
-      modelNameToTableId.set(block.name, tableId);
-      delegateToTableId.set(toCamelCase(block.name), tableId);
-      delegateToTableId.set(block.name.toLowerCase(), tableId);
-
-      tables.push({
-        id: tableId,
-        name: tableName,
-        source: "prisma",
-        filePath,
-        modelName: block.name,
-      });
-    }
-  }
-
-  // Extract @relation foreign keys on fields that declare `fields: [...]`
+  // Extract @relation foreign keys on owning-side fields declaring `fields: [...]`
   for (const model of models) {
     const sourceTableId = modelNameToTableId.get(model.name);
     if (!sourceTableId) continue;
 
-    for (const prop of model.properties) {
-      if (prop.type !== "field") continue;
-      const field = prop as Field;
-      if (typeof field.fieldType !== "string") continue;
-
-      const targetTableId = modelNameToTableId.get(field.fieldType);
+    for (const field of model.fields) {
+      if (!field.hasOwningRelation) continue;
+      const targetTableId = modelNameToTableId.get(field.baseType);
       if (!targetTableId || targetTableId === sourceTableId) continue;
-
-      const relationAttr = field.attributes?.find((a) => a.name === "relation");
-      if (!relationAttr) continue;
-
-      const hasFieldsArg =
-        relationAttr.args?.some(
-          (arg) =>
-            typeof arg.value === "object" &&
-            arg.value !== null &&
-            "type" in arg.value &&
-            arg.value.type === "keyValue" &&
-            arg.value.key === "fields",
-        ) ?? false;
-
-      // Only emit FK from the owning side (the model holding `fields: [...]`) to avoid inverted duplicates
-      if (!hasFieldsArg) continue;
 
       foreignKeys.push({
         sourceTableId,
         targetTableId,
         symbol: field.name,
-        ...(field.location?.startLine ? { line: field.location.startLine } : {}),
+        line: field.line,
       });
     }
   }

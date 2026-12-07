@@ -18,7 +18,6 @@
   },
   "dependencies": {
     "@gittopo/graph-ir": "workspace:*",
-    "@mrleebo/prisma-ast": "^0.16.0",
     "oxc-parser": "^0.161.0",
     "oxc-resolver": "^11.25.0"
   },

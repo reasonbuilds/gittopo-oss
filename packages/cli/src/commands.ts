@@ -522,7 +522,9 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
     const previewPrompt = fixPrompts[0];
     if (previewPrompt) {
       io.stdout("");
-      io.stdout(`Refactoring Prompt (1 of ${fixPrompts.length}) — Claude Code / Cursor:`);
+      io.stdout(
+        `Refactoring Prompt (1 of ${fixPrompts.length}) — Claude Code, Codex, and MCP agents:`,
+      );
       io.stdout(`  Title:  ${previewPrompt.title}`);
       io.stdout(`  Impact: ${previewPrompt.estimatedImpact}`);
       io.stdout("  ---");

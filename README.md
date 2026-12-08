@@ -58,7 +58,7 @@ npx @gittopo/cli check . --fail-on-cycles
 
 ## MCP Setup for Coding Agents (`gittopo-mcp`)
 
-Give Claude Code, Cursor, or Antigravity deterministic architectural awareness instead of grepping blindly across hundreds of files. `@gittopo/mcp-local` runs locally over `stdio` and caps every tool response for clean context budgets.
+Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. `@gittopo/mcp-local` runs locally over `stdio` and caps every tool response for clean context budgets.
 
 ### Claude Code
 
@@ -79,19 +79,14 @@ Or check `.mcp.json` into your repository:
 }
 ```
 
-### Cursor
+### Codex
 
-Add to `.cursor/mcp.json`:
+Add to `~/.codex/config.toml`:
 
-```json
-{
-  "mcpServers": {
-    "gittopo": {
-      "command": "npx",
-      "args": ["-y", "@gittopo/mcp-local", "--dir", "."]
-    }
-  }
-}
+```toml
+[mcp_servers.gittopo]
+command = "npx"
+args = ["-y", "@gittopo/mcp-local", "--dir", "."]
 ```
 
 ### Antigravity

@@ -667,12 +667,12 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
   }
 
   const chain: GraphEdge[] = [];
-  let cursor = toNode.id;
-  while (cursor !== fromNode.id) {
-    const edge = parentEdge.get(cursor);
+  let current = toNode.id;
+  while (current !== fromNode.id) {
+    const edge = parentEdge.get(current);
     if (!edge) break;
     chain.push(edge);
-    cursor = edge.source;
+    current = edge.source;
   }
   chain.reverse();
 

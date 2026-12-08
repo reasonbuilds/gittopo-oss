@@ -214,7 +214,7 @@ function makeSampleGraph(): GraphIR {
 }
 
 describe("generateFixPrompts and generateCompactAgentContext", () => {
-  it("generates concrete, prioritized Claude Code / Cursor prompts citing exact files, symbols, and impact", () => {
+  it("generates concrete, prioritized Claude Code, Codex, and MCP agent prompts citing exact files, symbols, and impact", () => {
     const graph = makeSampleGraph();
     const health = scoreRepoHealth(graph);
     const prompts = generateFixPrompts(graph, health);
@@ -252,7 +252,7 @@ describe("generateFixPrompts and generateCompactAgentContext", () => {
     expect(generateFixPrompts(graph)).toEqual(prompts);
     const serializedPrompts = JSON.stringify(prompts);
     expect(serializedPrompts).not.toMatch(FORBIDDEN_JARGON_RE);
-    expect(serializedPrompts).not.toMatch(/health pts|spaghetti|Rescue Pack|PR Guardrail/i);
+    expect(serializedPrompts).not.toMatch(/health pts|spaghetti|Rescue Pack|PR Guardrail|cursor/i);
   });
 
   it("generates a compact (<120 lines), deterministic CLAUDE.md guard block with required footer", () => {
@@ -273,6 +273,7 @@ describe("generateFixPrompts and generateCompactAgentContext", () => {
     expect(ctxA).toContain("subscriptions");
     expect(ctxA).toContain("OpenAI");
     expect(ctxA).not.toMatch(FORBIDDEN_JARGON_RE);
+    expect(ctxA).not.toMatch(/cursor/i);
   });
 
   it("stays strictly under 120 lines even for a large 120-file graph with many routes, tables, and leaks", () => {

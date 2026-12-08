@@ -219,7 +219,7 @@ describe("@gittopo/cli", () => {
     expect(out).toContain("app/checkout/page.tsx");
     expect(out).toContain("https://gittopo.com");
     expect(out).toContain("npx gittopo context");
-    expect(out).not.toMatch(/health pts|pts\)|spaghetti|Rescue Pack|PR Guardrail/i);
+    expect(out).not.toMatch(/health pts|pts\)|spaghetti|Rescue Pack|PR Guardrail|cursor/i);
   });
 
   it("supports `gittopo score --json` and `--fail-below` threshold checks", async () => {

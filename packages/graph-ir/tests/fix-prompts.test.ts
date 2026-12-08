@@ -231,20 +231,28 @@ describe("generateFixPrompts and generateCompactAgentContext", () => {
     expect(prompts[0]?.prompt).toContain("app/api/checkout/route.ts");
     expect(prompts[0]?.prompt).toContain("import type");
 
+    expect(prompts[0]?.estimatedImpact).toBe(
+      "Removes 1 client-to-server leak · keeps server code out of client bundles",
+    );
+
     const cyclePrompt = prompts.find((p) => p.category === "circular_dep");
+    expect(cyclePrompt?.estimatedImpact).toBe("Breaks a 2-file circular import");
     expect(cyclePrompt?.prompt).toContain("lib/cycle-a.ts");
     expect(cyclePrompt?.prompt).toContain("lib/cycle-b.ts");
     expect(cyclePrompt?.prompt).toContain("stepB");
     expect(cyclePrompt?.prompt).toContain("stepA");
 
     const blastPrompt = prompts.find((p) => p.category === "high_blast_radius");
+    expect(blastPrompt?.estimatedImpact).toMatch(/^Isolates \d+ connected files?$/);
     expect(blastPrompt?.prompt).toContain("lib/billing.ts");
     expect(blastPrompt?.prompt).toContain("subscriptions");
     expect(blastPrompt?.prompt).toContain("Stripe");
 
-    // Deterministic output and zero compiler jargon
+    // Deterministic output, zero compiler jargon, and zero gamified health-points copy
     expect(generateFixPrompts(graph)).toEqual(prompts);
-    expect(JSON.stringify(prompts)).not.toMatch(FORBIDDEN_JARGON_RE);
+    const serializedPrompts = JSON.stringify(prompts);
+    expect(serializedPrompts).not.toMatch(FORBIDDEN_JARGON_RE);
+    expect(serializedPrompts).not.toMatch(/health pts|spaghetti|Rescue Pack|PR Guardrail/i);
   });
 
   it("generates a compact (<120 lines), deterministic CLAUDE.md guard block with required footer", () => {

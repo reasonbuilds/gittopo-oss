@@ -588,7 +588,7 @@ function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
   const exampleSuffix = examples.length > 0 ? `, including ${joinList(examples)}` : "";
 
   if (highlights.length > 0) {
-    return `Editing ${hotspot.filePath} can ripple across ${hotspot.impactCount} connected files and services (${joinList(highlights)})${exampleSuffix}.`;
+    return `Editing ${hotspot.filePath} affects ${hotspot.impactCount} connected files and services (${joinList(highlights)})${exampleSuffix}.`;
   }
   return `Editing ${hotspot.filePath} affects ${hotspot.upstreamCount} dependent files (${hotspot.impactCount} connected items total)${exampleSuffix}.`;
 }
@@ -606,7 +606,7 @@ function buildHealthSummary(metrics: RepoHealthMetrics): string {
   }
 
   if (parts.length === 0) {
-    return `Clean architecture across ${pluralize(metrics.totalFiles, "file")} with no client-to-server leaks, circular imports, or risky hotspots.`;
+    return `No client-to-server leaks, circular imports, or high-impact hotspots across ${pluralize(metrics.totalFiles, "file")}.`;
   }
 
   return `Found ${joinList(parts)} across ${pluralize(metrics.totalFiles, "file")}.`;
@@ -743,7 +743,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       : `Heavy coupling between ${tangle.domainALabel} and ${tangle.domainBLabel} (${pluralize(tangle.edgeCount, "import")})`;
     const summary = tangle.bidirectional
       ? `${tangle.domainALabel} and ${tangle.domainBLabel} import directly from each other across ${pluralize(tangle.edgeCount, "connection")}, making changes in either area prone to unintended side effects.`
-      : `${tangle.domainALabel} and ${tangle.domainBLabel} share ${pluralize(tangle.edgeCount, "direct cross-area import")}, suggesting leaky feature boundaries.`;
+      : `${tangle.domainALabel} and ${tangle.domainBLabel} share ${pluralize(tangle.edgeCount, "direct cross-area import")}, coupling both feature areas directly.`;
 
     issues.push({
       id: `cross_domain_tangle:${tangle.domainAId}<->${tangle.domainBId}`,
@@ -789,7 +789,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     metrics.circularDeps === 0 &&
     metrics.highBlastRadiusFiles === 0
   ) {
-    summary = `Found ${pluralize(tangles.length, "cross-domain coupling tangle")} across ${pluralize(metrics.totalFiles, "file")}.`;
+    summary = `Found ${pluralize(tangles.length, "cross-feature coupling issue")} across ${pluralize(metrics.totalFiles, "file")}.`;
   }
 
   return {

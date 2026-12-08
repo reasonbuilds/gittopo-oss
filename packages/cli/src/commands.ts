@@ -385,7 +385,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   if (parsed.values.json) {
     io.stdout(JSON.stringify(summary, null, 2));
   } else {
-    io.stdout(`GitTopo Boundary Health Check (${elapsedMs}ms)`);
+    io.stdout(`GitTopo Boundary Check (${elapsedMs}ms)`);
     io.stdout(`  Repo:               ${summary.repo}`);
     io.stdout(
       `  Graph:              ${summary.files} files, ${summary.nodes} nodes, ${summary.edges} edges, ${summary.domains} domains`,
@@ -400,7 +400,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
         io.stdout(`    ${i + 1}. ${cycle.join(" <-> ")}`);
       }
     }
-    io.stdout(`  Status:             ${summary.hasCycles ? "WARN (cycles found)" : "HEALTHY"}`);
+    io.stdout(`  Status:             ${summary.hasCycles ? "WARN (cycles found)" : "PASS"}`);
   }
 
   if (failOnCycles && cycleReport.hasCycles) {
@@ -490,7 +490,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
     const m = health.metrics;
     const aiLabel = m.aiSdksDetected.length > 0 ? m.aiSdksDetected.join(", ") : "none";
 
-    io.stdout(`GitTopo Architecture Health Scorecard (${elapsedMs}ms)`);
+    io.stdout(`GitTopo Architecture Audit (${elapsedMs}ms)`);
     io.stdout(`  Repo:     ${ir.repo.owner}/${ir.repo.name} @ ${ir.repo.commitSha.slice(0, 12)}`);
     io.stdout(`  Score:    ${health.score}/100 (Grade ${health.grade})`);
     io.stdout(`  Summary:  ${health.summary}`);
@@ -503,16 +503,15 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
       `  Boundary Leaks: ${m.clientToServerLeaks} | Circular Deps: ${m.circularDeps} | High-Impact Files: ${m.highBlastRadiusFiles} | Cross-Domain Edges: ${m.crossDomainEdges}`,
     );
     io.stdout("");
-    io.stdout("Top Issues");
+    io.stdout("Issues");
     if (health.issues.length === 0) {
-      io.stdout("  None detected. Architecture boundaries look clean.");
+      io.stdout("  None detected.");
     } else {
       const topIssues = health.issues.slice(0, 5);
       for (let i = 0; i < topIssues.length; i++) {
         const issue = topIssues[i];
         if (!issue) continue;
-        const ptsText = issue.pointsDeducted > 0 ? ` (-${issue.pointsDeducted} pts)` : "";
-        io.stdout(`  ${i + 1}. [${issue.severity.toUpperCase()}]${ptsText} ${issue.title}`);
+        io.stdout(`  ${i + 1}. [${issue.severity.toUpperCase()}] ${issue.title}`);
         io.stdout(`     ${issue.summary}`);
       }
       if (health.issues.length > topIssues.length) {
@@ -523,9 +522,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
     const previewPrompt = fixPrompts[0];
     if (previewPrompt) {
       io.stdout("");
-      io.stdout(
-        `Free Fix Prompt Preview (1 of ${fixPrompts.length}) - paste into Claude Code or Cursor:`,
-      );
+      io.stdout(`Refactoring Prompt (1 of ${fixPrompts.length}) — Claude Code / Cursor:`);
       io.stdout(`  Title:  ${previewPrompt.title}`);
       io.stdout(`  Impact: ${previewPrompt.estimatedImpact}`);
       io.stdout("  ---");
@@ -537,8 +534,8 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
 
     io.stdout("");
     io.stdout("Next Steps");
-    io.stdout("  Generate CLAUDE.md guardrails:  npx gittopo context --out CLAUDE.md");
-    io.stdout("  Explore map & full fix pack:    https://gittopo.com");
+    io.stdout("  Export CLAUDE.md rules:  npx gittopo context --out CLAUDE.md");
+    io.stdout("  Interactive map:         https://gittopo.com");
   }
 
   if (failBelow !== undefined && health.score < failBelow) {

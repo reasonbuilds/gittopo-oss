@@ -202,23 +202,24 @@ describe("@gittopo/cli", () => {
     expect(missingChanged.stderr.join("\n")).toContain("--changed");
   });
 
-  it("prints Architecture Health Scorecard with grade, metrics, top issues, Fix Prompt preview, and next steps via `gittopo score`", async () => {
+  it("prints Architecture Audit with grade, metrics, issues, refactoring prompt preview, and next steps via `gittopo score`", async () => {
     const cap = createCaptureIO();
     const code = await runCli(["score", FIXTURE_DIR], cap.io);
     expect(code).toBe(0);
     expect(cap.stderr).toEqual([]);
 
     const out = cap.stdout.join("\n");
-    expect(out).toContain("GitTopo Architecture Health Scorecard");
+    expect(out).toContain("GitTopo Architecture Audit");
     expect(out).toMatch(/Score:\s+\d+\/100 \(Grade [A-F]\+?\)/);
     expect(out).toContain("Boundary Leaks: 1");
     expect(out).toContain("Circular Deps: 1");
     expect(out).toContain("AI SDKs: OpenAI");
-    expect(out).toContain("Top Issues");
-    expect(out).toContain("Free Fix Prompt Preview (1 of");
+    expect(out).toContain("Issues");
+    expect(out).toContain("Refactoring Prompt (1 of");
     expect(out).toContain("app/checkout/page.tsx");
     expect(out).toContain("https://gittopo.com");
     expect(out).toContain("npx gittopo context");
+    expect(out).not.toMatch(/health pts|pts\)|spaghetti|Rescue Pack|PR Guardrail/i);
   });
 
   it("supports `gittopo score --json` and `--fail-below` threshold checks", async () => {
@@ -282,9 +283,9 @@ describe("@gittopo/cli", () => {
     expect(report.hasCycles).toBe(true);
     expect(report.cycles).toEqual([["lib/cycle-a.ts", "lib/cycle-b.ts"]]);
 
-    // Bare `gittopo` (no subcommand) scores the current directory
+    // Bare `gittopo` (no subcommand) audits the current directory
     const bare = await execFileAsync(process.execPath, [CLI_DIST_BIN], { cwd: FIXTURE_DIR });
-    expect(bare.stdout).toContain("GitTopo Architecture Health Scorecard");
+    expect(bare.stdout).toContain("GitTopo Architecture Audit");
     expect(bare.stdout).toContain("https://gittopo.com");
 
     // `gittopo --json` (flag without subcommand) outputs JSON scorecard for current directory

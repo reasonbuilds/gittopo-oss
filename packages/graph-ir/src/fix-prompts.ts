@@ -195,15 +195,13 @@ function buildBoundaryLeakPrompt(
     "- Re-run `npx gittopo` to confirm the boundary leak is resolved.",
   ].join("\n");
 
-  const ptsLabel =
-    issue.pointsDeducted > 0 ? `+${issue.pointsDeducted} health pts` : "Removes critical leak";
   return {
     id: `fix:${issue.id}`,
     issueId: issue.id,
     severity: issue.severity,
     category: issue.category,
     title: `Remove server import from client file ${sourceRef}`,
-    estimatedImpact: `${ptsLabel} · prevents client bundle failures and server-code exposure`,
+    estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
     affectedFiles: issue.affectedFiles,
     prompt,
   };
@@ -288,15 +286,13 @@ function buildCircularDepPrompt(
     "- Re-run `npx gittopo check --fail-on-cycles` to verify zero circular imports remain.",
   ].join("\n");
 
-  const ptsLabel =
-    issue.pointsDeducted > 0 ? `+${issue.pointsDeducted} health pts` : "Eliminates cycle";
   return {
     id: `fix:${issue.id}`,
     issueId: issue.id,
     severity: issue.severity,
     category: issue.category,
     title: `Break circular import loop between ${shortPair}`,
-    estimatedImpact: `${ptsLabel} · prevents startup import-order bugs across ${pluralize(files.length, "file")}`,
+    estimatedImpact: `Breaks a ${files.length}-file circular import`,
     affectedFiles: files,
     prompt,
   };
@@ -374,15 +370,13 @@ function buildHighBlastRadiusPrompt(
     "- Run your full typecheck, test suite, and build, then re-run `npx gittopo` to confirm reduced blast radius.",
   ].join("\n");
 
-  const ptsLabel =
-    issue.pointsDeducted > 0 ? `+${issue.pointsDeducted} health pts` : "Reduces change risk";
   return {
     id: `fix:${issue.id}`,
     issueId: issue.id,
     severity: issue.severity,
     category: issue.category,
     title: `Split high-impact module ${targetFile}`,
-    estimatedImpact: `${ptsLabel} · isolates ${issue.impactCount} connected files and services`,
+    estimatedImpact: `Isolates ${pluralize(issue.impactCount, "connected file")}`,
     affectedFiles: issue.affectedFiles,
     prompt,
   };
@@ -411,7 +405,7 @@ function buildCrossDomainTanglePrompt(
     : `\`${domainA}\` and \`${domainB}\` have ${pluralize(tangle?.edgeCount ?? issue.impactCount, "direct cross-feature import")}.`;
 
   const prompt = [
-    `Untangle cross-feature coupling between ${domainA} and ${domainB}.`,
+    `Reduce cross-feature coupling between ${domainA} and ${domainB}.`,
     "",
     "Detected cross-feature imports:",
     ...edgeLines,
@@ -428,18 +422,16 @@ function buildCrossDomainTanglePrompt(
     "",
     "Verification:",
     "- Run your typecheck, test suite, and build to confirm both features behave identically.",
-    "- Re-run `npx gittopo` to verify the coupling tangle is cleared.",
+    "- Re-run `npx gittopo` to confirm the cross-feature coupling is resolved.",
   ].join("\n");
 
-  const ptsLabel =
-    issue.pointsDeducted > 0 ? `+${issue.pointsDeducted} health pts` : "Restores clean boundaries";
   return {
     id: `fix:${issue.id}`,
     issueId: issue.id,
     severity: issue.severity,
     category: issue.category,
-    title: `Untangle coupling between ${domainA} and ${domainB}`,
-    estimatedImpact: `${ptsLabel} · cleans up ${pluralize(tangle?.edgeCount ?? issue.impactCount, "cross-area import")}`,
+    title: `Decouple ${domainA} and ${domainB}`,
+    estimatedImpact: `Removes ${pluralize(tangle?.edgeCount ?? issue.impactCount, "cross-feature import")}`,
     affectedFiles: issue.affectedFiles,
     prompt,
   };
@@ -580,10 +572,10 @@ export function generateCompactAgentContext(graph: GraphIR, health?: RepoHealthS
       ? ` · AI SDKs: ${score.metrics.aiSdksDetected.join(", ")}`
       : "";
 
-  lines.push(`# Architecture Guardrails — ${repoTitle}`);
+  lines.push(`# Architecture Rules — ${repoTitle}`);
   lines.push("");
   lines.push(
-    `Health: **${score.score}/100 (${score.grade})** · ${pluralize(score.metrics.totalFiles, "file")} · ${pluralize(score.metrics.totalRoutes, "route/API", "routes/APIs")} · ${pluralize(score.metrics.totalTables, "database table")}${aiSummary}`,
+    `Score: **${score.score}/100 (${score.grade})** · ${pluralize(score.metrics.totalFiles, "file")} · ${pluralize(score.metrics.totalRoutes, "route/API", "routes/APIs")} · ${pluralize(score.metrics.totalTables, "database table")}${aiSummary}`,
   );
   lines.push("");
 
@@ -605,7 +597,7 @@ export function generateCompactAgentContext(graph: GraphIR, health?: RepoHealthS
   lines.push("");
 
   // Section 2: Critical High-Blast-Radius Files
-  lines.push("## High-Impact Files (Treat Carefully)");
+  lines.push("## High-Impact Files");
   if (hotspots.length > 0) {
     for (const hotspot of hotspots.slice(0, 6)) {
       const impactBits: string[] = [];
@@ -633,7 +625,7 @@ export function generateCompactAgentContext(graph: GraphIR, health?: RepoHealthS
       lines.push(`- Plus ${hotspots.length - 6} additional high-impact files.`);
     }
   } else {
-    lines.push("- No high-impact hotspot files flagged right now.");
+    lines.push("- None detected.");
   }
   lines.push("");
 

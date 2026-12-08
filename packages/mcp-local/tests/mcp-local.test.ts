@@ -182,6 +182,20 @@ describe("@gittopo/mcp-local", () => {
     }
     expect(health.canvasUrl).toBe("https://gittopo.com/acme/next-saas-demo?view=health");
     expect(serializeCompactToolOutput(health).length).toBeLessThan(8000);
+
+    // Ensure NODE_ENV and public env keys never trigger false client-to-server leaks
+    const nodeEnvIr: GraphIR = {
+      ...fixtureIr,
+      nodes: fixtureIr.nodes.map((n) =>
+        n.id === "file:lib/utils.ts"
+          ? { ...n, summary: "Env keys: NODE_ENV, NEXT_PUBLIC_APP_URL, VITE_API_URL" }
+          : n,
+      ),
+    };
+    const nodeEnvHealth = checkBoundaryHealth({ ir: nodeEnvIr }, { exclude_utilities: true });
+    expect(nodeEnvHealth.clientToServerLeaks.some((leak) => leak.target === "lib/utils.ts")).toBe(
+      false,
+    );
   });
 
   it("wires all 5 tools onto McpServer and responds cleanly over MCP transport", async () => {

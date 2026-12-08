@@ -16,6 +16,8 @@ export {
   type HealthGrade,
   type HighBlastRadiusDetail,
   KNOWN_AI_SDK_IDS,
+  PUBLIC_ENV_PREFIXES,
+  PUBLIC_OR_BUNDLER_ENV_KEYS,
   type RepoHealthIssue,
   type RepoHealthIssueCategory,
   type RepoHealthIssueSeverity,
@@ -25,7 +27,9 @@ export {
   detectAiSdks,
   detectClientToServerLeaks,
   detectCrossDomainTangles,
+  extractServerEnvKeys,
   findHighBlastRadiusHotspots,
+  isPublicOrBundlerEnvKey,
   scoreRepoHealth,
 } from "./health-score.js";
 export { projectSemanticZoom } from "./projection.js";

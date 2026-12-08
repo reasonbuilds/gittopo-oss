@@ -3,6 +3,8 @@ import {
   GRAPH_IR_SCHEMA_VERSION,
   type GraphIR,
   computeHealthGrade,
+  extractServerEnvKeys,
+  isPublicOrBundlerEnvKey,
   scoreRepoHealth,
 } from "../src/index.js";
 
@@ -493,5 +495,71 @@ describe("scoreRepoHealth", () => {
     // Plain English everywhere: zero compiler/graph jargon
     const serialized = JSON.stringify(runA);
     expect(serialized).not.toMatch(FORBIDDEN_JARGON_RE);
+  });
+
+  it("excludes NODE_ENV and standard bundler/public env keys from client boundary leaks while flagging real server secrets", () => {
+    const publicKeys = [
+      "NODE_ENV",
+      "NEXT_RUNTIME",
+      "VERCEL_ENV",
+      "VERCEL_URL",
+      "NEXT_PUBLIC_APP_URL",
+      "PUBLIC_SITE_URL",
+      "VITE_API_BASE",
+      "REACT_APP_STAGE",
+      "EXPO_PUBLIC_URL",
+      "NUXT_PUBLIC_API",
+      "BROWSER",
+      "MODE",
+      "DEV",
+      "PROD",
+      "SSR",
+      "BASE_URL",
+    ];
+    for (const key of publicKeys) {
+      expect(isPublicOrBundlerEnvKey(key)).toBe(true);
+    }
+
+    const secretKeys = ["DATABASE_URL", "STRIPE_SECRET_KEY", "OPENAI_API_KEY", "AUTH_SECRET"];
+    for (const key of secretKeys) {
+      expect(isPublicOrBundlerEnvKey(key)).toBe(false);
+    }
+
+    const clean = makeCleanGraph();
+    // Simulate real-world Next.js helper & client files reading NODE_ENV and public env keys
+    const clientPage = clean.nodes.find((n) => n.id === "file:app/checkout/page.tsx");
+    const utilsNode = clean.nodes.find((n) => n.id === "file:lib/utils.ts");
+    if (clientPage) {
+      clientPage.summary = `Env keys: ${publicKeys.join(", ")}`;
+    }
+    if (utilsNode) {
+      utilsNode.summary = `Env keys: ${publicKeys.join(", ")}`;
+    }
+
+    expect(extractServerEnvKeys(utilsNode)).toEqual([]);
+    const cleanHealth = scoreRepoHealth(clean);
+    expect(cleanHealth.metrics.clientToServerLeaks).toBe(0);
+    expect(cleanHealth.score).toBe(100);
+    expect(cleanHealth.grade).toBe("A+");
+
+    // Now simulate a helper reading actual server secrets alongside NODE_ENV
+    for (const secretKey of secretKeys) {
+      const leaky = makeCleanGraph();
+      const leakyHelper = leaky.nodes.find((n) => n.id === "file:lib/utils.ts");
+      if (leakyHelper) {
+        leakyHelper.summary = `Env keys: NODE_ENV, NEXT_PUBLIC_APP_URL, ${secretKey}`;
+      }
+      expect(extractServerEnvKeys(leakyHelper)).toEqual([secretKey]);
+
+      const leakyHealth = scoreRepoHealth(leaky);
+      expect(leakyHealth.metrics.clientToServerLeaks).toBe(1);
+      expect(leakyHealth.issues[0]).toMatchObject({
+        severity: "critical",
+        category: "boundary_leak",
+        affectedFiles: ["app/checkout/page.tsx", "lib/utils.ts"],
+      });
+      expect(leakyHealth.issues[0]?.summary).toContain(secretKey);
+      expect(leakyHealth.issues[0]?.summary).not.toContain("NODE_ENV");
+    }
   });
 });

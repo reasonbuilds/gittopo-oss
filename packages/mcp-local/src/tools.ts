@@ -12,6 +12,7 @@ import {
   computeBlastRadius,
   computePrArchitectureDiff,
   detectCycles,
+  extractServerEnvKeys,
   parseGraphIR,
   projectSemanticZoom,
 } from "@gittopo/graph-ir";
@@ -823,16 +824,7 @@ export function getPrArchitectureDiff(
 }
 
 function hasServerOnlyEnvSummary(node: GraphNode): boolean {
-  if (!node.summary || !node.summary.startsWith("Env keys:")) return false;
-  const rawKeys = node.summary
-    .slice("Env keys:".length)
-    .split(",")
-    .map((k) => k.trim())
-    .filter(Boolean);
-  return rawKeys.some(
-    (key) =>
-      !key.startsWith("NEXT_PUBLIC_") && !key.startsWith("VITE_") && !key.startsWith("PUBLIC_"),
-  );
+  return extractServerEnvKeys(node).length > 0;
 }
 
 export function checkBoundaryHealth(

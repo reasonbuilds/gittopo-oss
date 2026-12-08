@@ -164,6 +164,35 @@ export function formatNodeRef(node: GraphNode | undefined, fallbackId: string): 
   return node.filePath ?? node.label ?? node.id;
 }
 
+export const PUBLIC_OR_BUNDLER_ENV_KEYS: ReadonlySet<string> = new Set([
+  "NODE_ENV",
+  "NEXT_RUNTIME",
+  "VERCEL_ENV",
+  "VERCEL_URL",
+  "BROWSER",
+  "MODE",
+  "DEV",
+  "PROD",
+  "SSR",
+  "BASE_URL",
+]);
+
+export const PUBLIC_ENV_PREFIXES: ReadonlyArray<string> = [
+  "NEXT_PUBLIC_",
+  "PUBLIC_",
+  "VITE_",
+  "REACT_APP_",
+  "EXPO_PUBLIC_",
+  "NUXT_PUBLIC_",
+];
+
+export function isPublicOrBundlerEnvKey(key: string): boolean {
+  const cleaned = key.trim().replace(/\.{3}$/, "");
+  if (!cleaned) return true;
+  if (PUBLIC_OR_BUNDLER_ENV_KEYS.has(cleaned)) return true;
+  return PUBLIC_ENV_PREFIXES.some((prefix) => cleaned.startsWith(prefix));
+}
+
 export function extractServerEnvKeys(node: GraphNode | undefined): string[] {
   if (!node?.summary || !node.summary.startsWith("Env keys:")) {
     return [];
@@ -171,14 +200,8 @@ export function extractServerEnvKeys(node: GraphNode | undefined): string[] {
   return node.summary
     .slice("Env keys:".length)
     .split(",")
-    .map((key) => key.trim())
-    .filter(
-      (key) =>
-        key.length > 0 &&
-        !key.startsWith("NEXT_PUBLIC_") &&
-        !key.startsWith("VITE_") &&
-        !key.startsWith("PUBLIC_"),
-    )
+    .map((key) => key.trim().replace(/\.{3}$/, ""))
+    .filter((key) => key.length > 0 && !isPublicOrBundlerEnvKey(key))
     .sort(compareLex);
 }
 

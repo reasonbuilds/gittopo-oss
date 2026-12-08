@@ -535,4 +535,110 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       true,
     );
   });
+
+  it("emits 0 boundary leaks for NODE_ENV and public env keys in client trees, while flagging real server secrets", async () => {
+    const cleanDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-public-env-"));
+    tempDirs.push(cleanDir);
+    const { mkdir } = await import("node:fs/promises");
+
+    await mkdir(path.join(cleanDir, "app/settings"), { recursive: true });
+    await mkdir(path.join(cleanDir, "lib"), { recursive: true });
+
+    await writeFile(
+      path.join(cleanDir, "lib/env-helpers.ts"),
+      `
+        export function getPublicRuntimeInfo() {
+          return {
+            env: process.env.NODE_ENV,
+            runtime: process.env.NEXT_RUNTIME,
+            vercelEnv: process.env.VERCEL_ENV,
+            vercelUrl: process.env.VERCEL_URL,
+            appUrl: process.env.NEXT_PUBLIC_APP_URL,
+            viteUrl: process.env.VITE_API_URL,
+            publicUrl: process.env.PUBLIC_URL,
+            reactApp: process.env.REACT_APP_VERSION,
+            expoUrl: process.env.EXPO_PUBLIC_API,
+            nuxtUrl: process.env.NUXT_PUBLIC_BASE,
+            browser: process.env.BROWSER,
+            mode: process.env.MODE,
+            dev: process.env.DEV,
+            prod: process.env.PROD,
+            ssr: process.env.SSR,
+            base: process.env.BASE_URL,
+          };
+        }
+      `,
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(cleanDir, "app/settings/page.tsx"),
+      `
+        "use client";
+        import { getPublicRuntimeInfo } from "../../lib/env-helpers";
+        export default function SettingsPage() {
+          const isDev = process.env.NODE_ENV === "development";
+          const url = process.env.NEXT_PUBLIC_APP_URL;
+          const info = getPublicRuntimeInfo();
+          return <main>{String(isDev)} {url} {info.env}</main>;
+        }
+      `,
+      "utf8",
+    );
+
+    const cleanIr = await analyzeRepository({
+      rootDir: cleanDir,
+      owner: "acme",
+      name: "public-env-clean",
+      commitSha: "fffffff",
+    });
+    const cleanHealth = scoreRepoHealth(cleanIr);
+    expect(cleanHealth.metrics.clientToServerLeaks).toBe(0);
+    expect(cleanHealth.score).toBe(100);
+    expect(cleanHealth.grade).toBe("A+");
+
+    // Adding a real server secret to the imported helper must trigger a critical boundary leak
+    await writeFile(
+      path.join(cleanDir, "lib/env-helpers.ts"),
+      `
+        export function getServerConfig() {
+          return {
+            env: process.env.NODE_ENV,
+            dbUrl: process.env.DATABASE_URL,
+            stripe: process.env.STRIPE_SECRET_KEY,
+            openai: process.env.OPENAI_API_KEY,
+            authSecret: process.env.AUTH_SECRET,
+          };
+        }
+      `,
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(cleanDir, "app/settings/page.tsx"),
+      `
+        "use client";
+        import { getServerConfig } from "../../lib/env-helpers";
+        export default function SettingsPage() {
+          return <main>{getServerConfig().env}</main>;
+        }
+      `,
+      "utf8",
+    );
+
+    const leakyIr = await analyzeRepository({
+      rootDir: cleanDir,
+      owner: "acme",
+      name: "secret-env-leak",
+      commitSha: "fffffff",
+    });
+    const leakyHealth = scoreRepoHealth(leakyIr);
+    expect(leakyHealth.metrics.clientToServerLeaks).toBe(1);
+    expect(leakyHealth.issues[0]).toMatchObject({
+      severity: "critical",
+      category: "boundary_leak",
+      affectedFiles: ["app/settings/page.tsx", "lib/env-helpers.ts"],
+    });
+    expect(leakyHealth.issues[0]?.summary).not.toContain("NODE_ENV");
+  });
 });

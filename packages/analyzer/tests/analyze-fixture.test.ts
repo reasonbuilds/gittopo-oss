@@ -663,4 +663,82 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     });
     expect(leakyHealth.issues[0]?.summary).not.toContain("NODE_ENV");
   });
+
+  it("does not tag type/enum-only @prisma/client imports in lib/types.ts as a runtime DB leak while still flagging PrismaClient", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-prisma-types-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+
+    await mkdir(path.join(dir, "app/members"), { recursive: true });
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+
+    await writeFile(
+      path.join(dir, "lib/types.ts"),
+      `
+        import { Prisma, User, WorkspaceRole } from "@prisma/client";
+        export type MemberSummary = Pick<User, "id" | "email"> & { role: WorkspaceRole; meta: Prisma.JsonValue };
+        export const DEFAULT_ROLE = WorkspaceRole.MEMBER;
+      `,
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(dir, "app/members/page.tsx"),
+      `
+        "use client";
+        import { DEFAULT_ROLE, type MemberSummary } from "../../lib/types";
+        export default function MembersPage({ member }: { member: MemberSummary }) {
+          return <main>{member.email} {String(DEFAULT_ROLE)}</main>;
+        }
+      `,
+      "utf8",
+    );
+
+    const cleanIr = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "prisma-type-only",
+      commitSha: "aaaaaaa",
+    });
+    expect(cleanIr.nodes.find((n) => n.id === "sdk:prisma")).toBeUndefined();
+    const cleanHealth = scoreRepoHealth(cleanIr);
+    expect(cleanHealth.metrics.clientToServerLeaks).toBe(0);
+    expect(cleanHealth.score).toBe(100);
+
+    // Adding an actual runtime PrismaClient import must still be detected and flagged as a critical leak
+    await writeFile(
+      path.join(dir, "lib/prisma-client.ts"),
+      `
+        import { PrismaClient } from "@prisma/client";
+        export const db = new PrismaClient();
+      `,
+      "utf8",
+    );
+    await writeFile(
+      path.join(dir, "app/members/page.tsx"),
+      `
+        "use client";
+        import { db } from "../../lib/prisma-client";
+        export default function MembersPage() {
+          return <main>{String(Boolean(db))}</main>;
+        }
+      `,
+      "utf8",
+    );
+
+    const leakyIr = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "prisma-runtime-leak",
+      commitSha: "bbbbbbb",
+    });
+    expect(leakyIr.nodes.find((n) => n.id === "sdk:prisma")).toBeDefined();
+    const leakyHealth = scoreRepoHealth(leakyIr);
+    expect(leakyHealth.metrics.clientToServerLeaks).toBe(1);
+    expect(leakyHealth.issues[0]).toMatchObject({
+      severity: "critical",
+      category: "boundary_leak",
+      affectedFiles: ["app/members/page.tsx", "lib/prisma-client.ts"],
+    });
+  });
 });

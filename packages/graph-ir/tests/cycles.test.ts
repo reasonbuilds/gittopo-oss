@@ -164,39 +164,44 @@ describe("Tarjan SCC cycle detection", () => {
         ["a", "b"],
         ["b", "a"],
         ["a", "b", "route_call"],
+        ["b", "a", "route_call"],
       ],
     );
     for (const node of ir.nodes) node.domainId = `domain:${node.id}`;
 
     const health = scoreRepoHealth(ir);
     expect(health.issues.map((issue) => issue.category)).toEqual(["circular_dep"]);
-    expect(health.score).toBe(90);
+    expect(health.score).toBe(92);
   });
 
   it("scores a route request back across two areas as coupling and describes it as a request", () => {
     const ir = buildGraph(
-      ["alpha", "beta"],
+      ["alpha", "alpha-helper", "beta", "beta-helper"],
       [
         ["alpha", "beta"],
+        ["alpha", "beta-helper"],
+        ["alpha-helper", "beta"],
         ["beta", "alpha", "route_call"],
       ],
     );
-    for (const node of ir.nodes) node.domainId = `domain:${node.id}`;
+    for (const node of ir.nodes) {
+      node.domainId = node.id.startsWith("alpha") ? "domain:alpha" : "domain:beta";
+    }
     const call = ir.edges.find((edge) => edge.kind === "route_call");
     if (!call) throw new Error("Missing test route request");
     call.symbols = ["/api/alpha"];
 
     const health = scoreRepoHealth(ir);
-    expect(health.score).toBe(94);
+    expect(health.score).toBe(96);
     expect(health.metrics.circularDeps).toBe(0);
-    expect(health.issues).toMatchObject([{ category: "cross_domain_tangle", pointsDeducted: 6 }]);
+    expect(health.issues).toMatchObject([{ category: "cross_domain_tangle", pointsDeducted: 4 }]);
     expect(health.issues[0]?.summary).not.toContain("import");
     const [repair] = generateFixPrompts(ir, health);
     expect(repair?.estimatedImpact).not.toContain("import");
     expect(repair?.prompt).toContain("`alpha` imports exports from `beta`");
     expect(repair?.prompt).toContain("`beta` requests `/api/alpha`");
     expect(repair?.prompt).not.toContain("`beta` imports");
-    expect(repair?.prompt).not.toContain("2 imports");
+    expect(repair?.prompt).not.toContain("4 imports");
   });
 
   it("lists only the actual imports in the loop repair text", () => {

@@ -124,17 +124,99 @@ const SERVER_ONLY_SDK_IDS: ReadonlySet<string> = new Set([
   "sdk:nodemailer",
 ]);
 
-const LAYERED_SHARED_DOMAINS: ReadonlySet<string> = new Set([
-  "domain:shared",
-  "domain:data",
-  "domain:core",
-  "domain:ui",
+const SHARED_FOUNDATION_DOMAIN_SLUGS: ReadonlySet<string> = new Set([
+  "ui",
+  "components",
+  "lib",
+  "utils",
+  "shared",
+  "common",
+  "types",
+  "config",
+  "constants",
+  "hooks",
+  "styles",
+  "data",
+  "schema",
+  "schemas",
+  "core",
+  "db",
+  "database",
+  "prisma",
+  "drizzle",
+  "swr",
+  "state",
+  "layout",
+  "layouts",
+  "context",
+  "test",
+  "tests",
+  "e2e",
+  "examples",
+  "tooling",
 ]);
 
-const MAX_BOUNDARY_LEAK_DEDUCTION = 40;
-const MAX_CIRCULAR_DEP_DEDUCTION = 30;
-const MAX_HIGH_BLAST_DEDUCTION = 20;
-const MAX_CROSS_DOMAIN_DEDUCTION = 15;
+const EXEMPT_HOTSPOT_DOMAIN_SLUGS: ReadonlySet<string> = new Set([
+  "ui",
+  "components",
+  "lib",
+  "utils",
+  "shared",
+  "common",
+  "types",
+  "config",
+  "constants",
+  "hooks",
+  "styles",
+  "theme",
+  "icons",
+  "locale",
+  "i18n",
+  "dayjs",
+  "date",
+  "errors",
+  "error",
+  "schema",
+  "schemas",
+  "generated",
+  "context",
+  "swr",
+  "tests",
+  "test",
+  "e2e",
+  "examples",
+  "app-tests",
+  "test-server",
+]);
+
+const TEST_OR_STORY_PATH_RE =
+  /\.(?:test|spec|stories|story|e2e)\.[cm]?[tj]sx?$|(^|\/)(?:__tests__|__mocks__|tests?|e2e|cypress|playwright|fixtures?|mocks?|testcontainers?|test-server|app-tests|seeds?|stories|storybook)(\/|$)/i;
+
+const EXAMPLE_PATH_RE = /(^|\/)(?:examples?|demos?)(\/|$)/i;
+
+const DATA_LANE_NON_SERVER_PATH_RE =
+  /(^|[/._-])(docs|examples?|browser|zod|types?|utils?|utilities|helpers?|config|constants?|consts?|variables?|enums?)([/._-]|$)/i;
+
+const EXEMPT_HOTSPOT_PATH_RE =
+  /(^|[/._-])(ui|design-system|components?|primitives?|buttons?|icons?|badges?|tooltips?|spinners?|modals?|dialogs?|inputs?|hooks?|utils?|utilities|helpers?|cn|classnames|clsx|types?|constants?|consts?|styles?|themes?|locales?|i18n|translations?|dayjs|dates?|errors?|errorHandler|generated|generated-metadata|__generated__|schema|schemas|version|isomorphic|params|swr)([/._-]|$)/i;
+
+const REACT_HOOK_FILE_RE = /(^|\/)(?:use[A-Z]|use-)[^/]*\.[cm]?[tj]sx?$/;
+
+const DRIZZLE_TYPE_ONLY_SYMBOLS: ReadonlySet<string> = new Set([
+  "InferSelectModel",
+  "InferInsertModel",
+  "InferModel",
+  "SQL",
+  "Column",
+  "Table",
+]);
+
+const MAX_BOUNDARY_LEAK_DEDUCTION = 35;
+const MAX_CIRCULAR_DEP_DEDUCTION = 25;
+const MAX_HIGH_BLAST_DEDUCTION = 12;
+const MAX_CROSS_DOMAIN_DEDUCTION = 12;
+const MIN_TANGLE_EDGE_COUNT = 4;
+const MIN_TANGLE_EDGE_RATIO = 0.015;
 
 const SEVERITY_ORDER: Record<RepoHealthIssueSeverity, number> = {
   critical: 0,
@@ -159,6 +241,73 @@ function isCodeNode(node: GraphNode): boolean {
   );
 }
 
+function isTestOrStoryNode(node: GraphNode): boolean {
+  const filePath = node.filePath ?? "";
+  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
+}
+
+function isTestOrExampleNode(node: GraphNode): boolean {
+  const filePath = node.filePath ?? "";
+  return (
+    filePath.length > 0 && (TEST_OR_STORY_PATH_RE.test(filePath) || EXAMPLE_PATH_RE.test(filePath))
+  );
+}
+
+function isSharedFoundationDomain(domainId: string): boolean {
+  const slug = domainId.replace(/^domain:/, "");
+  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(slug);
+}
+
+function isExemptHotspotModule(node: GraphNode): boolean {
+  if (isUtilityNode(node)) return true;
+  if (node.kind === "component" || node.lane === "ui") return true;
+  if (isTestOrExampleNode(node)) return true;
+  const domainSlug = node.domainId?.replace(/^domain:/, "") ?? "";
+  if (EXEMPT_HOTSPOT_DOMAIN_SLUGS.has(domainSlug)) return true;
+  const candidatePath = node.filePath ?? node.label ?? "";
+  if (REACT_HOOK_FILE_RE.test(candidatePath)) return true;
+  return EXEMPT_HOTSPOT_PATH_RE.test(candidatePath);
+}
+
+function isRuntimeServerSdkEdge(edge: GraphEdge): boolean {
+  if (!SERVER_ONLY_SDK_IDS.has(edge.target)) {
+    return false;
+  }
+  if (edge.target === "sdk:prisma") {
+    if (edge.symbols.length === 0) return true;
+    return edge.symbols.some(
+      (sym) =>
+        sym === "PrismaClient" ||
+        sym === "default" ||
+        sym === "*" ||
+        sym === "prisma" ||
+        sym.startsWith("@prisma/") ||
+        /(?:Client|Adapter|Extension|Accelerate|Pool|Driver|Engine)/.test(sym) ||
+        /^[a-z]/.test(sym),
+    );
+  }
+  if (edge.target === "sdk:drizzle") {
+    if (edge.symbols.length === 0) return true;
+    return edge.symbols.some((sym) => !DRIZZLE_TYPE_ONLY_SYMBOLS.has(sym));
+  }
+  return true;
+}
+
+function computeLeakPerTargetDeduction(totalFiles: number): number {
+  const scaleFactor = Math.max(1, totalFiles / 400);
+  return Math.max(6, Math.round(15 / scaleFactor ** 0.25));
+}
+
+function computeCycleDeductionTotal(cycleCount: number, totalFiles: number): number {
+  if (cycleCount <= 0) return 0;
+  const scaleFactor = Math.max(1, totalFiles / 400);
+  const normalizedCycles = cycleCount / scaleFactor ** 0.6;
+  return Math.min(
+    MAX_CIRCULAR_DEP_DEDUCTION,
+    Math.max(2, Math.round(8 * normalizedCycles ** 0.82)),
+  );
+}
+
 export function formatNodeRef(node: GraphNode | undefined, fallbackId: string): string {
   if (!node) return fallbackId;
   return node.filePath ?? node.label ?? node.id;
@@ -175,6 +324,52 @@ export const PUBLIC_OR_BUNDLER_ENV_KEYS: ReadonlySet<string> = new Set([
   "PROD",
   "SSR",
   "BASE_URL",
+  "CI",
+  "VERCEL",
+  "VERCEL_PROJECT_PRODUCTION_URL",
+  "VERCEL_BRANCH_URL",
+  "VERCEL_GIT_COMMIT_SHA",
+  "VERCEL_GIT_COMMIT_REF",
+  "VERCEL_REGION",
+  "VERCEL_TARGET_ENV",
+  "PLAYWRIGHT",
+  "CI_PLAYWRIGHT",
+  "PLAYWRIGHT_TEST_BASE_URL",
+  "TEST",
+  "VITEST",
+  "JEST_WORKER_ID",
+  "INTEGRATION_TEST_MODE",
+  "GITHUB_ACTIONS",
+  "TURBO_HASH",
+  "NEXT_PHASE",
+  "ANALYZE",
+  "SKIP_ENV_VALIDATION",
+  "PORT",
+  "HOST",
+  "TZ",
+  "DEBUG",
+  "LOG_LEVEL",
+  "ENVIRONMENT",
+  "APP_URL",
+  "WEBAPP_URL",
+  "SITE_URL",
+  "BASE_PATH",
+  "RAILWAY_PUBLIC_DOMAIN",
+  "IS_DEV",
+  "IS_PROD",
+  "IS_DEMO",
+  "IS_CALCOM",
+  "APP_NAME",
+  "npm_package_version",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "OTEL_LOGS_ENABLED",
+  "OTEL_SERVICE_NAME",
+  "basePath",
+  "currentVersion",
+  "defaultLocale",
+  "defaultCurrency",
+  "cloudMode",
+  "cloudUrl",
 ]);
 
 export const PUBLIC_ENV_PREFIXES: ReadonlyArray<string> = [
@@ -247,7 +442,7 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
       const set = tablesBySource.get(edge.source) ?? new Set<string>();
       set.add(tableLabel);
       tablesBySource.set(edge.source, set);
-    } else if (edge.kind === "sdk_call" && SERVER_ONLY_SDK_IDS.has(edge.target)) {
+    } else if (edge.kind === "sdk_call" && isRuntimeServerSdkEdge(edge)) {
       nodesWithServerSdk.add(edge.source);
     }
   }
@@ -262,26 +457,29 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-    if (src.directive !== "use_client") continue;
+    if (src.directive !== "use_client" || isTestOrStoryNode(src)) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;
     if (edge.kind === "sdk_call") {
-      if (SERVER_ONLY_SDK_IDS.has(tgt.id)) {
+      if (isRuntimeServerSdkEdge(edge)) {
         reason = "server_sdk";
       }
     } else if (tgt.kind === "db_table") {
       reason = "db_table";
     } else if (tgt.kind === "api_route") {
       reason = "api_route";
-    } else if (
-      tgt.lane === "data" ||
-      tgt.directive === "use_server" ||
-      tablesBySource.has(tgt.id) ||
-      nodesWithServerSdk.has(tgt.id) ||
-      extractServerEnvKeys(tgt).length > 0
-    ) {
-      reason = "server_module";
+    } else {
+      const hasRuntimeServerSignal =
+        tgt.directive === "use_server" ||
+        tablesBySource.has(tgt.id) ||
+        nodesWithServerSdk.has(tgt.id) ||
+        extractServerEnvKeys(tgt).length > 0;
+      const isDataServerModule =
+        tgt.lane === "data" && !DATA_LANE_NON_SERVER_PATH_RE.test(tgt.filePath ?? tgt.label ?? "");
+      if (hasRuntimeServerSignal || isDataServerModule) {
+        reason = "server_module";
+      }
     }
 
     if (!reason) continue;
@@ -324,6 +522,10 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
 
 export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDetail[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  const totalFiles = Math.max(1, graph.stats.totalFiles);
+  const directThreshold = Math.max(8, Math.round(Math.sqrt(totalFiles) * 1.5));
+  const minCandidateInDegree = totalFiles <= 250 ? 3 : directThreshold;
+
   const inDegree = new Map<string, number>();
   const outDegree = new Map<string, number>();
   const directCallersByTarget = new Map<string, Set<string>>();
@@ -333,6 +535,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
     if (isUtilityNode(src) || isUtilityNode(tgt)) continue;
+    if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
 
     outDegree.set(src.id, (outDegree.get(src.id) ?? 0) + 1);
     inDegree.set(tgt.id, (inDegree.get(tgt.id) ?? 0) + 1);
@@ -341,9 +544,14 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     directCallersByTarget.set(tgt.id, callers);
   }
 
-  // Evaluate top 40 candidate non-utility code nodes that have at least 2 dependents
+  // Evaluate top 40 candidate business-logic, server, API, auth, billing, or data-access modules
   const candidates = graph.nodes
-    .filter((node) => isCodeNode(node) && !isUtilityNode(node) && (inDegree.get(node.id) ?? 0) >= 2)
+    .filter(
+      (node) =>
+        isCodeNode(node) &&
+        !isExemptHotspotModule(node) &&
+        (inDegree.get(node.id) ?? 0) >= minCandidateInDegree,
+    )
     .sort((a, b) => {
       const scoreA = (inDegree.get(a.id) ?? 0) * 2 + (outDegree.get(a.id) ?? 0);
       const scoreB = (inDegree.get(b.id) ?? 0) * 2 + (outDegree.get(b.id) ?? 0);
@@ -381,7 +589,6 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
 
     const routeSurfaces = impactedRoutes.length + impactedApiRoutes.length;
     const tableCount = impactedTables.length;
-    const crossedDomainsCount = blast.crossedDomains.length;
     const impactCount = Math.max(0, blast.subgraphNodeIds.length - 1);
 
     const directCallers = [...(directCallersByTarget.get(node.id) ?? new Set<string>())]
@@ -389,22 +596,21 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
       .sort(compareLex);
 
     const directCount = directCallers.length;
-    const isUiComponent = node.kind === "component";
 
-    const qualifies = isUiComponent
-      ? directCount >= 6 || upstreamCount >= 10
-      : (directCount >= 3 &&
-          blast.riskLevel === "high" &&
-          (routeSurfaces >= 3 || tableCount >= 2 || (routeSurfaces >= 2 && tableCount >= 1))) ||
-        directCount >= 6 ||
-        (directCount >= 4 && upstreamCount >= 10 && crossedDomainsCount >= 3);
+    const qualifies =
+      directCount >= directThreshold ||
+      (totalFiles <= 250 &&
+        directCount >= 3 &&
+        blast.riskLevel === "high" &&
+        tableCount >= 2 &&
+        routeSurfaces >= 2);
 
     if (!qualifies) continue;
 
     const severity: "high" | "medium" =
       routeSurfaces >= 3 ||
       tableCount >= 2 ||
-      directCount >= 8 ||
+      directCount >= Math.round(directThreshold * 2) ||
       (routeSurfaces >= 2 && tableCount >= 1)
         ? "high"
         : "medium";
@@ -464,13 +670,11 @@ export type TangleWithLinkKinds = Omit<CrossDomainTangleDetail, "edges"> & {
 export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: ReadonlySet<string>) {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const domainLabelMap = new Map<string, string>(graph.domains.map((d) => [d.id, d.label]));
-  const domainAppMap = new Map<string, string | undefined>(
-    graph.domains.map((d) => [d.id, d.appId]),
-  );
   const knownCycleEdges =
     cycleEdgeIds ?? new Set(detectCycles(graph, { excludeUtilities: true }).cycleEdgeIds);
 
   const directedEdgesByPair = new Map<string, GraphEdge[]>();
+  let totalModuleEdges = 0;
   let crossDomainEdgeCount = 0;
 
   for (const edge of graph.edges) {
@@ -479,6 +683,9 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     if (!src || !tgt) continue;
     if (!isCodeNode(src) || !isCodeNode(tgt)) continue;
     if (isUtilityNode(src) || isUtilityNode(tgt)) continue;
+    if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
+
+    totalModuleEdges += 1;
     if (!src.domainId || !tgt.domainId || src.domainId === tgt.domainId) continue;
 
     crossDomainEdgeCount += 1;
@@ -507,14 +714,16 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     const bidirectional = forwardEdges.length > 0 && reverseEdges.length > 0;
     const totalEdges = forwardEdges.length + reverseEdges.length;
 
-    const involvesSharedLayer =
-      LAYERED_SHARED_DOMAINS.has(pairA) || LAYERED_SHARED_DOMAINS.has(pairB);
-    const sameApp = domainAppMap.get(pairA) === domainAppMap.get(pairB);
+    const involvesSharedLayer = isSharedFoundationDomain(pairA) || isSharedFoundationDomain(pairB);
+    const edgeDensity = totalModuleEdges > 0 ? totalEdges / totalModuleEdges : 0;
 
-    // Flag either:
-    // 1. Any two-way dependency between domains (even across workspace packages)
-    // 2. Heavy one-way coupling (>= 5 distinct cross-domain edges) between peer feature domains within the same app
-    const isTangle = bidirectional || (sameApp && !involvesSharedLayer && totalEdges >= 5);
+    // Flag only meaningful bidirectional coupling between peer feature domains,
+    // normalized by total module-to-module edges and excluding shared/foundation layers.
+    const isTangle =
+      bidirectional &&
+      !involvesSharedLayer &&
+      totalEdges >= MIN_TANGLE_EDGE_COUNT &&
+      edgeDensity >= MIN_TANGLE_EDGE_RATIO;
     if (!isTangle) continue;
 
     const combinedEdges = [...forwardEdges, ...reverseEdges].sort(
@@ -651,17 +860,52 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   ).length;
   const totalTables = graph.nodes.filter((n) => n.kind === "db_table").length;
 
+  const totalFiles = Math.max(1, graph.stats.totalFiles);
   const issues: RepoHealthIssue[] = [];
 
   // 1. Client-to-server boundary leaks
+  // Deduplicate point deductions by unique leaked server target module and prioritize
+  // surfacing one representative issue per unique leaked server target first.
+  const leaksByTarget = new Map<string, ClientToServerLeakDetail[]>();
+  for (const leak of leaks) {
+    const group = leaksByTarget.get(leak.targetNodeId) ?? [];
+    group.push(leak);
+    leaksByTarget.set(leak.targetNodeId, group);
+  }
+  const orderedTargetGroups = [...leaksByTarget.values()].sort(
+    (a, b) =>
+      b.length - a.length ||
+      compareLex(a[0]?.targetRef ?? "", b[0]?.targetRef ?? "") ||
+      compareLex(a[0]?.sourceRef ?? "", b[0]?.sourceRef ?? ""),
+  );
+  const prioritizedLeaks: ClientToServerLeakDetail[] = [];
+  for (const group of orderedTargetGroups) {
+    if (group[0]) {
+      prioritizedLeaks.push(group[0]);
+    }
+  }
+  for (const group of orderedTargetGroups) {
+    for (let i = 1; i < group.length; i += 1) {
+      const extra = group[i];
+      if (extra) {
+        prioritizedLeaks.push(extra);
+      }
+    }
+  }
+
+  const perTargetLeakPts = computeLeakPerTargetDeduction(totalFiles);
+  const penalizedTargets = new Set<string>();
   let leakPointsUsed = 0;
-  for (const leak of leaks.slice(0, 10)) {
-    const rawPts = 15;
-    const pointsDeducted = Math.min(
-      rawPts,
-      Math.max(0, MAX_BOUNDARY_LEAK_DEDUCTION - leakPointsUsed),
-    );
-    leakPointsUsed += pointsDeducted;
+  for (const leak of prioritizedLeaks.slice(0, 10)) {
+    let pointsDeducted = 0;
+    if (!penalizedTargets.has(leak.targetNodeId)) {
+      penalizedTargets.add(leak.targetNodeId);
+      pointsDeducted = Math.min(
+        perTargetLeakPts,
+        Math.max(0, MAX_BOUNDARY_LEAK_DEDUCTION - leakPointsUsed),
+      );
+      leakPointsUsed += pointsDeducted;
+    }
 
     issues.push({
       id: `boundary_leak:${leak.sourceRef}->${leak.targetRef}`,
@@ -675,17 +919,20 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     });
   }
 
-  // 2. Circular dependency loops
-  let cyclePointsUsed = 0;
-  for (const cycle of cycleReport.cycles.slice(0, 10)) {
+  // 2. Circular dependency loops (size-normalized by total repo files)
+  const displayedCycles = cycleReport.cycles.slice(0, 10);
+  const totalCycleDeduction = computeCycleDeductionTotal(cycleReport.cycles.length, totalFiles);
+  const baseCyclePts =
+    displayedCycles.length > 0 ? Math.floor(totalCycleDeduction / displayedCycles.length) : 0;
+  const cycleRemainder =
+    displayedCycles.length > 0 ? totalCycleDeduction % displayedCycles.length : 0;
+
+  for (let i = 0; i < displayedCycles.length; i += 1) {
+    const cycle = displayedCycles[i];
+    if (!cycle) continue;
     const files = cycle.map((id) => formatNodeRef(nodeMap.get(id), id));
     const severity: RepoHealthIssueSeverity = files.length >= 4 ? "critical" : "high";
-    const rawPts = 10;
-    const pointsDeducted = Math.min(
-      rawPts,
-      Math.max(0, MAX_CIRCULAR_DEP_DEDUCTION - cyclePointsUsed),
-    );
-    cyclePointsUsed += pointsDeducted;
+    const pointsDeducted = baseCyclePts + (i < cycleRemainder ? 1 : 0);
 
     const preview =
       files.length <= 3
@@ -703,10 +950,10 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     });
   }
 
-  // 3. High blast-radius files
+  // 3. High blast-radius files (capped at -12)
   let blastPointsUsed = 0;
   for (const hotspot of hotspots.slice(0, 5)) {
-    const rawPts = hotspot.severity === "high" ? 6 : 4;
+    const rawPts = hotspot.severity === "high" ? 4 : 3;
     const pointsDeducted = Math.min(
       rawPts,
       Math.max(0, MAX_HIGH_BLAST_DEDUCTION - blastPointsUsed),
@@ -748,12 +995,12 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     });
   }
 
-  // 4. Cross-domain tangles
+  // 4. Cross-domain tangles (capped at -12)
   let tanglePointsUsed = 0;
   for (const tangle of tangles.slice(0, 5)) {
     const severity: RepoHealthIssueSeverity =
       tangle.bidirectional && tangle.edgeCount >= 4 ? "high" : "medium";
-    const rawPts = tangle.bidirectional ? 6 : 4;
+    const rawPts = 4;
     const pointsDeducted = Math.min(
       rawPts,
       Math.max(0, MAX_CROSS_DOMAIN_DEDUCTION - tanglePointsUsed),

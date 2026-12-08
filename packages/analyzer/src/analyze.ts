@@ -88,6 +88,22 @@ function buildEnvSummary(envKeys: string[]): string | undefined {
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
 
+function hasRuntimePrismaSymbol(specifier: string, symbols: string[]): boolean {
+  if (specifier !== "@prisma/client" && !specifier.startsWith("@prisma/client/")) {
+    return true;
+  }
+  return symbols.some(
+    (sym) =>
+      sym === "PrismaClient" ||
+      sym === "default" ||
+      sym === "*" ||
+      sym === "prisma" ||
+      sym.startsWith("@prisma/") ||
+      /(?:Client|Adapter|Extension|Accelerate|Pool|Driver|Engine)/.test(sym) ||
+      /^[a-z]/.test(sym),
+  );
+}
+
 export async function analyzeRepository(options: AnalyzeRepositoryOptions): Promise<GraphIR> {
   const resolvedInput = path.resolve(options.rootDir);
   const rootDir = await realpath(resolvedInput).catch(() => resolvedInput);
@@ -312,13 +328,26 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
       } else if (resolved.kind === "external") {
         const sdk = matchExternalSdk(imp.specifier);
         if (sdk) {
-          ensureExternalSdkNode(sdk);
           const symbols =
             runtimeBindings.length > 0
               ? runtimeBindings.map((b) =>
                   b.importedName === "default" ? b.localName : b.importedName,
                 )
               : [imp.namespaceLocalName ?? resolved.packageName];
+
+          // Skip type/enum-only `@prisma/client` imports (e.g. `import { User, Role, Prisma } from "@prisma/client"`
+          // in shared `lib/types.ts`) when the file neither imports a runtime Prisma client/driver symbol nor runs Prisma queries.
+          if (
+            sdk.id === "sdk:prisma" &&
+            !imp.isNamespace &&
+            !imp.isSideEffect &&
+            mod.prismaCalls.length === 0 &&
+            !hasRuntimePrismaSymbol(imp.specifier, symbols)
+          ) {
+            continue;
+          }
+
+          ensureExternalSdkNode(sdk);
 
           for (const sym of symbols) {
             addEdge(edges, {

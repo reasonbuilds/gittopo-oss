@@ -7302,6 +7302,12 @@ function buildEnvSummary(envKeys) {
   const joined = `${prefix}${safeKeys.join(", ")}`;
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
+function hasRuntimePrismaSymbol(specifier, symbols) {
+  if (specifier !== "@prisma/client" && !specifier.startsWith("@prisma/client/")) {
+    return true;
+  }
+  return symbols.some((sym) => sym === "PrismaClient" || sym === "default" || sym === "*" || sym === "prisma" || sym.startsWith("@prisma/") || /(?:Client|Adapter|Extension|Accelerate|Pool|Driver|Engine)/.test(sym) || /^[a-z]/.test(sym));
+}
 async function analyzeRepository(options) {
   const resolvedInput = path5.resolve(options.rootDir);
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
@@ -7470,8 +7476,11 @@ async function analyzeRepository(options) {
       } else if (resolved.kind === "external") {
         const sdk = matchExternalSdk(imp.specifier);
         if (sdk) {
-          ensureExternalSdkNode(sdk);
           const symbols = runtimeBindings.length > 0 ? runtimeBindings.map((b) => b.importedName === "default" ? b.localName : b.importedName) : [imp.namespaceLocalName ?? resolved.packageName];
+          if (sdk.id === "sdk:prisma" && !imp.isNamespace && !imp.isSideEffect && mod.prismaCalls.length === 0 && !hasRuntimePrismaSymbol(imp.specifier, symbols)) {
+            continue;
+          }
+          ensureExternalSdkNode(sdk);
           for (const sym of symbols) {
             addEdge(edges, {
               source: sourceNodeId,

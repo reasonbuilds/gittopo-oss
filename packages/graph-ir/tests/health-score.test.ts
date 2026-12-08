@@ -562,4 +562,585 @@ describe("scoreRepoHealth", () => {
       expect(leakyHealth.issues[0]?.summary).not.toContain("NODE_ENV");
     }
   });
+
+  it("allows CI, Vercel, Playwright, and runtime flags while strictly flagging database, AI, auth, and secret env keys", () => {
+    const allowedRuntimeAndCiKeys = [
+      "CI",
+      "VERCEL",
+      "VERCEL_PROJECT_PRODUCTION_URL",
+      "VERCEL_BRANCH_URL",
+      "VERCEL_GIT_COMMIT_SHA",
+      "VERCEL_GIT_COMMIT_REF",
+      "VERCEL_REGION",
+      "VERCEL_TARGET_ENV",
+      "PLAYWRIGHT",
+      "TEST",
+      "VITEST",
+      "JEST_WORKER_ID",
+      "GITHUB_ACTIONS",
+      "TURBO_HASH",
+      "NEXT_PHASE",
+      "ANALYZE",
+      "PORT",
+      "HOST",
+      "TZ",
+      "DEBUG",
+      "LOG_LEVEL",
+      "APP_URL",
+      "WEBAPP_URL",
+      "SITE_URL",
+      "BASE_PATH",
+      "IS_DEV",
+      "IS_PROD",
+      "IS_CALCOM",
+      "APP_NAME",
+    ];
+    for (const key of allowedRuntimeAndCiKeys) {
+      expect(isPublicOrBundlerEnvKey(key)).toBe(true);
+    }
+
+    const strictSecretKeys = [
+      "DATABASE_URL",
+      "DIRECT_URL",
+      "POSTGRES_URL",
+      "POSTGRES_PASSWORD",
+      "REDIS_URL",
+      "STRIPE_SECRET_KEY",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "AUTH_SECRET",
+      "NEXTAUTH_SECRET",
+      "JWT_SECRET",
+      "PRIVATE_KEY",
+      "WEBHOOK_SIGNING_SECRET",
+      "SERVICE_API_TOKEN",
+      "DB_ADMIN_PASSWORD",
+    ];
+    for (const key of strictSecretKeys) {
+      expect(isPublicOrBundlerEnvKey(key)).toBe(false);
+    }
+
+    const clean = makeCleanGraph();
+    const utilsNode = clean.nodes.find((n) => n.id === "file:lib/utils.ts");
+    if (utilsNode) {
+      utilsNode.summary = `Env keys: ${allowedRuntimeAndCiKeys.join(", ")}`;
+    }
+    const cleanHealth = scoreRepoHealth(clean);
+    expect(cleanHealth.metrics.clientToServerLeaks).toBe(0);
+    expect(cleanHealth.score).toBe(100);
+  });
+
+  it("deduplicates boundary leak penalties by unique leaked server target module and caps at 35", () => {
+    function buildFanInLeakGraph(
+      totalFiles: number,
+      targetCount: number,
+      callersPerTarget: number,
+    ): GraphIR {
+      const nodes: GraphIR["nodes"] = [];
+      const edges: GraphIR["edges"] = [];
+      for (let t = 0; t < targetCount; t += 1) {
+        nodes.push({
+          id: `file:lib/server-config-${t}.ts`,
+          label: `server-config-${t}.ts`,
+          kind: "service",
+          lane: "domain",
+          filePath: `lib/server-config-${t}.ts`,
+          domainId: "domain:billing",
+          exportedSymbols: ["getSecret"],
+          summary: "Env keys: DATABASE_URL, STRIPE_SECRET_KEY",
+        });
+        for (let c = 0; c < callersPerTarget; c += 1) {
+          const clientId = `file:app/feature-${t}-${c}/page.tsx`;
+          nodes.push({
+            id: clientId,
+            label: `feature-${t}-${c}/page.tsx`,
+            kind: "route",
+            lane: "ui",
+            filePath: `app/feature-${t}-${c}/page.tsx`,
+            domainId: `domain:feat-${c}`,
+            directive: "use_client",
+            exportedSymbols: ["default"],
+          });
+          edges.push({
+            id: `e-leak-${t}-${c}`,
+            source: clientId,
+            target: `file:lib/server-config-${t}.ts`,
+            kind: "import",
+            confidence: "deterministic",
+            symbols: ["getSecret"],
+          });
+        }
+      }
+      return {
+        schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+        repo: {
+          owner: "acme",
+          name: "dedup-leaks",
+          commitSha: "3333333333333333333333333333333333333333",
+        },
+        generatedAt: "2026-12-08T00:00:00.000Z",
+        analyzerVersion: "0.1.0",
+        redacted: false,
+        stats: { totalFiles, totalNodes: nodes.length, totalEdges: edges.length, truncated: false },
+        domains: [
+          { id: "domain:billing", label: "Billing", lane: "domain", nodeCount: targetCount },
+        ],
+        nodes,
+        edges,
+      };
+    }
+
+    // 14 client files importing 1 leaked server constants/config module in a small repo:
+    // metrics reports 14 leak edges truthfully, but deduction charges only 1 unique target (-15), NEVER -40!
+    const singleTargetSmall = scoreRepoHealth(buildFanInLeakGraph(200, 1, 14));
+    expect(singleTargetSmall.metrics.clientToServerLeaks).toBe(14);
+    const singleTargetLeakDed = singleTargetSmall.issues
+      .filter((i) => i.category === "boundary_leak")
+      .reduce((sum, i) => sum + i.pointsDeducted, 0);
+    expect(singleTargetLeakDed).toBe(15);
+    expect(singleTargetSmall.score).toBe(
+      100 - singleTargetSmall.issues.reduce((s, i) => s + i.pointsDeducted, 0),
+    );
+
+    // 14 client files across 2 unique leaked targets in a 9,000-file monorepo:
+    // Both unique targets are surfaced and scaled gently (not multiplied by 14 callers)
+    const twoTargetsLarge = scoreRepoHealth(buildFanInLeakGraph(9000, 2, 7));
+    expect(twoTargetsLarge.metrics.clientToServerLeaks).toBe(14);
+    const leakIssuesLarge = twoTargetsLarge.issues.filter((i) => i.category === "boundary_leak");
+    const uniqueDeductedTargets = new Set(
+      leakIssuesLarge.filter((i) => i.pointsDeducted > 0).map((i) => i.affectedFiles[1]),
+    );
+    expect(uniqueDeductedTargets.size).toBe(2);
+    const twoTargetDed = leakIssuesLarge.reduce((sum, i) => sum + i.pointsDeducted, 0);
+    expect(twoTargetDed).toBeGreaterThanOrEqual(12);
+    expect(twoTargetDed).toBeLessThanOrEqual(18);
+
+    // Many unique leaked server targets cap at -35
+    const manyTargets = scoreRepoHealth(buildFanInLeakGraph(200, 6, 2));
+    const manyTargetsDed = manyTargets.issues
+      .filter((i) => i.category === "boundary_leak")
+      .reduce((sum, i) => sum + i.pointsDeducted, 0);
+    expect(manyTargetsDed).toBe(35);
+  });
+
+  it("size-normalizes circular dependency deductions while reporting exact cycle counts", () => {
+    function buildCycleGraph(totalFiles: number, cycleCount: number): GraphIR {
+      const nodes: GraphIR["nodes"] = [];
+      const edges: GraphIR["edges"] = [];
+      for (let i = 0; i < cycleCount; i += 1) {
+        const a = `file:lib/mod-${i}-a.ts`;
+        const b = `file:lib/mod-${i}-b.ts`;
+        nodes.push(
+          {
+            id: a,
+            label: `mod-${i}-a.ts`,
+            kind: "service",
+            lane: "domain",
+            filePath: `lib/mod-${i}-a.ts`,
+            domainId: `domain:mod-${i}`,
+            exportedSymbols: ["a"],
+          },
+          {
+            id: b,
+            label: `mod-${i}-b.ts`,
+            kind: "service",
+            lane: "domain",
+            filePath: `lib/mod-${i}-b.ts`,
+            domainId: `domain:mod-${i}`,
+            exportedSymbols: ["b"],
+          },
+        );
+        edges.push(
+          {
+            id: `e-${i}-1`,
+            source: a,
+            target: b,
+            kind: "import",
+            confidence: "deterministic",
+            symbols: ["b"],
+          },
+          {
+            id: `e-${i}-2`,
+            source: b,
+            target: a,
+            kind: "import",
+            confidence: "deterministic",
+            symbols: ["a"],
+          },
+        );
+      }
+      return {
+        schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+        repo: {
+          owner: "acme",
+          name: "cycle-scale",
+          commitSha: "4444444444444444444444444444444444444444",
+        },
+        generatedAt: "2026-12-08T00:00:00.000Z",
+        analyzerVersion: "0.1.0",
+        redacted: false,
+        stats: { totalFiles, totalNodes: nodes.length, totalEdges: edges.length, truncated: false },
+        domains: [],
+        nodes,
+        edges,
+      };
+    }
+
+    const cycleDed = (h: ReturnType<typeof scoreRepoHealth>) =>
+      h.issues
+        .filter((i) => i.category === "circular_dep")
+        .reduce((s, i) => s + i.pointsDeducted, 0);
+
+    // Small repo (<= 400 files) keeps sharp sensitivity: 1 cycle = -8, 3 cycles = -20, 5 cycles = -25 cap
+    const small1 = scoreRepoHealth(buildCycleGraph(100, 1));
+    const small3 = scoreRepoHealth(buildCycleGraph(100, 3));
+    const small5 = scoreRepoHealth(buildCycleGraph(100, 5));
+    expect(small1.metrics.circularDeps).toBe(1);
+    expect(cycleDed(small1)).toBe(8);
+    expect(cycleDed(small3)).toBe(20);
+    expect(cycleDed(small5)).toBe(25);
+
+    // Large monorepos normalize cleanly by size while keeping exact cycle counts
+    const aiScale = scoreRepoHealth(buildCycleGraph(8400, 1));
+    expect(aiScale.metrics.circularDeps).toBe(1);
+    expect(cycleDed(aiScale)).toBeGreaterThanOrEqual(2);
+    expect(cycleDed(aiScale)).toBeLessThanOrEqual(3);
+    expect(aiScale.score).toBe(100 - cycleDed(aiScale));
+
+    const twentyScale = scoreRepoHealth(buildCycleGraph(25000, 5));
+    expect(twentyScale.metrics.circularDeps).toBe(5);
+    expect(cycleDed(twentyScale)).toBeGreaterThanOrEqual(4);
+    expect(cycleDed(twentyScale)).toBeLessThanOrEqual(6);
+
+    const payloadScale = scoreRepoHealth(buildCycleGraph(8300, 48));
+    expect(payloadScale.metrics.circularDeps).toBe(48);
+    expect(cycleDed(payloadScale)).toBeGreaterThanOrEqual(18);
+    expect(cycleDed(payloadScale)).toBeLessThanOrEqual(25);
+  });
+
+  it("exempts UI primitives, hooks, and shared foundation modules from hotspot and tangle penalties while capping real deductions at -12", () => {
+    const nodes: GraphIR["nodes"] = [
+      {
+        id: "file:packages/ui/src/button.tsx",
+        label: "button.tsx",
+        kind: "component",
+        lane: "ui",
+        filePath: "packages/ui/src/button.tsx",
+        domainId: "domain:ui",
+        exportedSymbols: ["Button"],
+      },
+      {
+        id: "file:packages/lib/hooks/useLocale.ts",
+        label: "useLocale.ts",
+        kind: "service",
+        lane: "domain",
+        filePath: "packages/lib/hooks/useLocale.ts",
+        domainId: "domain:lib",
+        exportedSymbols: ["useLocale"],
+      },
+      {
+        id: "file:packages/dayjs/index.ts",
+        label: "dayjs/index.ts",
+        kind: "service",
+        lane: "domain",
+        filePath: "packages/dayjs/index.ts",
+        domainId: "domain:dayjs",
+        exportedSymbols: ["dayjs"],
+      },
+      {
+        id: "file:packages/front/src/generated-metadata/schema.ts",
+        label: "schema.ts",
+        kind: "service",
+        lane: "domain",
+        filePath: "packages/front/src/generated-metadata/schema.ts",
+        domainId: "domain:front",
+        exportedSymbols: ["SCHEMA"],
+      },
+    ];
+    const edges: GraphIR["edges"] = [];
+
+    // 25 feature modules all importing UI button, useLocale, dayjs, and generated schema,
+    // plus bidirectional imports between domain:ui and domain:checkout (shared UI layer must be exempt)
+    for (let i = 0; i < 25; i += 1) {
+      const callerId = `file:apps/web/features/checkout/step-${i}.ts`;
+      nodes.push({
+        id: callerId,
+        label: `step-${i}.ts`,
+        kind: "service",
+        lane: "domain",
+        filePath: `apps/web/features/checkout/step-${i}.ts`,
+        domainId: "domain:checkout",
+        exportedSymbols: [`step${i}`],
+      });
+      edges.push(
+        {
+          id: `eb-${i}`,
+          source: callerId,
+          target: "file:packages/ui/src/button.tsx",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["Button"],
+        },
+        {
+          id: `eh-${i}`,
+          source: callerId,
+          target: "file:packages/lib/hooks/useLocale.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["useLocale"],
+        },
+        {
+          id: `ed-${i}`,
+          source: callerId,
+          target: "file:packages/dayjs/index.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["dayjs"],
+        },
+        {
+          id: `es-${i}`,
+          source: callerId,
+          target: "file:packages/front/src/generated-metadata/schema.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["SCHEMA"],
+        },
+      );
+    }
+    // Separate UI file importing from domain:checkout (creates non-cyclic bidirectional domain:ui <-> domain:checkout;
+    // still exempt because domain:ui is a shared foundation domain)
+    nodes.push({
+      id: "file:packages/ui/src/checkout-card.tsx",
+      label: "checkout-card.tsx",
+      kind: "component",
+      lane: "ui",
+      filePath: "packages/ui/src/checkout-card.tsx",
+      domainId: "domain:ui",
+      exportedSymbols: ["CheckoutCard"],
+    });
+    edges.push({
+      id: "e-ui-back",
+      source: "file:packages/ui/src/checkout-card.tsx",
+      target: "file:apps/web/features/checkout/step-0.ts",
+      kind: "import",
+      confidence: "deterministic",
+      symbols: ["step0"],
+    });
+
+    const graph: GraphIR = {
+      schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+      repo: {
+        owner: "acme",
+        name: "clean-monorepo",
+        commitSha: "5555555555555555555555555555555555555555",
+      },
+      generatedAt: "2026-12-08T00:00:00.000Z",
+      analyzerVersion: "0.1.0",
+      redacted: false,
+      stats: {
+        totalFiles: 120,
+        totalNodes: nodes.length,
+        totalEdges: edges.length,
+        truncated: false,
+      },
+      domains: [
+        { id: "domain:ui", label: "Ui", lane: "ui", nodeCount: 2 },
+        { id: "domain:lib", label: "Lib", lane: "domain", nodeCount: 1 },
+        { id: "domain:dayjs", label: "Dayjs", lane: "domain", nodeCount: 1 },
+        { id: "domain:front", label: "Front", lane: "domain", nodeCount: 1 },
+        { id: "domain:checkout", label: "Checkout", lane: "domain", nodeCount: 25 },
+      ],
+      nodes,
+      edges,
+    };
+
+    const health = scoreRepoHealth(graph);
+    expect(health.metrics.highBlastRadiusFiles).toBe(0);
+    expect(health.issues.filter((i) => i.category === "cross_domain_tangle")).toEqual([]);
+    expect(health.score).toBe(100);
+    expect(health.grade).toBe("A+");
+
+    // Now add 4 genuine high-fan-in server/billing hotspots (> directThreshold of 16 for 120 files):
+    // all 4 are detected, and total high_blast_radius deduction caps cleanly at -12
+    for (let h = 0; h < 4; h += 1) {
+      const svcId = `file:apps/web/server/billing-core-${h}.ts`;
+      nodes.push({
+        id: svcId,
+        label: `billing-core-${h}.ts`,
+        kind: "service",
+        lane: "domain",
+        filePath: `apps/web/server/billing-core-${h}.ts`,
+        domainId: "domain:billing",
+        exportedSymbols: [`runBilling${h}`],
+      });
+      for (let i = 0; i < 20; i += 1) {
+        edges.push({
+          id: `e-hot-${h}-${i}`,
+          source: `file:apps/web/features/checkout/step-${i}.ts`,
+          target: svcId,
+          kind: "import",
+          confidence: "deterministic",
+          symbols: [`runBilling${h}`],
+        });
+      }
+    }
+    graph.domains.push({ id: "domain:billing", label: "Billing", lane: "domain", nodeCount: 4 });
+    graph.stats.totalNodes = nodes.length;
+    graph.stats.totalEdges = edges.length;
+
+    const hotspotHealth = scoreRepoHealth(graph);
+    expect(hotspotHealth.metrics.highBlastRadiusFiles).toBe(4);
+    const hotspotDed = hotspotHealth.issues
+      .filter((i) => i.category === "high_blast_radius")
+      .reduce((sum, i) => sum + i.pointsDeducted, 0);
+    expect(hotspotDed).toBe(12);
+    expect(hotspotHealth.score).toBe(88);
+  });
+
+  it("ignores low-density cross-domain edges in large repos and skips type/enum-only Prisma SDK edges", () => {
+    const nodes: GraphIR["nodes"] = [
+      {
+        id: "file:app/settings/page.tsx",
+        label: "settings/page.tsx",
+        kind: "route",
+        lane: "ui",
+        filePath: "app/settings/page.tsx",
+        domainId: "domain:settings",
+        directive: "use_client",
+        exportedSymbols: ["default"],
+      },
+      {
+        id: "file:lib/types.ts",
+        label: "types.ts",
+        kind: "utility",
+        lane: "domain",
+        filePath: "lib/types.ts",
+        domainId: "domain:shared",
+        isUtility: true,
+        exportedSymbols: ["WorkspaceRole"],
+      },
+      {
+        id: "sdk:prisma",
+        label: "Prisma",
+        kind: "external_sdk",
+        lane: "external",
+        exportedSymbols: [],
+      },
+    ];
+    const edges: GraphIR["edges"] = [
+      {
+        id: "e-client-types",
+        source: "file:app/settings/page.tsx",
+        target: "file:lib/types.ts",
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["WorkspaceRole"],
+      },
+      // Type/enum-only Prisma edge (no PrismaClient) must not be flagged as a runtime leak
+      {
+        id: "e-types-prisma-enum",
+        source: "file:lib/types.ts",
+        target: "sdk:prisma",
+        kind: "sdk_call",
+        confidence: "deterministic",
+        symbols: ["WorkspaceRole", "Link", "Prisma"],
+      },
+    ];
+
+    // Add 400 intra-domain edges + 4 bidirectional edges between domain:alpha and domain:beta (4/404 = 0.99% < 1.5%)
+    for (let i = 0; i < 400; i += 1) {
+      const a = `file:packages/alpha/mod-${i}.ts`;
+      const b = `file:packages/alpha/mod-${i + 1}.ts`;
+      if (i === 0) {
+        nodes.push({
+          id: a,
+          label: `mod-${i}.ts`,
+          kind: "service",
+          lane: "domain",
+          filePath: `packages/alpha/mod-${i}.ts`,
+          domainId: "domain:alpha",
+          exportedSymbols: ["fn"],
+        });
+      }
+      nodes.push({
+        id: b,
+        label: `mod-${i + 1}.ts`,
+        kind: "service",
+        lane: "domain",
+        filePath: `packages/alpha/mod-${i + 1}.ts`,
+        domainId: "domain:alpha",
+        exportedSymbols: ["fn"],
+      });
+      edges.push({
+        id: `e-intra-${i}`,
+        source: a,
+        target: b,
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["fn"],
+      });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      const beta = `file:packages/beta/item-${i}.ts`;
+      nodes.push({
+        id: beta,
+        label: `item-${i}.ts`,
+        kind: "service",
+        lane: "domain",
+        filePath: `packages/beta/item-${i}.ts`,
+        domainId: "domain:beta",
+        exportedSymbols: ["run"],
+      });
+      edges.push(
+        {
+          id: `e-ab-${i}`,
+          source: `file:packages/alpha/mod-${i}.ts`,
+          target: beta,
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["run"],
+        },
+        {
+          id: `e-ba-${i}`,
+          source: beta,
+          target: `file:packages/alpha/mod-${i + 10}.ts`,
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["fn"],
+        },
+      );
+    }
+
+    const graph: GraphIR = {
+      schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+      repo: {
+        owner: "acme",
+        name: "large-low-density",
+        commitSha: "6666666666666666666666666666666666666666",
+      },
+      generatedAt: "2026-12-08T00:00:00.000Z",
+      analyzerVersion: "0.1.0",
+      redacted: false,
+      stats: {
+        totalFiles: 2000,
+        totalNodes: nodes.length,
+        totalEdges: edges.length,
+        truncated: false,
+      },
+      domains: [
+        { id: "domain:alpha", label: "Alpha", lane: "domain", nodeCount: 401 },
+        { id: "domain:beta", label: "Beta", lane: "domain", nodeCount: 2 },
+        { id: "domain:settings", label: "Settings", lane: "ui", nodeCount: 1 },
+        { id: "domain:shared", label: "Shared", lane: "domain", nodeCount: 1 },
+      ],
+      nodes,
+      edges,
+    };
+
+    const health = scoreRepoHealth(graph);
+    expect(health.metrics.clientToServerLeaks).toBe(0);
+    expect(health.issues.filter((i) => i.category === "cross_domain_tangle")).toEqual([]);
+    expect(health.score).toBe(100);
+  });
 });

@@ -371,6 +371,14 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
 
   const directive = detectTopLevelDirective(program);
 
+  // Track `import type ...` declarations by start offset so even `import type {} from "./x"` is recognized as type-only
+  const typeOnlyImportStarts = new Set<number>();
+  for (const stmt of program.body) {
+    if (stmt.type === "ImportDeclaration" && stmt.importKind === "type") {
+      typeOnlyImportStarts.add(stmt.start);
+    }
+  }
+
   // Extract static imports
   const imports: ParsedImport[] = [];
   for (const imp of mod.staticImports) {
@@ -400,8 +408,10 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       }
     }
 
-    const isSideEffect = imp.entries.length === 0;
-    const isTypeOnly = imp.entries.length > 0 && imp.entries.every((e) => e.isType);
+    const declaredTypeOnly = typeOnlyImportStarts.has(imp.start);
+    const isTypeOnly =
+      declaredTypeOnly || (imp.entries.length > 0 && imp.entries.every((e) => e.isType));
+    const isSideEffect = !isTypeOnly && imp.entries.length === 0;
 
     imports.push({
       specifier,

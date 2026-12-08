@@ -4,6 +4,30 @@ export {
   computePrArchitectureDiff,
 } from "./blast-radius.js";
 export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
+export {
+  type FixPromptItem,
+  generateCompactAgentContext,
+  generateFixPrompts,
+} from "./fix-prompts.js";
+export {
+  type BoundaryLeakReason,
+  type ClientToServerLeakDetail,
+  type CrossDomainTangleDetail,
+  type HealthGrade,
+  type HighBlastRadiusDetail,
+  KNOWN_AI_SDK_IDS,
+  type RepoHealthIssue,
+  type RepoHealthIssueCategory,
+  type RepoHealthIssueSeverity,
+  type RepoHealthMetrics,
+  type RepoHealthScore,
+  computeHealthGrade,
+  detectAiSdks,
+  detectClientToServerLeaks,
+  detectCrossDomainTangles,
+  findHighBlastRadiusHotspots,
+  scoreRepoHealth,
+} from "./health-score.js";
 export { projectSemanticZoom } from "./projection.js";
 export {
   ARCH_LANE_PARTITION,

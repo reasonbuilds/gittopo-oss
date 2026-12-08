@@ -5,8 +5,11 @@ import {
   assertZeroSourceCodeEgress,
   computeBlastRadius,
   detectCycles,
+  generateCompactAgentContext,
+  generateFixPrompts,
   parseGraphIR,
   projectSemanticZoom,
+  scoreRepoHealth,
 } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it } from "vitest";
 import { analyzeRepository } from "../src/index.js";
@@ -370,5 +373,166 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     });
     const cycles = detectCycles(symlinkIr, { excludeUtilities: true });
     expect(cycles.cycles).toEqual([["file:lib/cycle-a.ts", "file:lib/cycle-b.ts"]]);
+  });
+
+  it("ignores TypeScript import type and export type so they never emit false boundary leaks, cycles, db_query, or sdk_call edges", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-import-type-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+
+    await mkdir(path.join(dir, "app/profile"), { recursive: true });
+    await mkdir(path.join(dir, "db"), { recursive: true });
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+
+    await writeFile(
+      path.join(dir, "db/schema.ts"),
+      `
+        import { pgTable, text } from "drizzle-orm/pg-core";
+        export const accounts = pgTable("accounts", { id: text("id").primaryKey() });
+        export type AccountRow = typeof accounts.$inferSelect;
+      `,
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(dir, "lib/client-safe.ts"),
+      "export function formatLabel(name: string) { return name.trim(); }\n",
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(dir, "lib/server-service.ts"),
+      `
+        import { accounts } from "../db/schema";
+        import type { ClientProfileProps } from "../app/profile/page";
+        export interface ServerDTO { id: string; label: string; }
+        export function loadAccount(props?: ClientProfileProps) {
+          const secret = process.env.DATABASE_SECRET_KEY;
+          return { accounts, secret, props };
+        }
+      `,
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(dir, "lib/index.ts"),
+      `
+        export { formatLabel } from "./client-safe";
+        export { loadAccount } from "./server-service";
+        export type { ServerDTO } from "./server-service";
+      `,
+      "utf8",
+    );
+
+    await writeFile(
+      path.join(dir, "app/profile/page.tsx"),
+      `
+        "use client";
+        import type OpenAI from "openai";
+        import type { Mistral } from "@mistralai/mistralai";
+        import type { accounts, AccountRow } from "../../db/schema";
+        import type * as ServerNS from "../../lib/server-service";
+        import type {} from "../../lib/server-service";
+        import { formatLabel, type ServerDTO } from "../../lib";
+        export type { ServerDTO as ReExportedDTO } from "../../lib/server-service";
+        export type * from "../../lib/server-service";
+
+        export interface ClientProfileProps {
+          dto: ServerDTO;
+          row?: AccountRow;
+          tableType?: typeof accounts;
+          client?: OpenAI | Mistral;
+          ns?: typeof ServerNS;
+        }
+
+        export default function ProfilePage(props: ClientProfileProps) {
+          return <main>{formatLabel(props.dto.label)}</main>;
+        }
+      `,
+      "utf8",
+    );
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "type-only-clean",
+      commitSha: "ddddddd",
+    });
+
+    const profileEdges = ir.edges.filter((e) => e.source === "file:app/profile/page.tsx");
+    // Only the runtime value import `formatLabel` -> `lib/client-safe.ts` should exist!
+    expect(profileEdges.map((e) => `${e.target}:${e.kind}`)).toEqual([
+      "file:lib/client-safe.ts:import",
+    ]);
+
+    // Zero false SDK hits for type-only OpenAI / Mistral imports
+    expect(ir.nodes.find((n) => n.id === "sdk:openai")).toBeUndefined();
+    expect(ir.nodes.find((n) => n.id === "sdk:mistral")).toBeUndefined();
+
+    // Zero false circular dependency between server-service.ts and app/profile/page.tsx
+    const cycles = detectCycles(ir, { excludeUtilities: true });
+    expect(cycles.hasCycles).toBe(false);
+
+    // Zero false boundary leaks in health scorer
+    const health = scoreRepoHealth(ir);
+    expect(health.metrics.clientToServerLeaks).toBe(0);
+    expect(health.metrics.circularDeps).toBe(0);
+    expect(health.score).toBe(100);
+    expect(health.grade).toBe("A+");
+  });
+
+  it("detects runtime imports of newly added AI SDKs and scores next-saas-demo end-to-end", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-ai-sdks-"));
+    tempDirs.push(dir);
+    await writeFile(
+      path.join(dir, "ai-router.ts"),
+      `
+        import { Mistral } from "@mistralai/mistralai";
+        import ollama from "ollama";
+        import Together from "together-ai";
+        import { OpenRouter } from "@openrouter/sdk";
+        import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
+        export const clients = { Mistral, ollama, Together, OpenRouter, BedrockRuntimeClient };
+      `,
+      "utf8",
+    );
+
+    const aiIr = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "ai-router",
+      commitSha: "eeeeeee",
+    });
+    const aiHealth = scoreRepoHealth(aiIr);
+    expect(aiHealth.metrics.aiSdksDetected).toEqual([
+      "AWS Bedrock",
+      "Mistral AI",
+      "Ollama",
+      "OpenRouter",
+      "Together AI",
+    ]);
+
+    // End-to-end golden fixture health + fix prompts + compact CLAUDE.md context
+    const fixtureIr = await analyzeRepository({
+      rootDir: FIXTURE_DIR,
+      owner: "acme",
+      name: "next-saas-demo",
+      commitSha: "1234567890abcdef",
+    });
+    const fixtureHealth = scoreRepoHealth(fixtureIr);
+    expect(fixtureHealth.metrics.clientToServerLeaks).toBe(1);
+    expect(fixtureHealth.metrics.circularDeps).toBe(1);
+    expect(fixtureHealth.metrics.highBlastRadiusFiles).toBeGreaterThanOrEqual(1);
+    expect(fixtureHealth.metrics.aiSdksDetected).toEqual(["OpenAI"]);
+
+    const prompts = generateFixPrompts(fixtureIr, fixtureHealth);
+    expect(prompts.length).toBe(fixtureHealth.issues.length);
+    expect(prompts[0]?.category).toBe("boundary_leak");
+
+    const compactCtx = generateCompactAgentContext(fixtureIr, fixtureHealth);
+    expect(compactCtx.split("\n").length).toBeLessThan(120);
+    expect(compactCtx.endsWith("<!-- Generated by gittopo.com | npx gittopo context -->")).toBe(
+      true,
+    );
   });
 });

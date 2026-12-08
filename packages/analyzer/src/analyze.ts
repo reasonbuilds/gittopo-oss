@@ -238,13 +238,23 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
 
-    // 8a. Static imports (2-pass symbol-level barrel bypass)
+    // 8a. Static imports (2-pass symbol-level barrel bypass; ignore type-only imports!)
     for (const imp of mod.imports) {
+      if (imp.isTypeOnly) {
+        continue;
+      }
+
+      const runtimeBindings = imp.bindings.filter((b) => !b.isType);
+      const hasRuntimeNamespaceOrSideEffect = imp.isNamespace || imp.isSideEffect;
+      if (!hasRuntimeNamespaceOrSideEffect && runtimeBindings.length === 0) {
+        continue;
+      }
+
       const resolved = moduleResolver.resolve(filePath, imp.specifier);
 
       if (resolved.kind === "internal") {
         // Namespace or side-effect import points directly to resolved file
-        if (imp.isNamespace || imp.isSideEffect || imp.bindings.length === 0) {
+        if (hasRuntimeNamespaceOrSideEffect) {
           const targetNodeId = `file:${resolved.filePath}`;
           if (nodeMap.has(targetNodeId)) {
             const edgeKind: EdgeKind = serverActionFileSet.has(resolved.filePath)
@@ -261,8 +271,8 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
           }
         }
 
-        // Individual bindings resolve through barrels to their true defining module!
-        for (const binding of imp.bindings) {
+        // Individual runtime bindings resolve through barrels to their true defining module!
+        for (const binding of runtimeBindings) {
           const origin = barrelResolver.resolveSymbolOrigin(
             resolved.filePath,
             binding.importedName,
@@ -303,8 +313,8 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         if (sdk) {
           ensureExternalSdkNode(sdk);
           const symbols =
-            imp.bindings.length > 0
-              ? imp.bindings.map((b) =>
+            runtimeBindings.length > 0
+              ? runtimeBindings.map((b) =>
                   b.importedName === "default" ? b.localName : b.importedName,
                 )
               : [imp.namespaceLocalName ?? resolved.packageName];
@@ -360,6 +370,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
       const barrelEntry = barrelResolver.getEntry(filePath);
       if (barrelEntry) {
         for (const re of barrelEntry.reExports.values()) {
+          if (re.isType) continue;
           const origin = barrelResolver.resolveSymbolOrigin(re.targetFile, re.importedName);
           const targetNodeId = `file:${origin.filePath}`;
           if (nodeMap.has(targetNodeId)) {
@@ -374,6 +385,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
           }
         }
         for (const star of barrelEntry.starExports) {
+          if (star.isType) continue;
           const targetNodeId = `file:${star.targetFile}`;
           if (nodeMap.has(targetNodeId)) {
             addEdge(edges, {

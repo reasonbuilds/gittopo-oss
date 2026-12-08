@@ -1,3 +1,15 @@
+export {
+  type FixPromptItem,
+  type HealthGrade,
+  type RepoHealthIssue,
+  type RepoHealthIssueCategory,
+  type RepoHealthIssueSeverity,
+  type RepoHealthMetrics,
+  type RepoHealthScore,
+  generateCompactAgentContext,
+  generateFixPrompts,
+  scoreRepoHealth,
+} from "@gittopo/graph-ir";
 export { ANALYZER_VERSION, analyzeRepository } from "./analyze.js";
 export { BarrelSymbolResolver, type SymbolOrigin } from "./barrel-resolver.js";
 export {

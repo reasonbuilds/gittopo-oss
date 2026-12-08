@@ -8,7 +8,10 @@ import {
   assertZeroSourceCodeEgress,
   computeBlastRadius,
   detectCycles,
+  generateCompactAgentContext,
+  generateFixPrompts,
   parseGraphIR,
+  scoreRepoHealth,
 } from "@gittopo/graph-ir";
 import { detectRepoMetadata } from "./git-meta.js";
 
@@ -26,6 +29,9 @@ function printUsage(io: CliIO): void {
   io.stdout(`GitTopo CLI v${ANALYZER_VERSION}
 
 Usage:
+  gittopo [--json] [--max-files n] [--fail-below n]
+  gittopo score [dir] [--json] [--max-files n] [--fail-below n]
+  gittopo context [dir] [--out path] [--max-files n]
   gittopo analyze [dir] [--out path] [--owner o] [--name n] [--sha s] [--branch b] [--redact] [--dry-run] [--max-files n]
   gittopo blast <graph.json> --changed <file1,file2> [--hops 3] [--downstream-hops 1] [--include-utilities] [--json]
   gittopo check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
@@ -403,10 +409,213 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   return 0;
 }
 
+export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): Promise<number> {
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        "max-files": { type: "string" },
+        "fail-below": { type: "string" },
+        json: { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (err) {
+    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  if (parsed.values.help) {
+    printUsage(io);
+    return 0;
+  }
+
+  let maxFiles: number | undefined;
+  if (typeof parsed.values["max-files"] === "string") {
+    const n = Number.parseInt(parsed.values["max-files"], 10);
+    if (!Number.isFinite(n) || n <= 0) {
+      io.stderr("Error: --max-files must be a positive integer");
+      return 1;
+    }
+    maxFiles = n;
+  }
+
+  let failBelow: number | undefined;
+  if (typeof parsed.values["fail-below"] === "string") {
+    const n = Number.parseInt(parsed.values["fail-below"], 10);
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      io.stderr("Error: --fail-below must be an integer between 0 and 100");
+      return 1;
+    }
+    failBelow = n;
+  }
+
+  const targetDir = path.resolve(parsed.positionals[0] ?? ".");
+  const detected = detectRepoMetadata(targetDir);
+
+  const startedAt = Date.now();
+  const ir = await analyzeRepository({
+    rootDir: targetDir,
+    owner: detected.owner,
+    name: detected.name,
+    commitSha: detected.commitSha,
+    defaultBranch: detected.defaultBranch,
+    ...(maxFiles !== undefined ? { maxFiles } : {}),
+  });
+  const elapsedMs = Date.now() - startedAt;
+
+  const health = scoreRepoHealth(ir);
+  const fixPrompts = generateFixPrompts(ir, health);
+
+  if (parsed.values.json) {
+    io.stdout(
+      JSON.stringify(
+        {
+          repo: {
+            owner: ir.repo.owner,
+            name: ir.repo.name,
+            commitSha: ir.repo.commitSha,
+          },
+          elapsedMs,
+          health,
+          fixPrompts,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    const m = health.metrics;
+    const aiLabel = m.aiSdksDetected.length > 0 ? m.aiSdksDetected.join(", ") : "none";
+
+    io.stdout(`GitTopo Architecture Health Scorecard (${elapsedMs}ms)`);
+    io.stdout(`  Repo:     ${ir.repo.owner}/${ir.repo.name} @ ${ir.repo.commitSha.slice(0, 12)}`);
+    io.stdout(`  Score:    ${health.score}/100 (Grade ${health.grade})`);
+    io.stdout(`  Summary:  ${health.summary}`);
+    io.stdout("");
+    io.stdout("Metrics");
+    io.stdout(
+      `  Files: ${m.totalFiles} | Routes & APIs: ${m.totalRoutes} | DB Tables: ${m.totalTables} | AI SDKs: ${aiLabel}`,
+    );
+    io.stdout(
+      `  Boundary Leaks: ${m.clientToServerLeaks} | Circular Deps: ${m.circularDeps} | High-Impact Files: ${m.highBlastRadiusFiles} | Cross-Domain Edges: ${m.crossDomainEdges}`,
+    );
+    io.stdout("");
+    io.stdout("Top Issues");
+    if (health.issues.length === 0) {
+      io.stdout("  None detected. Architecture boundaries look clean.");
+    } else {
+      const topIssues = health.issues.slice(0, 5);
+      for (let i = 0; i < topIssues.length; i++) {
+        const issue = topIssues[i];
+        if (!issue) continue;
+        const ptsText = issue.pointsDeducted > 0 ? ` (-${issue.pointsDeducted} pts)` : "";
+        io.stdout(`  ${i + 1}. [${issue.severity.toUpperCase()}]${ptsText} ${issue.title}`);
+        io.stdout(`     ${issue.summary}`);
+      }
+      if (health.issues.length > topIssues.length) {
+        io.stdout(`  ... and ${health.issues.length - topIssues.length} more issue(s)`);
+      }
+    }
+
+    const previewPrompt = fixPrompts[0];
+    if (previewPrompt) {
+      io.stdout("");
+      io.stdout(
+        `Free Fix Prompt Preview (1 of ${fixPrompts.length}) - paste into Claude Code or Cursor:`,
+      );
+      io.stdout(`  Title:  ${previewPrompt.title}`);
+      io.stdout(`  Impact: ${previewPrompt.estimatedImpact}`);
+      io.stdout("  ---");
+      for (const line of previewPrompt.prompt.split("\n")) {
+        io.stdout(line.length > 0 ? `  ${line}` : "");
+      }
+      io.stdout("  ---");
+    }
+
+    io.stdout("");
+    io.stdout("Next Steps");
+    io.stdout("  Generate CLAUDE.md guardrails:  npx gittopo context --out CLAUDE.md");
+    io.stdout("  Explore map & full fix pack:    https://gittopo.com");
+  }
+
+  if (failBelow !== undefined && health.score < failBelow) {
+    return 1;
+  }
+  return 0;
+}
+
+export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO): Promise<number> {
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        out: { type: "string", short: "o" },
+        "max-files": { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (err) {
+    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  if (parsed.values.help) {
+    printUsage(io);
+    return 0;
+  }
+
+  let maxFiles: number | undefined;
+  if (typeof parsed.values["max-files"] === "string") {
+    const n = Number.parseInt(parsed.values["max-files"], 10);
+    if (!Number.isFinite(n) || n <= 0) {
+      io.stderr("Error: --max-files must be a positive integer");
+      return 1;
+    }
+    maxFiles = n;
+  }
+
+  const targetDir = path.resolve(parsed.positionals[0] ?? ".");
+  const detected = detectRepoMetadata(targetDir);
+
+  const ir = await analyzeRepository({
+    rootDir: targetDir,
+    owner: detected.owner,
+    name: detected.name,
+    commitSha: detected.commitSha,
+    defaultBranch: detected.defaultBranch,
+    ...(maxFiles !== undefined ? { maxFiles } : {}),
+  });
+
+  const health = scoreRepoHealth(ir);
+  const contextMarkdown = generateCompactAgentContext(ir, health);
+  const outArg = typeof parsed.values.out === "string" ? parsed.values.out : undefined;
+
+  if (!outArg || outArg === "-") {
+    io.stdout(contextMarkdown);
+    return 0;
+  }
+
+  const outPath = path.resolve(outArg);
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await writeFile(outPath, `${contextMarkdown}\n`, "utf8");
+  const lineCount = contextMarkdown.split("\n").length;
+  io.stdout(`Wrote compact architecture context (${lineCount} lines) to ${outPath}`);
+  return 0;
+}
+
 export async function runCli(argv: string[], io: CliIO = DEFAULT_IO): Promise<number> {
   const [command, ...rest] = argv;
 
-  if (!command || command === "--help" || command === "-h" || command === "help") {
+  if (!command) {
+    return runScoreCommand([], io);
+  }
+
+  if (command === "--help" || command === "-h" || command === "help") {
     printUsage(io);
     return 0;
   }
@@ -414,6 +623,14 @@ export async function runCli(argv: string[], io: CliIO = DEFAULT_IO): Promise<nu
   if (command === "--version" || command === "-v") {
     io.stdout(ANALYZER_VERSION);
     return 0;
+  }
+
+  if (command === "score") {
+    return runScoreCommand(rest, io);
+  }
+
+  if (command === "context") {
+    return runContextCommand(rest, io);
   }
 
   if (command === "analyze") {
@@ -426,6 +643,10 @@ export async function runCli(argv: string[], io: CliIO = DEFAULT_IO): Promise<nu
 
   if (command === "check") {
     return runCheckCommand(rest, io);
+  }
+
+  if (command.startsWith("-")) {
+    return runScoreCommand(argv, io);
   }
 
   io.stderr(`Error: unknown command "${command}". Run "gittopo --help" for usage.`);

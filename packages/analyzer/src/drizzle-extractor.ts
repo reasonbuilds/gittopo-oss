@@ -51,10 +51,12 @@ export function extractDrizzleSchemas(
     const importedVarToTableId = new Map<string, string>();
 
     for (const imp of mod.imports) {
+      if (imp.isTypeOnly) continue;
       const resolved = resolver.resolve(filePath, imp.specifier);
       if (resolved.kind !== "internal") continue;
 
       for (const binding of imp.bindings) {
+        if (binding.isType) continue;
         const origin = barrelResolver.resolveSymbolOrigin(resolved.filePath, binding.importedName);
         const targetTableId = symbolToTableId.get(`${origin.filePath}::${origin.symbolName}`);
         if (targetTableId) {

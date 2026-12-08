@@ -122,6 +122,26 @@ describe("Oxc AST extractor", () => {
     const mod = extractModuleInfo("scripts/run.cjs", source);
     expect(mod.imports.map((i) => i.specifier)).toContain("./helper.cjs");
   });
+
+  it("marks all TypeScript type-only import forms as isTypeOnly and not side-effect", () => {
+    const source = `
+      import type { Foo } from "./server-a";
+      import type DefaultType from "./server-b";
+      import type * as ServerTypes from "./server-c";
+      import { type InlineOnly } from "./server-d";
+      import type {} from "./server-e";
+      import "./real-side-effect.css";
+    `;
+
+    const mod = extractModuleInfo("components/Widget.tsx", source);
+    expect(mod.imports).toHaveLength(6);
+    for (let i = 0; i < 5; i++) {
+      expect(mod.imports[i]?.isTypeOnly).toBe(true);
+      expect(mod.imports[i]?.isSideEffect).toBe(false);
+    }
+    expect(mod.imports[5]?.isTypeOnly).toBe(false);
+    expect(mod.imports[5]?.isSideEffect).toBe(true);
+  });
 });
 
 describe("Prisma extractor", () => {
@@ -215,6 +235,15 @@ describe("External SDK registry and route matcher", () => {
     expect(matchExternalSdk("resend")?.id).toBe("sdk:resend");
     expect(matchExternalSdk("bullmq")?.id).toBe("sdk:bullmq");
     expect(matchExternalSdk("twilio")?.id).toBe("sdk:twilio");
+    // Expanded AI SDK coverage
+    expect(matchExternalSdk("@mistralai/mistralai")?.id).toBe("sdk:mistral");
+    expect(matchExternalSdk("ollama")?.id).toBe("sdk:ollama");
+    expect(matchExternalSdk("together-ai")?.id).toBe("sdk:together-ai");
+    expect(matchExternalSdk("@openrouter/sdk")?.id).toBe("sdk:openrouter");
+    expect(matchExternalSdk("@ai-sdk/openai")?.id).toBe("sdk:openai");
+    expect(matchExternalSdk("@ai-sdk/anthropic")?.id).toBe("sdk:anthropic");
+    expect(matchExternalSdk("@ai-sdk/google")?.id).toBe("sdk:google-genai");
+    expect(matchExternalSdk("@aws-sdk/client-bedrock-runtime")?.id).toBe("sdk:aws-bedrock");
     expect(matchExternalSdk("./local-file")).toBeNull();
     expect(matchExternalSdk("node:fs")).toBeNull();
   });

@@ -1,0 +1,112 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+const FIXTURE_DIR = path.join(REPO_ROOT, "fixtures/next-saas-demo");
+const DIST_BIN = path.join(REPO_ROOT, "packages/mcp-local/dist/bin.js");
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+async function makeLink(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-link-"));
+  tempDirs.push(dir);
+  const link = path.join(dir, "gittopo-mcp");
+  await symlink(DIST_BIN, link);
+  return link;
+}
+
+interface RunResult {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+}
+
+function run(command: string, args: string[], stdin: string | null): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdin !== null && stdout.includes("\n")) {
+        child.stdin.end();
+      }
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ stdout, stderr, code }));
+    if (stdin !== null) {
+      child.stdin.write(stdin);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+const INITIALIZE_REQUEST = `${JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "bin-entry-test", version: "0.0.0" },
+  },
+})}\n`;
+
+function expectInitializeReply(stdout: string): void {
+  const reply = JSON.parse(stdout.split("\n")[0] ?? "");
+  expect(reply.id).toBe(1);
+  expect(reply.result.serverInfo.name).toBe("@gittopo/mcp-local");
+}
+
+describe("gittopo-mcp built file", () => {
+  it("answers an initialize request when started through a symbolic link", async () => {
+    const link = await makeLink();
+    const result = await run(process.execPath, [link, "--dir", FIXTURE_DIR], INITIALIZE_REQUEST);
+    expectInitializeReply(result.stdout);
+    expect(result.code).toBe(0);
+  });
+
+  it("answers an initialize request when dist/bin.js is started directly", async () => {
+    const result = await run(
+      process.execPath,
+      [DIST_BIN, "--dir", FIXTURE_DIR],
+      INITIALIZE_REQUEST,
+    );
+    expectInitializeReply(result.stdout);
+    expect(result.code).toBe(0);
+  });
+
+  it("prints the help text when started through a symbolic link with --help", async () => {
+    const link = await makeLink();
+    const result = await run(process.execPath, [link, "--help"], null);
+    expect(result.stderr).toContain("Usage: gittopo-mcp");
+    expect(result.code).toBe(0);
+  });
+
+  it("prints one line and exits with code 1 when the start fails", async () => {
+    const link = await makeLink();
+    const result = await run(process.execPath, [link, "--ir", "/nonexistent/graph.json"], null);
+    const lines = result.stderr.split("\n").filter((line) => line.length > 0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^gittopo-mcp fatal error: /);
+    expect(result.code).toBe(1);
+  });
+});

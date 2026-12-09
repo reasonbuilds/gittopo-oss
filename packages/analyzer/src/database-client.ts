@@ -43,7 +43,14 @@ type Value = (
       conditional?: true;
     }
   | { kind: "namespace"; file: string; specifier: string; conditional?: true }
-  | { kind: "merge"; parts: DatabaseRef[]; file: string; params: Params; conditional?: true }
+  | {
+      kind: "merge";
+      ref: DatabaseRef;
+      parts: DatabaseRef[];
+      file: string;
+      params: Params;
+      conditional?: true;
+    }
 ) & { pending?: true };
 
 export class DatabaseOrigins {
@@ -274,7 +281,8 @@ export class DatabaseOrigins {
       case "record":
         return [{ kind: "closure", ref, file, params }];
       case "merge":
-        return [{ kind: "merge", parts: ref.parts, file, params }];
+        if (seen.has(ref)) return [];
+        return [{ kind: "merge", ref, parts: ref.parts, file, params }];
       case "parameter": {
         const argument = params.get(ref.id);
         if (argument) return this.evaluate(argument.file, argument.ref, argument.params, seen);
@@ -399,11 +407,13 @@ export class DatabaseOrigins {
     name: string,
     seen: Set<string | DatabaseRef>,
   ): Value[] {
+    if (seen.has(merge.ref)) return [];
+    const path = new Set(seen).add(merge.ref);
     let laterUnknown = false;
     for (let index = merge.parts.length - 1; index >= 0; index -= 1) {
       const part = merge.parts[index];
       if (!part) continue;
-      const values = this.evaluate(merge.file, part, merge.params, seen);
+      const values = this.evaluate(merge.file, part, merge.params, path);
       if (values.length === 0) {
         laterUnknown = true;
         continue;
@@ -417,7 +427,7 @@ export class DatabaseOrigins {
           continue;
         }
         if (value.kind === "namespace") {
-          const found = this.import(value.file, value.specifier, name, seen);
+          const found = this.import(value.file, value.specifier, name, path);
           if (found.length === 0) continue;
           const tables = found.filter(
             (item): item is Origin => !item.pending && item.kind === "table" && !item.steps.length,
@@ -425,13 +435,13 @@ export class DatabaseOrigins {
           if (tables.length === found.length) hits.push(...tables);
           else present = true;
         } else if (value.kind === "merge") {
-          const found = this.lookupMerge(value, name, seen);
+          const found = this.lookupMerge(value, name, path);
           if (found.length) hits.push(...found);
           else unknown = true;
         } else if (value.kind === "closure" && value.ref.kind === "record") {
           if (!value.ref.fields.has(name)) continue;
           const field = value.ref.fields.get(name);
-          const found = field ? this.evaluate(value.file, field, value.params, seen) : [];
+          const found = field ? this.evaluate(value.file, field, value.params, path) : [];
           const tables = found.filter(
             (item): item is Origin => !item.pending && item.kind === "table" && !item.steps.length,
           );

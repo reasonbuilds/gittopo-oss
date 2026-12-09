@@ -186,6 +186,19 @@ describe("Drizzle relational queries", () => {
     ]);
   });
 
+  it("finishes when a schema spread refers to itself", async () => {
+    const result = await analyze({
+      "db/schema.ts": table,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as schema from "./schema";
+        const all = { ...schema, ...all };
+        export const db = drizzle(process.env.DATABASE_URL!, { schema: all });`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+    });
+    expect(result.tables.map((row) => row[0])).toContain("table:users");
+  });
+
   it("gives no link when drizzle() receives no schema", async () => {
     const result = await analyze({
       "db/schema.ts": table,

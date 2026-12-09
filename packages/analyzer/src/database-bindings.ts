@@ -83,6 +83,14 @@ export function memberName(expr: { computed: boolean; property: Node }): string 
   return undefined;
 }
 
+function isSchemaSpread(ref: DatabaseRef | undefined): boolean {
+  if (!ref) return false;
+  if ("specifier" in ref && ref.name === "*") return true;
+  if ("kind" in ref && ref.kind === "merge") return ref.parts.every((part) => isSchemaSpread(part));
+  if ("kind" in ref && ref.kind === "record") return true;
+  return false;
+}
+
 export class DatabaseBindings {
   readonly tableValues = new WeakMap<Expression, DatabaseRef>();
   private readonly root: Scope = { declarations: new Map(), functionScope: true };
@@ -623,7 +631,10 @@ export class DatabaseBindings {
         const fields = new Map<string, DatabaseRef>();
         const mutated = this.mutatedFields.get(`node:${value.start}`);
         if (mutated?.has(undefined)) return undefined;
-        const spread = value.properties.some((prop) => prop.type === "SpreadElement");
+        const spread = value.properties.some(
+          (prop) =>
+            prop.type === "SpreadElement" && isSchemaSpread(this.trace(prop.argument, visited)),
+        );
         if (!spread) {
           for (const prop of value.properties) {
             const name = prop.type === "Property" ? propertyName(prop) : undefined;

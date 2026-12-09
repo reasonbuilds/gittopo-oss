@@ -1,5 +1,6 @@
 import {
   type ArchLane,
+  type BlastRadiusResult,
   type BoundaryLeakReason,
   type EdgeConfidence,
   type EdgeKind,
@@ -38,8 +39,8 @@ export type GetArchitectureOverviewInput = z.infer<typeof GetArchitectureOvervie
 
 export const GetBlastRadiusInputSchema = z.object({
   targets: z.array(z.string().min(1)).min(1).max(50),
-  max_hops: z.number().int().min(0).max(6).optional(),
-  downstream_hops: z.number().int().min(0).max(4).optional(),
+  max_hops: z.number().int().min(0).optional(),
+  downstream_hops: z.number().int().min(0).optional(),
   include_utilities: z.boolean().optional(),
 });
 export type GetBlastRadiusInput = z.infer<typeof GetBlastRadiusInputSchema>;
@@ -103,7 +104,8 @@ export interface BlastRadiusToolResult {
   riskLevel: RiskLevel;
   targets: string[];
   unresolvedTargets: string[];
-  maxHops: number;
+  maxHops?: number;
+  hopLimits?: BlastRadiusResult["hopLimits"];
   summary: {
     totalImpactedNodes: number;
     totalImpactedEdges: number;
@@ -456,8 +458,8 @@ export function getBlastRadius(
   rawInput: GetBlastRadiusInput,
 ): BlastRadiusToolResult {
   const input = GetBlastRadiusInputSchema.parse(rawInput);
-  const maxHops = input.max_hops ?? 3;
-  const downstreamHops = input.downstream_hops ?? 1;
+  const maxHops = input.max_hops;
+  const downstreamHops = input.downstream_hops;
   const includeUtilities = input.include_utilities ?? false;
 
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
@@ -477,8 +479,8 @@ export function getBlastRadius(
 
   const blast = computeBlastRadius(ctx.ir, {
     changedNodeIds: resolvedIds,
-    maxUpstreamHops: maxHops,
-    maxDownstreamHops: downstreamHops,
+    ...(maxHops !== undefined && { maxUpstreamHops: maxHops }),
+    ...(downstreamHops !== undefined && { maxDownstreamHops: downstreamHops }),
     includeUtilities,
   });
 
@@ -508,7 +510,7 @@ export function getBlastRadius(
   const primaryFocusId = blast.changedNodeIds[0] ?? input.targets[0] ?? "";
   const primaryFocusNode = nodeMap.get(primaryFocusId);
   const focusParam = primaryFocusNode?.filePath ?? primaryFocusId;
-  const canvasPath = `?focus=${encodeURIComponent(focusParam)}&hops=${maxHops}`;
+  const canvasPath = `?focus=${encodeURIComponent(focusParam)}${maxHops !== undefined ? `&hops=${maxHops}` : ""}`;
 
   return {
     repo: {
@@ -517,9 +519,10 @@ export function getBlastRadius(
       commitSha: ctx.ir.repo.commitSha,
     },
     riskLevel: blast.riskLevel,
+    ...(blast.hopLimits && { hopLimits: blast.hopLimits }),
     targets: blast.changedNodeIds,
     unresolvedTargets,
-    maxHops,
+    ...(maxHops !== undefined && { maxHops }),
     summary: {
       totalImpactedNodes: blast.subgraphNodeIds.length,
       totalImpactedEdges: blast.subgraphEdgeIds.length,

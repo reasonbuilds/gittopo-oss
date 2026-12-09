@@ -118,6 +118,132 @@ function makeCheckoutIR(): GraphIR {
 }
 
 describe("Blast-radius BFS and PR architecture diff", () => {
+  it("rates complete sensitive names high, not words that start the same way", () => {
+    const ir = makeCheckoutIR();
+    const risk = (filePath: string) => {
+      ir.nodes = [
+        {
+          id: "file",
+          filePath,
+          kind: "service",
+          lane: "domain",
+          label: filePath,
+          exportedSymbols: [],
+        },
+      ];
+      return computeBlastRadius(ir, { changedNodeIds: ["file"] }).riskLevel;
+    };
+    for (const path of [
+      "auth/login.ts",
+      "src/billing/page.tsx",
+      "src/payment.ts",
+      "src/PAYMENTS.ts",
+      "middleware.ts",
+      "proxy.ts",
+      "stripe.ts",
+      "security.ts",
+      "rbac.ts",
+      "session.ts",
+    ]) {
+      expect(risk(path), path).toBe("high");
+    }
+    for (const path of [
+      "src/components/author-card.tsx",
+      "lib/authors.ts",
+      "app/sessions-list/page.tsx",
+      "test/proxyquire-helper.ts",
+      "lib/stripes.ts",
+      "docs/authoring/guide.ts",
+      "src/securityquestions.ts",
+      "auth-helper.ts",
+      "auth.test/helpers.ts",
+    ]) {
+      expect(risk(path), path).toBe("low");
+    }
+  });
+
+  it("walks both directions to the end and reports only limits that stop a walk", () => {
+    const ir = makeCheckoutIR();
+    const paths = ["core.ts", "a.ts", "b.ts", "c.ts", "app/pay/page.tsx"];
+    ir.nodes = paths.map((filePath, i) => ({
+      id: filePath,
+      filePath,
+      label: filePath,
+      kind: i === 4 ? "route" : "service",
+      lane: "domain",
+      exportedSymbols: [],
+    }));
+    ir.edges = paths.flatMap((source, i) => {
+      const target = paths[i - 1];
+      return target
+        ? [{ id: source, source, target, kind: "import", confidence: "deterministic", symbols: [] }]
+        : [];
+    });
+    const page = "app/pay/page.tsx";
+    const fromCore = computeBlastRadius(ir, { changedNodeIds: ["core.ts"] });
+    expect(fromCore.impactedRoutes).toEqual([page]);
+    expect(fromCore.impactByNodeId[page]).toEqual({ direction: "upstream", hops: 4 });
+    expect(fromCore.riskLevel).toBe("medium");
+    const fromPage = computeBlastRadius(ir, { changedNodeIds: [page] });
+    expect(fromPage.impactByNodeId["core.ts"]).toEqual({ direction: "downstream", hops: 4 });
+
+    const cut = computeBlastRadius(ir, { changedNodeIds: ["core.ts"], maxUpstreamHops: 3 });
+    expect(cut.impactedRoutes).toEqual([]);
+    expect(cut.riskLevel).toBe("low");
+    expect(cut.hopLimits).toEqual({ upstream: { maxHops: 3, truncated: true } });
+    const exact = computeBlastRadius(ir, { changedNodeIds: [page], maxDownstreamHops: 4 });
+    expect(exact.hopLimits).toEqual({ downstream: { maxHops: 4, truncated: false } });
+    const zero = computeBlastRadius(ir, { changedNodeIds: ["b.ts"], maxDownstreamHops: 0 });
+    expect(zero.hopLimits).toEqual({ downstream: { maxHops: 0, truncated: true } });
+    expect(zero.impactedRoutes).toEqual([page]);
+    expect(zero.impactByNodeId["a.ts"]).toBeUndefined();
+  });
+
+  it("reaches the far end of a 50,000-file chain without using the call stack", () => {
+    const ir = makeCheckoutIR();
+    ir.nodes = Array.from({ length: 50_000 }, (_, i) => ({
+      id: `file:${i}`,
+      label: String(i),
+      kind: "service",
+      lane: "domain",
+      exportedSymbols: [],
+    }));
+    ir.edges = ir.nodes.slice(1).map(({ id }, i) => ({
+      id,
+      source: id,
+      target: `file:${i}`,
+      kind: "import",
+      confidence: "deterministic",
+      symbols: [],
+    }));
+    const result = computeBlastRadius(ir, { changedNodeIds: ["file:0"] });
+    expect(result.impactByNodeId["file:49999"]).toEqual({ direction: "upstream", hops: 49_999 });
+    expect(result.subgraphNodeIds).toHaveLength(50_000);
+    expect(result.subgraphEdgeIds).toHaveLength(49_999);
+  });
+
+  it("does not report a cut when both walks already cover a loop", () => {
+    const ir = makeCheckoutIR();
+    ir.edges = ["e1", "e2"].map((id, i) => ({
+      id,
+      source: i ? "file:lib/auth.ts" : "file:lib/billing.ts",
+      target: i ? "file:lib/billing.ts" : "file:lib/auth.ts",
+      kind: "import",
+      confidence: "deterministic",
+      symbols: [],
+    }));
+    const result = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/auth.ts"],
+      maxUpstreamHops: 1,
+      maxDownstreamHops: 1,
+    });
+    expect(result.subgraphEdgeIds).toEqual(["e1", "e2"]);
+    expect(result.hopLimits).toEqual({
+      upstream: { maxHops: 1, truncated: false },
+      downstream: { maxHops: 1, truncated: false },
+    });
+  });
+
   it("computes upstream callers and downstream data/SDK touchpoints with exact hop distances", () => {
     const ir = makeCheckoutIR();
     const result = computeBlastRadius(ir, {

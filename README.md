@@ -69,10 +69,9 @@ node ~/gittopo-oss/packages/cli/dist/cli.js analyze . --out gittopo.graph.json
 # Preview sanitized payload without writing to disk (or hash paths with --redact)
 node ~/gittopo-oss/packages/cli/dist/cli.js analyze . --dry-run --redact
 
-# 2. Compute N-hop upstream/downstream blast radius for changed files
+# 2. Find callers and dependencies of changed files
 node ~/gittopo-oss/packages/cli/dist/cli.js blast gittopo.graph.json \
-  --changed src/lib/auth.ts,src/db/schema.ts \
-  --hops 3
+  --changed src/lib/auth.ts,src/db/schema.ts
 
 # 3. Check domain boundary health & fail CI if circular dependencies exist
 node ~/gittopo-oss/packages/cli/dist/cli.js check . --fail-on-cycles
@@ -81,6 +80,10 @@ node ~/gittopo-oss/packages/cli/dist/cli.js check . --fail-on-cycles
 `context --out` writes the summary between the lines `<!-- gittopo-context:start -->` and `<!-- gittopo-context:end -->`. When the file already exists, the first run adds the section at the end and does not touch the text before it. Later runs replace only the section: GitTopo reads the file, then writes it back with everything outside the section as it read it, so do not edit the file in another program while the command runs. The command stops with exit code 1 and leaves the file as it was when the file has only one of the two lines, has one of them twice or in the wrong order, is not UTF-8 text, holds a NUL character, is too large to read, or cannot be read or written. If writing stops half-way, for example because the disk is full, GitTopo puts the file back as it was, or removes the file it was creating. When it cannot do that, its message says what is left in the file.
 
 Replace the example paths after `--changed` with files from your map. Run `node ~/gittopo-oss/packages/cli/dist/cli.js --help` for every command and option.
+
+`blast` and the local `get_blast_radius` tool follow callers and dependencies until neither walk finds another node. The existing shared-helper filter still applies unless you request `--include-utilities` (or `include_utilities`). Use `--hops` to limit caller steps or `--downstream-hops` to limit dependency steps. In the tool, use `max_hops` or `downstream_hops`. Each limit applies only to its own direction. The report shows the limit and whether it stopped the walk before it followed all connections in that direction. In JSON, see `hopLimits`.
+
+A whole folder name or a filename without its last extension can raise risk to `high`. Matching ignores case. For example, `auth/login.ts` and `auth.ts` match, but `author-card.tsx` does not. The [sensitive names and the reason for each](packages/graph-ir/src/blast-radius.ts) are listed in `sensitiveNames`. Other risk signals, such as an affected table, still count.
 
 ---
 

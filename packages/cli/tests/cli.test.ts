@@ -145,6 +145,19 @@ describe("@gittopo/cli", () => {
     expect(blastObj.impactedRoutes).toContain("file:app/checkout/page.tsx");
     expect(blastObj.impactedTables).toContain("table:subscriptions");
     expect(blastObj.impactedExternals).toContain("sdk:stripe");
+
+    const page = ["blast", outFile, "--changed", "app/checkout/page.tsx"];
+    const full = createCaptureIO();
+    expect(await runCli([...page, "--json"], full.io)).toBe(0);
+    const fullJson = JSON.parse(full.stdout.join("\n"));
+    expect(fullJson.impactedTables).toContain("table:subscriptions");
+    expect(fullJson.hopLimits).toBeUndefined();
+
+    const cut = createCaptureIO();
+    expect(await runCli([...page, "--downstream-hops", "0"], cut.io)).toBe(0);
+    expect(cut.stdout.join("\n")).toContain(
+      "downstream step limit: 0 (stopped before following all connections)",
+    );
   });
 
   it("supports `gittopo analyze --redact` hiding paths and exported symbols", async () => {

@@ -161,6 +161,7 @@ export interface NodeImpact {
 }
 
 export interface BlastRadiusResult {
+  hopLimits?: Partial<Record<"upstream" | "downstream", { maxHops: number; truncated: boolean }>>;
   changedNodeIds: string[];
   impactByNodeId: Record<string, NodeImpact>;
   impactedRoutes: string[];

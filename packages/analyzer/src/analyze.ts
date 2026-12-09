@@ -419,6 +419,8 @@ export async function analyzeRepositoryWithCoverage(
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
   databaseOrigins.connectImportedCalls();
   let unlinkedDatabaseCalls = 0;
+  // Links that import only types. They are added after every run-time link, so they never change one.
+  const typeLinks: Array<{ source: string; target: string; symbol: string; line: number }> = [];
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
     const possible = new Set<number>();
@@ -535,8 +537,34 @@ export async function analyzeRepositoryWithCoverage(
       }
     };
 
-    // 8a. Static imports (2-pass symbol-level barrel bypass; ignore type-only imports!)
+    // 8a. Static imports (2-pass symbol-level barrel bypass; type-only imports become type links)
     for (const imp of mod.imports) {
+      const typeBindings = imp.isTypeOnly ? imp.bindings : imp.bindings.filter((b) => b.isType);
+      if (typeBindings.length > 0 || (imp.isTypeOnly && imp.isNamespace)) {
+        const resolved = moduleResolver.resolve(filePath, imp.specifier);
+        if (resolved.kind === "internal") {
+          if (imp.isTypeOnly && imp.isNamespace) {
+            typeLinks.push({
+              source: sourceNodeId,
+              target: resolved.filePath,
+              symbol: imp.namespaceLocalName ?? "*",
+              line: imp.line,
+            });
+          }
+          for (const binding of typeBindings) {
+            const origin = barrelResolver.resolveSymbolOrigin(
+              resolved.filePath,
+              binding.importedName,
+            );
+            typeLinks.push({
+              source: sourceNodeId,
+              target: origin.filePath,
+              symbol: binding.importedName === "default" ? binding.localName : binding.importedName,
+              line: imp.line,
+            });
+          }
+        }
+      }
       if (imp.isTypeOnly) {
         continue;
       }
@@ -723,8 +751,16 @@ export async function analyzeRepositoryWithCoverage(
       const barrelEntry = barrelResolver.getEntry(filePath);
       if (barrelEntry) {
         for (const re of barrelEntry.reExports.values()) {
-          if (re.isType) continue;
           const origin = barrelResolver.resolveSymbolOrigin(re.targetFile, re.importedName);
+          if (re.isType) {
+            typeLinks.push({
+              source: sourceNodeId,
+              target: origin.filePath,
+              symbol: re.exportedName,
+              line: re.line,
+            });
+            continue;
+          }
           const targetNodeId = `file:${origin.filePath}`;
           if (nodeMap.has(targetNodeId)) {
             addEdge(edges, {
@@ -738,7 +774,15 @@ export async function analyzeRepositoryWithCoverage(
           }
         }
         for (const star of barrelEntry.starExports) {
-          if (star.isType) continue;
+          if (star.isType) {
+            typeLinks.push({
+              source: sourceNodeId,
+              target: star.targetFile,
+              symbol: star.namespaceAlias ?? "*",
+              line: star.line,
+            });
+            continue;
+          }
           const targetNodeId = `file:${star.targetFile}`;
           if (nodeMap.has(targetNodeId)) {
             addEdge(edges, {
@@ -769,6 +813,22 @@ export async function analyzeRepositoryWithCoverage(
         }
       }
     }
+  }
+
+  for (const link of typeLinks) {
+    const target = `file:${link.target}`;
+    if (!nodeMap.has(target)) continue;
+    const kind: EdgeKind = serverActionFileSet.has(link.target) ? "server_action_call" : "import";
+    if (edges.get(`${link.source}->${target}:${kind}`)?.typeOnly === false) continue;
+    addEdge(edges, {
+      source: link.source,
+      target,
+      kind,
+      confidence: "deterministic",
+      symbol: link.symbol,
+      line: link.line,
+      typeOnly: true,
+    });
   }
 
   const nodes = [...nodeMap.values()];

@@ -1,17 +1,12 @@
 import path from "node:path";
-import type { ArchLane, GraphDomain, GraphNode, NodeKind } from "@gittopo/graph-ir";
+import {
+  type ArchLane,
+  type GraphDomain,
+  type GraphNode,
+  type NodeKind,
+  matchesHelperName,
+} from "@gittopo/graph-ir";
 import type { ParsedModule } from "./types.js";
-
-const UTILITY_PATH_PATTERNS: ReadonlyArray<RegExp> = [
-  /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
-  /(^|\/)components\/ui\//i,
-  /(^|\/)ui\/primitives?\//i,
-];
-
-const UI_UTILITY_PATTERNS: ReadonlyArray<RegExp> = [
-  /(^|\/)components\/ui\//i,
-  /(^|\/)ui\/primitives?\//i,
-];
 
 const NEXT_APP_PAGE_RE = /(^|\/)app\/(?:.*\/)?page\.(?:t|j)sx?$/i;
 const NEXT_APP_ROUTE_RE = /(^|\/)app\/(?:.*\/)?route\.(?:t|j)sx?$/i;
@@ -253,13 +248,13 @@ function buildNodeLabel(filePath: string, kind: NodeKind): string {
   return base;
 }
 
-export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): FileClassification {
+export function classifyCodeFile(mod: ParsedModule, _isPureBarrel: boolean): FileClassification {
   const { filePath } = mod;
   const { appId, monorepoPackage, innerPath } = deriveAppAndInnerPath(filePath);
 
   let kind: NodeKind;
   let lane: ArchLane;
-  let isUtility = false;
+  const namedLikeHelper = matchesHelperName(filePath);
   let apiRoutePattern: string | undefined;
 
   if (NEXT_APP_ROUTE_RE.test(filePath) || NEXT_PAGES_API_RE.test(filePath)) {
@@ -272,14 +267,6 @@ export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): File
   } else if (mod.directive === "use_server" || mod.hasFunctionLevelUseServer) {
     kind = "server_action";
     lane = "api";
-  } else if (isPureBarrel) {
-    kind = "utility";
-    lane = "domain";
-    isUtility = true;
-  } else if (UTILITY_PATH_PATTERNS.some((re) => re.test(filePath))) {
-    kind = "utility";
-    lane = UI_UTILITY_PATTERNS.some((re) => re.test(filePath)) ? "ui" : "domain";
-    isUtility = true;
   } else if (
     mod.directive === "use_client" ||
     mod.hasJsx ||
@@ -308,7 +295,7 @@ export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): File
     lane = "domain";
   }
 
-  const domainSlug = deriveDomainSlug(innerPath, monorepoPackage, isUtility);
+  const domainSlug = deriveDomainSlug(innerPath, monorepoPackage, namedLikeHelper);
 
   return {
     kind,
@@ -316,7 +303,6 @@ export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): File
     label: buildNodeLabel(filePath, kind),
     appId,
     domainId: `domain:${domainSlug}`,
-    ...(isUtility ? { isUtility: true } : {}),
     ...(apiRoutePattern ? { apiRoutePattern } : {}),
   };
 }

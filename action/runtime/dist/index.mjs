@@ -5778,6 +5778,7 @@ function buildDomains(nodes) {
 // ../packages/analyzer/dist/database-client.js
 var tracing = false;
 var traceSteps = 0;
+var idleShortReuses = 0;
 var DatabaseOrigins = class {
   modules;
   resolver;
@@ -5930,6 +5931,8 @@ var DatabaseOrigins = class {
     const hit = this.memo.get(key);
     if (hit && (hit.complete || this.working.size > 0)) {
       if (!hit.complete) {
+        if (this.working.size === 0)
+          idleShortReuses++;
         this.sawCut = true;
         this.cuts?.add(key);
       }

@@ -3,15 +3,22 @@ import type { DatabaseRef, ParsedModule } from "./types.js";
 
 let tracing = false;
 let traceSteps = 0;
+let idleShortReuses = 0;
 
 /** Counts evaluate steps for tests. Production runs leave this off. */
 export function startDatabaseTraceCount(): void {
   tracing = true;
   traceSteps = 0;
+  idleShortReuses = 0;
 }
 
 export function databaseTraceSteps(): number {
   return traceSteps;
+}
+
+/** Times a saved short result was returned for a later query, with nothing in progress. */
+export function databaseIdleShortReuses(): number {
+  return idleShortReuses;
 }
 
 type Origin = {
@@ -211,6 +218,7 @@ export class DatabaseOrigins {
     // traces the helper again.
     if (hit && (hit.complete || this.working.size > 0)) {
       if (!hit.complete) {
+        if (this.working.size === 0) idleShortReuses++;
         this.sawCut = true;
         this.cuts?.add(key);
       }

@@ -1,5 +1,5 @@
 import { computeBlastRadius } from "./blast-radius.js";
-import { detectCycles } from "./cycles.js";
+import { detectCycles, isSourceImport } from "./cycles.js";
 import type { BlastRadiusResult, EdgeKind, GraphEdge, GraphIR, GraphNode } from "./schema.js";
 
 export type HealthGrade = "A+" | "A" | "B" | "C" | "D" | "F";
@@ -447,6 +447,21 @@ export function detectCrossDomainTangles(
   crossDomainEdgeCount: number;
   tangles: CrossDomainTangleDetail[];
 } {
+  const { crossDomainEdgeCount, tangles } = findTanglesWithLinkKinds(graph, cycleEdgeIds);
+  return {
+    crossDomainEdgeCount,
+    tangles: tangles.map((tangle) => ({
+      ...tangle,
+      edges: tangle.edges.map(({ kind, ...edge }) => edge),
+    })),
+  };
+}
+
+export type TangleWithLinkKinds = Omit<CrossDomainTangleDetail, "edges"> & {
+  edges: Array<CrossDomainTangleDetail["edges"][number] & { kind: EdgeKind }>;
+};
+
+export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: ReadonlySet<string>) {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const domainLabelMap = new Map<string, string>(graph.domains.map((d) => [d.id, d.label]));
   const domainAppMap = new Map<string, string | undefined>(
@@ -474,7 +489,7 @@ export function detectCrossDomainTangles(
   }
 
   const visitedUndirectedPairs = new Set<string>();
-  const tangles: CrossDomainTangleDetail[] = [];
+  const tangles: TangleWithLinkKinds[] = [];
 
   const sortedDirKeys = [...directedEdgesByPair.keys()].sort(compareLex);
   for (const dirKey of sortedDirKeys) {
@@ -524,6 +539,7 @@ export function detectCrossDomainTangles(
       affectedFileSet.add(sourceRef);
       affectedFileSet.add(targetRef);
       return {
+        kind: edge.kind,
         sourceRef,
         targetRef,
         symbols: [...new Set(edge.symbols)].sort(compareLex),
@@ -624,7 +640,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   const leaks = detectClientToServerLeaks(graph);
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
   const hotspots = findHighBlastRadiusHotspots(graph);
-  const { crossDomainEdgeCount, tangles } = detectCrossDomainTangles(
+  const { crossDomainEdgeCount, tangles } = findTanglesWithLinkKinds(
     graph,
     new Set(cycleReport.cycleEdgeIds),
   );
@@ -744,12 +760,14 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     );
     tanglePointsUsed += pointsDeducted;
 
+    const importsOnly = tangle.edges.every((edge) => isSourceImport(edge.kind));
+    const link = importsOnly ? "import" : "connection";
     const title = tangle.bidirectional
       ? `Two-way coupling between ${tangle.domainALabel} and ${tangle.domainBLabel}`
-      : `Heavy coupling between ${tangle.domainALabel} and ${tangle.domainBLabel} (${pluralize(tangle.edgeCount, "import")})`;
+      : `Heavy coupling between ${tangle.domainALabel} and ${tangle.domainBLabel} (${pluralize(tangle.edgeCount, link)})`;
     const summary = tangle.bidirectional
-      ? `${tangle.domainALabel} and ${tangle.domainBLabel} import directly from each other across ${pluralize(tangle.edgeCount, "connection")}, making changes in either area prone to unintended side effects.`
-      : `${tangle.domainALabel} and ${tangle.domainBLabel} share ${pluralize(tangle.edgeCount, "direct cross-area import")}, coupling both feature areas directly.`;
+      ? `${tangle.domainALabel} and ${tangle.domainBLabel} ${importsOnly ? "import directly from" : "depend on"} each other across ${pluralize(tangle.edgeCount, "connection")}, making changes in either area prone to unintended side effects.`
+      : `${tangle.domainALabel} and ${tangle.domainBLabel} share ${pluralize(tangle.edgeCount, `direct cross-area ${link}`)}, coupling both feature areas directly.`;
 
     issues.push({
       id: `cross_domain_tangle:${tangle.domainAId}<->${tangle.domainBId}`,

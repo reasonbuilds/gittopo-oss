@@ -1,9 +1,13 @@
 import type { EdgeKind, GraphIR } from "./schema.js";
 
-const SOURCE_IMPORT_KINDS: readonly EdgeKind[] = [
+const SOURCE_IMPORT_KINDS = [
   "import", // A module imports or re-exports another module.
   "server_action_call", // The analyzer labels imports of server action modules this way.
-];
+] as const satisfies readonly EdgeKind[];
+
+export function isSourceImport(kind: EdgeKind): kind is (typeof SOURCE_IMPORT_KINDS)[number] {
+  return SOURCE_IMPORT_KINDS.some((importKind) => importKind === kind);
+}
 
 export interface CycleDetectOptions {
   edgeKinds?: EdgeKind[];

@@ -1,17 +1,17 @@
 import { computeBlastRadius } from "./blast-radius.js";
-import { detectCycles } from "./cycles.js";
+import { detectCycles, isSourceImport } from "./cycles.js";
 import {
   type ClientToServerLeakDetail,
-  type CrossDomainTangleDetail,
   type HighBlastRadiusDetail,
   type RepoHealthIssue,
   type RepoHealthIssueCategory,
   type RepoHealthIssueSeverity,
   type RepoHealthScore,
+  type TangleWithLinkKinds,
   detectClientToServerLeaks,
-  detectCrossDomainTangles,
   extractServerEnvKeys,
   findHighBlastRadiusHotspots,
+  findTanglesWithLinkKinds,
   formatNodeRef,
   scoreRepoHealth,
 } from "./health-score.js";
@@ -214,7 +214,10 @@ function traceCycleEdges(
 ): string[] {
   const memberSet = new Set(cycleNodeIds);
   const edgesInCycle = graph.edges
-    .filter((edge) => memberSet.has(edge.source) && memberSet.has(edge.target))
+    .filter(
+      (edge) =>
+        isSourceImport(edge.kind) && memberSet.has(edge.source) && memberSet.has(edge.target),
+    )
     .sort((a, b) => compareLex(a.source, b.source) || compareLex(a.target, b.target));
 
   return edgesInCycle.slice(0, 8).map((edge) => {
@@ -382,32 +385,49 @@ function buildHighBlastRadiusPrompt(
   };
 }
 
+function describeTangleLink(edge: TangleWithLinkKinds["edges"][number]): string {
+  const source = `- \`${edge.sourceRef}\``;
+  const target = `\`${edge.targetRef}\`${formatLineSuffix(edge.line)}`;
+  if (isSourceImport(edge.kind)) {
+    return `${source} imports ${formatSymbols(edge.symbols)} from ${target}`;
+  }
+  switch (edge.kind) {
+    case "route_call":
+      return edge.symbols.length
+        ? `${source} requests ${formatSymbols(edge.symbols)} from ${target}`
+        : `${source} requests ${target}`;
+    case "db_query":
+      return `${source} queries ${target}`;
+    case "fk_relation":
+      return `${source} references the table ${target}`;
+    case "sdk_call":
+      return `${source} calls the external service ${target}`;
+  }
+}
+
 function buildCrossDomainTanglePrompt(
   issue: RepoHealthIssue,
-  tangle: CrossDomainTangleDetail | undefined,
+  tangle: TangleWithLinkKinds | undefined,
 ): FixPromptItem {
   const domainA = tangle?.domainALabel ?? "Feature A";
   const domainB = tangle?.domainBLabel ?? "Feature B";
   const isBidi = tangle?.bidirectional ?? false;
+  const importsOnly = tangle?.edges.every((edge) => isSourceImport(edge.kind));
+  const link = importsOnly ? "import" : "connection";
 
   const edgeLines =
     tangle && tangle.edges.length > 0
-      ? tangle.edges
-          .slice(0, 6)
-          .map(
-            (e) =>
-              `- \`${e.sourceRef}\` imports ${formatSymbols(e.symbols)} from \`${e.targetRef}\`${formatLineSuffix(e.line)}`,
-          )
+      ? tangle.edges.slice(0, 6).map(describeTangleLink)
       : [`- Connected files: ${issue.affectedFiles.map((f) => `\`${f}\``).join(", ")}`];
 
   const directionNote = isBidi
-    ? `\`${domainA}\` and \`${domainB}\` depend on each other in both directions across ${pluralize(tangle?.edgeCount ?? issue.impactCount, "import")}.`
-    : `\`${domainA}\` and \`${domainB}\` have ${pluralize(tangle?.edgeCount ?? issue.impactCount, "direct cross-feature import")}.`;
+    ? `\`${domainA}\` and \`${domainB}\` depend on each other in both directions across ${pluralize(tangle?.edgeCount ?? issue.impactCount, link)}.`
+    : `\`${domainA}\` and \`${domainB}\` have ${pluralize(tangle?.edgeCount ?? issue.impactCount, `direct cross-feature ${link}`)}.`;
 
   const prompt = [
     `Reduce cross-feature coupling between ${domainA} and ${domainB}.`,
     "",
-    "Detected cross-feature imports:",
+    `Detected cross-feature ${link}s:`,
     ...edgeLines,
     "",
     "Why this slows down changes:",
@@ -415,10 +435,12 @@ function buildCrossDomainTanglePrompt(
     "- Tightly coupled areas force edits in one feature to unexpectedly break or re-test the other.",
     "",
     "Refactor steps:",
-    `1. Decide a single allowed dependency direction between ${domainA} and ${domainB} (no two-way imports).`,
+    `1. Decide a single allowed dependency direction between ${domainA} and ${domainB} (no two-way ${link}s).`,
     "2. Move genuinely shared types, validation schemas, or pure helpers into a shared module that neither feature owns.",
     "3. Expose one narrow service interface for legitimate cross-feature calls instead of importing internal files directly.",
-    "4. Switch type-only cross-imports to `import type { ... }`.",
+    importsOnly
+      ? "4. Switch type-only cross-imports to `import type { ... }`."
+      : "4. If a file only imports types, use `import type { ... }`.",
     "",
     "Verification:",
     "- Run your typecheck, test suite, and build to confirm both features behave identically.",
@@ -431,7 +453,7 @@ function buildCrossDomainTanglePrompt(
     severity: issue.severity,
     category: issue.category,
     title: `Decouple ${domainA} and ${domainB}`,
-    estimatedImpact: `Removes ${pluralize(tangle?.edgeCount ?? issue.impactCount, "cross-feature import")}`,
+    estimatedImpact: `Removes ${pluralize(tangle?.edgeCount ?? issue.impactCount, `cross-feature ${link}`)}`,
     affectedFiles: issue.affectedFiles,
     prompt,
   };
@@ -463,8 +485,8 @@ export function generateFixPrompts(graph: GraphIR, health?: RepoHealthScore): Fi
     hotspotByIssueId.set(`high_blast_radius:${hotspot.filePath}`, hotspot);
   }
 
-  const { tangles } = detectCrossDomainTangles(graph);
-  const tangleByIssueId = new Map<string, CrossDomainTangleDetail>();
+  const { tangles } = findTanglesWithLinkKinds(graph, new Set(cycleReport.cycleEdgeIds));
+  const tangleByIssueId = new Map<string, TangleWithLinkKinds>();
   for (const tangle of tangles) {
     tangleByIssueId.set(`cross_domain_tangle:${tangle.domainAId}<->${tangle.domainBId}`, tangle);
   }

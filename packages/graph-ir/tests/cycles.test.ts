@@ -4,6 +4,7 @@ import {
   GRAPH_IR_SCHEMA_VERSION,
   type GraphIR,
   detectCycles,
+  generateFixPrompts,
   scoreRepoHealth,
 } from "../src/index.js";
 
@@ -170,6 +171,48 @@ describe("Tarjan SCC cycle detection", () => {
     const health = scoreRepoHealth(ir);
     expect(health.issues.map((issue) => issue.category)).toEqual(["circular_dep"]);
     expect(health.score).toBe(90);
+  });
+
+  it("scores a route request back across two areas as coupling and describes it as a request", () => {
+    const ir = buildGraph(
+      ["alpha", "beta"],
+      [
+        ["alpha", "beta"],
+        ["beta", "alpha", "route_call"],
+      ],
+    );
+    for (const node of ir.nodes) node.domainId = `domain:${node.id}`;
+    const call = ir.edges.find((edge) => edge.kind === "route_call");
+    if (!call) throw new Error("Missing test route request");
+    call.symbols = ["/api/alpha"];
+
+    const health = scoreRepoHealth(ir);
+    expect(health.score).toBe(94);
+    expect(health.metrics.circularDeps).toBe(0);
+    expect(health.issues).toMatchObject([{ category: "cross_domain_tangle", pointsDeducted: 6 }]);
+    expect(health.issues[0]?.summary).not.toContain("import");
+    const [repair] = generateFixPrompts(ir, health);
+    expect(repair?.estimatedImpact).not.toContain("import");
+    expect(repair?.prompt).toContain("`alpha` imports exports from `beta`");
+    expect(repair?.prompt).toContain("`beta` requests `/api/alpha`");
+    expect(repair?.prompt).not.toContain("`beta` imports");
+    expect(repair?.prompt).not.toContain("2 imports");
+  });
+
+  it("lists only the actual imports in the loop repair text", () => {
+    const ir = buildGraph(
+      ["alpha", "beta"],
+      [
+        ["alpha", "beta", "route_call"],
+        ["alpha", "beta", "server_action_call"],
+        ["beta", "alpha"],
+      ],
+    );
+    for (const edge of ir.edges) edge.symbols = [edge.kind === "route_call" ? "/api/beta" : "run"];
+    const [repair] = generateFixPrompts(ir);
+    expect(repair?.prompt).toContain("`alpha` imports `run` from `beta`");
+    expect(repair?.prompt).toContain("`beta` imports `run` from `alpha`");
+    expect(repair?.prompt).not.toContain("/api/beta");
   });
 
   it("does not count mutual table references as circular imports or deduct points", () => {

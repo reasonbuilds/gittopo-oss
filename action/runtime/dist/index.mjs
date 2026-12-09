@@ -5003,6 +5003,8 @@ var GraphStatsSchema = external_exports.object({
   otherTypeFiles: external_exports.number().int().positive().safe().optional(),
   unparsedFiles: external_exports.number().int().positive().safe().optional(),
   unreadableFiles: external_exports.number().int().positive().safe().optional(),
+  unreadableFolders: external_exports.number().int().positive().safe().optional(),
+  unreadablePackageJsons: external_exports.number().int().positive().safe().optional(),
   unreadableTsconfigs: external_exports.number().int().positive().safe().optional(),
   unmatchedPackages: external_exports.number().int().positive().safe().optional(),
   stoppedChains: external_exports.number().int().positive().safe().optional()
@@ -5033,6 +5035,8 @@ function runCoverageCounts(coverage) {
     otherTypeFiles: coverage.otherTypeFiles,
     unparsedFiles: coverage.unparsedFiles.length,
     unreadableFiles: coverage.unreadableFiles.length,
+    unreadableFolders: coverage.unreadableFolders.length,
+    unreadablePackageJsons: coverage.unreadablePackageJsons.length,
     unreadableTsconfigs: coverage.unreadableTsconfigs.length,
     unmatchedPackages: coverage.unmatchedPackages.length,
     stoppedChains: coverage.stoppedChains
@@ -5045,6 +5049,8 @@ var COVERAGE_STAT_KEYS = [
   "otherTypeFiles",
   "unparsedFiles",
   "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
   "unreadableTsconfigs",
   "unmatchedPackages",
   "stoppedChains"
@@ -5062,6 +5068,8 @@ var COVERAGE_NOTICES = [
   ],
   ["unparsedFiles", "Code files with a syntax error, read only in part"],
   ["unreadableFiles", "Files that could not be read"],
+  ["unreadableFolders", "Folders that could not be listed"],
+  ["unreadablePackageJsons", "package.json files that could not be read"],
   [
     "unreadableTsconfigs",
     "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases)"
@@ -5090,6 +5098,12 @@ function runCoverageNotices(ir, coverage, options) {
     }
     if (key === "unreadableFiles" && coverage.unreadableFiles.length > 0) {
       lines.push(`  Files that could not be read: ${coverage.unreadableFiles.join(", ")}`);
+    }
+    if (key === "unreadableFolders" && coverage.unreadableFolders.length > 0) {
+      lines.push(`  Folders that could not be listed: ${coverage.unreadableFolders.join(", ")}`);
+    }
+    if (key === "unreadablePackageJsons" && coverage.unreadablePackageJsons.length > 0) {
+      lines.push(`  package.json files that could not be read: ${coverage.unreadablePackageJsons.join(", ")}`);
     }
   }
   return lines;
@@ -8244,7 +8258,6 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
 }
 
 // ../packages/analyzer/dist/resolver.js
-import { existsSync } from "node:fs";
 import { readFile as readFile2, realpath } from "node:fs/promises";
 import path5 from "node:path";
 
@@ -8480,6 +8493,18 @@ var BABEL_CONFIG_FILES = [
 var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
 var SETTINGS_FILE_NAMES = /* @__PURE__ */ new Set([".gitignore", "tsconfig.json"]);
 var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
+var UnreadableIgnoreFileError = class extends Error {
+  filePath;
+  constructor(filePath) {
+    super(`Cannot read ${filePath}. The ignore rules are unknown, so this run stopped and wrote no map.`);
+    this.name = "UnreadableIgnoreFileError";
+    this.filePath = filePath;
+  }
+};
+function isOpenError(err) {
+  const code = err?.code;
+  return code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR";
+}
 function compareLex5(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -8518,15 +8543,48 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
   const babelConfigFiles = [];
   let skippedFolders = 0;
   const ignoredFolders = [];
+  const unreadableFolders = [];
+  const unreadableTsconfigs = [];
+  const readableTsconfigDirs = [];
+  let tsconfigOpenAttempts = 0;
   let ignoredFiles = 0;
   let skippedLinks = 0;
   let otherTypeFiles = 0;
   async function readRules(currentDir, relDir) {
-    const content = await readFile(path4.join(currentDir, ".gitignore"), "utf8").catch(() => "");
-    return parseGitignore(content, relDir);
+    const relFile = relDir === "" ? ".gitignore" : `${relDir}/.gitignore`;
+    try {
+      const content = await readFile(path4.join(currentDir, ".gitignore"), "utf8");
+      return parseGitignore(content, relDir);
+    } catch (err) {
+      if (isOpenError(err))
+        throw new UnreadableIgnoreFileError(relFile);
+      throw err;
+    }
+  }
+  async function noteTsconfig(fullPath, rel, relDir) {
+    tsconfigOpenAttempts++;
+    try {
+      await readFile(fullPath);
+      readableTsconfigDirs.push(relDir === "" ? "." : relDir);
+    } catch (err) {
+      if (err.code === "ENOENT")
+        return;
+      if (isOpenError(err))
+        unreadableTsconfigs.push(rel);
+      else
+        throw err;
+    }
   }
   async function walk(currentDir, inheritedRules) {
-    const entries = await readdir(currentDir, { withFileTypes: true });
+    const entries = await readdir(currentDir, { withFileTypes: true }).catch((err) => {
+      if (!isOpenError(err))
+        throw err;
+      const rel = toPosixPath(path4.relative(resolvedRoot, currentDir));
+      unreadableFolders.push(rel === "" ? "." : rel);
+      return void 0;
+    });
+    if (!entries)
+      return;
     entries.sort((a, b) => compareLex5(a.name, b.name));
     const relDir = toPosixPath(path4.relative(resolvedRoot, currentDir));
     const hasGitignore = entries.some((e) => e.name === ".gitignore" && e.isFile());
@@ -8551,6 +8609,9 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
       if (isIgnored(rules, rel, false)) {
         ignoredFiles++;
         continue;
+      }
+      if (entry.name === "tsconfig.json") {
+        await noteTsconfig(fullPath, rel, relDir);
       }
       if (entry.isSymbolicLink()) {
         skippedLinks++;
@@ -8597,6 +8658,10 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
     droppedCodeFiles,
     skippedFolders,
     ignoredFolders: ignoredFolders.sort(compareLex5),
+    unreadableFolders: unreadableFolders.sort(compareLex5),
+    unreadableTsconfigs: unreadableTsconfigs.sort(compareLex5),
+    readableTsconfigDirs,
+    tsconfigOpenAttempts,
     ignoredFiles,
     skippedLinks,
     otherTypeFiles
@@ -9291,6 +9356,8 @@ var ModuleResolver = class _ModuleResolver {
   plainResolver;
   workspacePackages;
   unreadableTsconfigs = /* @__PURE__ */ new Set();
+  readableTsconfigDirs = /* @__PURE__ */ new Set();
+  unreadablePackageJsons = /* @__PURE__ */ new Set();
   constructor(rootDir, codeFileSet, workspacePackages) {
     this.rootDir = path5.resolve(rootDir);
     this.codeFileSet = codeFileSet;
@@ -9314,47 +9381,25 @@ var ModuleResolver = class _ModuleResolver {
   unreadableTsconfigFiles() {
     return [...this.unreadableTsconfigs].sort();
   }
-  /**
-   * Records every tsconfig.json above a scanned file that this process cannot open.
-   * A mode of 000 is unreadable for a normal user. A symlink loop is unreadable for every user,
-   * including root, and uses the same path.
-   */
-  async collectUnreadableTsconfigs(extraDirs = []) {
-    const dirs = /* @__PURE__ */ new Set([this.rootDir, ...extraDirs.map((dir) => path5.resolve(dir))]);
-    for (const rel of this.codeFileSet) {
-      let dir = path5.join(this.rootDir, path5.dirname(rel));
-      while (dir.startsWith(this.rootDir)) {
-        dirs.add(dir);
-        if (dir === this.rootDir)
-          break;
-        const parent = path5.dirname(dir);
-        if (parent === dir)
-          break;
-        dir = parent;
-      }
-    }
-    for (const dir of dirs) {
-      if (!dir.startsWith(this.rootDir))
-        continue;
-      const file = path5.join(dir, "tsconfig.json");
-      try {
-        await readFile2(file);
-      } catch (err) {
-        const code = err.code;
-        if (code === "ENOENT")
-          continue;
-        this.unreadableTsconfigs.add(toPosixPath2(path5.relative(this.rootDir, file)));
-      }
-    }
+  /** Takes the settings-file findings from the scan. Later lookups do not stat those folders again. */
+  adoptScanFindings(unreadableTsconfigs, readableTsconfigDirs) {
+    for (const file of unreadableTsconfigs)
+      this.unreadableTsconfigs.add(file);
+    for (const dir of readableTsconfigDirs)
+      this.readableTsconfigDirs.add(dir);
+  }
+  unreadablePackageJsonFiles() {
+    return [...this.unreadablePackageJsons].sort();
   }
   /** The nearest tsconfig.json cannot be opened, so resolution must not depend on it. */
   nearestTsconfigUnreadable(absFile) {
     let dir = path5.dirname(absFile);
     while (dir.startsWith(this.rootDir)) {
-      const rel = toPosixPath2(path5.relative(this.rootDir, path5.join(dir, "tsconfig.json")));
-      if (this.unreadableTsconfigs.has(rel))
+      const relDir = toPosixPath2(path5.relative(this.rootDir, dir));
+      const relFile = relDir === "" ? "tsconfig.json" : `${relDir}/tsconfig.json`;
+      if (this.unreadableTsconfigs.has(relFile))
         return true;
-      if (existsSync(path5.join(dir, "tsconfig.json")))
+      if (this.readableTsconfigDirs.has(relDir === "" ? "." : relDir))
         return false;
       if (dir === this.rootDir)
         break;
@@ -9378,9 +9423,20 @@ var ModuleResolver = class _ModuleResolver {
     const resolvedRoot = await realpath(absInput).catch(() => absInput);
     const codeFileSet = new Set(codeFiles);
     const workspacePackages = /* @__PURE__ */ new Map();
+    const unreadablePackageJsons = [];
     for (const pkgRel of packageJsonFiles) {
+      let raw;
       try {
-        const raw = await readFile2(path5.join(resolvedRoot, pkgRel), "utf8");
+        raw = await readFile2(path5.join(resolvedRoot, pkgRel), "utf8");
+      } catch (err) {
+        const code = err.code;
+        if (code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR") {
+          unreadablePackageJsons.push(pkgRel);
+          continue;
+        }
+        throw err;
+      }
+      try {
         const parsed = JSON.parse(raw);
         if (typeof parsed.name !== "string" || parsed.name.length === 0) {
           continue;
@@ -9408,7 +9464,10 @@ var ModuleResolver = class _ModuleResolver {
       } catch {
       }
     }
-    return new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+    const resolver = new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+    for (const file of unreadablePackageJsons)
+      resolver.unreadablePackageJsons.add(file);
+    return resolver;
   }
   mapResolvedAbsToRepoFile(absPath) {
     const rel = toPosixPath2(path5.relative(this.rootDir, absPath));
@@ -9483,8 +9542,9 @@ var ModuleResolver = class _ModuleResolver {
       return { kind: "internal", filePath: workspaceFile };
     }
     const absFromFile = path5.join(this.rootDir, fromRelPath);
-    let result = this.nearestTsconfigUnreadable(absFromFile) ? this.plainResolver.resolveFileSync(absFromFile, specifier) : this.resolver.resolveFileSync(absFromFile, specifier);
-    if (!this.nearestTsconfigUnreadable(absFromFile) && this.noteTsconfigError(result.error)) {
+    const plain = this.unreadableTsconfigs.size > 0 && this.nearestTsconfigUnreadable(absFromFile);
+    let result = plain ? this.plainResolver.resolveFileSync(absFromFile, specifier) : this.resolver.resolveFileSync(absFromFile, specifier);
+    if (!plain && this.noteTsconfigError(result.error)) {
       result = this.plainResolver.resolveFileSync(absFromFile, specifier);
     }
     if (result.builtin) {
@@ -9846,7 +9906,7 @@ async function analyzeRepositoryWithCoverage(options) {
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
   const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
-  await moduleResolver.collectUnreadableTsconfigs();
+  moduleResolver.adoptScanFindings(scanned.unreadableTsconfigs, scanned.readableTsconfigDirs);
   const unreadableFiles = [];
   const modules = /* @__PURE__ */ new Map();
   const usesBabel = scanned.babelConfigFiles.length > 0 || await babelConfigAboveRoot(rootDir);
@@ -10359,7 +10419,9 @@ async function analyzeRepositoryWithCoverage(options) {
     otherTypeFiles: scanned.otherTypeFiles,
     unparsedFiles: [...modules.values()].filter((mod) => mod.parseErrors !== void 0).map((mod) => mod.filePath),
     unreadableFiles: [...new Set(unreadableFiles)].sort(),
+    unreadableFolders: scanned.unreadableFolders,
     unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
+    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
     unmatchedPackages: [...unmatchedPackages].sort(),
     stoppedChains: barrelResolver.stoppedChainCount(),
     ignoredFolders: scanned.ignoredFolders

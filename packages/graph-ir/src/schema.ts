@@ -178,6 +178,15 @@ export interface TableQueryEvidence {
   riskNote: string;
 }
 
+/** Files that depend on the change only through links that import types, which TypeScript removes. */
+export interface BuildTimeImpact {
+  nodeIds: string[];
+  edgeIds: string[];
+  impactByNodeId: Record<string, NodeImpact>;
+  hopLimit?: { maxHops: number; truncated: boolean };
+  note: string;
+}
+
 export interface BlastRadiusResult {
   hopLimits?: Partial<Record<"upstream" | "downstream", { maxHops: number; truncated: boolean }>>;
   changedNodeIds: string[];
@@ -191,6 +200,8 @@ export interface BlastRadiusResult {
   subgraphNodeIds: string[];
   subgraphEdgeIds: string[];
   riskLevel: RiskLevel;
+  /** Present when a file depends on the change only through imports of types. It never raises the risk level. */
+  buildTimeImpact?: BuildTimeImpact;
 }
 
 export interface PrArchitectureDiff {

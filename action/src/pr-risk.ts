@@ -17,6 +17,7 @@ export type PullRequestChanges = (
       ancestorRisk?: RiskLevel;
       ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
       ancestorRiskDependsOnLikelyQueries?: boolean;
+      ancestorBuildTimeNote?: string;
       unmappedRemoved: string[];
     }
   | { warning: string }
@@ -111,6 +112,7 @@ async function scoreAncestor(
       ...(impact?.tableQueryEvidence && {
         ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries,
       }),
+      ...(impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note }),
       ...(ancestorFileLimit
         ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
         : {}),

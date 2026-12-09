@@ -92,6 +92,54 @@ describe("@gittopo/cli", () => {
     expect(blast).toMatch(/risk[^\n]*likely|likely[^\n]*risk/i);
     expect(blast).toMatch(/Impacted DB Tables:.*parcel.*likely/i);
   });
+  it("lists the files that import a file of types as a build-time impact in blast", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "app/orders"), { recursive: true });
+    await mkdir(path.join(dir, "app/receipt"), { recursive: true });
+    await writeFile(
+      path.join(dir, "model.ts"),
+      'export interface Order { id: string }\nexport const PREFIX = "order-";\n',
+    );
+    await writeFile(
+      path.join(dir, "app/receipt/page.tsx"),
+      'import { PREFIX } from "../../model";\nexport default function R() { return <p>{PREFIX}</p>; }\n',
+    );
+    await writeFile(
+      path.join(dir, "format.ts"),
+      'import { Order } from "./model";\nexport const label = (o: Order) => o.id;\n',
+    );
+    await writeFile(
+      path.join(dir, "app/orders/page.tsx"),
+      'import { label } from "../../format";\nexport default function P() { return <p>{label({ id: "1" })}</p>; }\n',
+    );
+    const map = path.join(dir, "graph.json");
+    const analyzeCap = createCaptureIO();
+    expect(await runCli(["analyze", dir, "--out", map], analyzeCap.io)).toBe(0);
+
+    const cap = createCaptureIO();
+    expect(await runCli(["blast", map, "--changed", "model.ts"], cap.io)).toBe(0);
+    const out = cap.stdout.join("\n");
+    expect(out).toContain("Risk Level:         MEDIUM");
+    expect(out).toContain("Impacted Routes:    app/receipt/page.tsx (route)");
+    expect(out).toContain("Build-time Impact:  app/orders/page.tsx (route), format.ts (service)");
+    expect(out).toContain(
+      "2 files depend on the change only through imports of types. This is a build-time impact.",
+    );
+
+    const cutCap = createCaptureIO();
+    expect(await runCli(["blast", map, "--changed", "model.ts", "--hops", "1"], cutCap.io)).toBe(0);
+    const cut = cutCap.stdout.join("\n");
+    expect(cut).toContain("Build-time Impact:  format.ts (service)");
+    expect(cut).toContain("build-time step limit: 1 (stopped before following all connections)");
+
+    const jsonCap = createCaptureIO();
+    expect(await runCli(["blast", map, "--changed", "model.ts", "--json"], jsonCap.io)).toBe(0);
+    const json = JSON.parse(jsonCap.stdout.join("\n"));
+    expect(json.riskLevel).toBe("medium");
+    expect(json.subgraphNodeIds).toEqual(["file:app/receipt/page.tsx", "file:model.ts"]);
+    expect(json.buildTimeImpact.nodeIds).toEqual(["file:app/orders/page.tsx", "file:format.ts"]);
+    expect(json.buildTimeImpact.note).toMatch(/build-time impact/);
+  });
   it("reports unlinked database calls without mixing the report into the map", async () => {
     const dir = await makeTempDir();
     await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");

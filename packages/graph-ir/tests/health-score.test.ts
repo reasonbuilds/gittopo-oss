@@ -1015,6 +1015,80 @@ describe("scoreRepoHealth", () => {
     expect(hotspotHealth.score).toBe(88);
   });
 
+  it("gives the same score, deductions and loops when files also import types from each other", () => {
+    const base = makeUnhealthyGraph();
+    for (let i = 0; i < 10; i += 1) {
+      base.nodes.push({
+        id: `file:lib/invoices/view-${i}.ts`,
+        label: `view-${i}.ts`,
+        kind: "service",
+        lane: "domain",
+        filePath: `lib/invoices/view-${i}.ts`,
+        domainId: "domain:invoices",
+        exportedSymbols: [`view${i}`],
+      });
+    }
+    base.nodes.push({
+      id: "file:lib/invoices/ledger.ts",
+      label: "ledger.ts",
+      kind: "service",
+      lane: "domain",
+      filePath: "lib/invoices/ledger.ts",
+      domainId: "domain:invoices",
+      exportedSymbols: ["post"],
+    });
+    for (const caller of ["file:lib/invoices/view-0.ts", "file:lib/invoices/view-1.ts"]) {
+      base.edges.push({
+        id: `${caller}->file:lib/invoices/ledger.ts:import`,
+        source: caller,
+        target: "file:lib/invoices/ledger.ts",
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["post"],
+      });
+    }
+    const pairs: Array<[string, string]> = [
+      ...Array.from({ length: 8 }, (_, i): [string, string] => [
+        `file:lib/invoices/view-${i + 2}.ts`,
+        "file:lib/invoices/ledger.ts",
+      ]),
+      ["file:lib/invoice-pdf.ts", "file:lib/billing-tax.ts"],
+      ["file:app/dashboard/page.tsx", "file:app/checkout/page.tsx"],
+      ["file:app/checkout/page.tsx", "file:app/dashboard/page.tsx"],
+      ...Array.from({ length: 10 }, (_, i): [string, string] => [
+        `file:lib/invoices/view-${i}.ts`,
+        "file:lib/billing-tax.ts",
+      ]),
+      ...Array.from({ length: 10 }, (_, i): [string, string] => [
+        "file:lib/billing-tax.ts",
+        `file:lib/invoices/view-${i}.ts`,
+      ]),
+    ];
+    const typeLinks: GraphEdge[] = pairs.map(([source, target]) => ({
+      id: `${source}->${target}:import`,
+      source,
+      target,
+      kind: "import",
+      confidence: "deterministic",
+      symbols: ["Shape"],
+      typeOnly: true,
+    }));
+    const withTypes = { ...base, edges: [...base.edges, ...typeLinks] };
+    expect(scoreRepoHealth(withTypes)).toEqual(scoreRepoHealth(base));
+    const asRuntime = {
+      ...base,
+      edges: [...base.edges, ...typeLinks.map(({ typeOnly, ...edge }) => edge)],
+    };
+    const runtimeHealth = scoreRepoHealth(asRuntime);
+    expect(runtimeHealth.metrics.circularDeps).toBeGreaterThan(1);
+    expect(runtimeHealth.metrics.highBlastRadiusFiles).toBeGreaterThan(
+      scoreRepoHealth(base).metrics.highBlastRadiusFiles,
+    );
+    expect(runtimeHealth.metrics.crossDomainEdges).toBeGreaterThan(
+      scoreRepoHealth(base).metrics.crossDomainEdges,
+    );
+  });
+
   it("ignores low-density cross-domain edges in large repos and skips type/enum-only Prisma SDK edges", () => {
     const nodes: GraphIR["nodes"] = [
       {

@@ -109,5 +109,5 @@ jobs:
       - name: Verify the shipped Action matches the locked dependencies and source
         run: |
           pnpm install --frozen-lockfile --os linux,darwin,win32 --cpu x64,arm64 --libc glibc
-          pnpm --filter @gittopo/action bundle "$RUNNER_TEMP/gittopo-action"
-          diff -qr action/runtime/dist "$RUNNER_TEMP/gittopo-action"
+          pnpm --filter ./action bundle "$RUNNER_TEMP/action-bundle"
+          diff -qr action/runtime/dist "$RUNNER_TEMP/action-bundle"

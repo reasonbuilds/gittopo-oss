@@ -264,6 +264,14 @@ function computeBlastRadius(ir, options) {
   };
 }
 
+// ../packages/graph-ir/dist/install-command.js
+var GITTOPO_SOURCE_URL = "https://github.com/reasonbuilds/gittopo-oss.git";
+var GITTOPO_CHECKOUT = "~/gittopo-oss";
+var GITTOPO_SETUP_COMMAND = `git clone ${GITTOPO_SOURCE_URL} ${GITTOPO_CHECKOUT} && npx -y pnpm@12.26.0 --dir ${GITTOPO_CHECKOUT} install --frozen-lockfile && npx -y pnpm@12.26.0 --dir ${GITTOPO_CHECKOUT} build`;
+var GITTOPO_CLI_COMMAND = `node ${GITTOPO_CHECKOUT}/packages/cli/dist/cli.js`;
+var GITTOPO_MCP_COMMAND = `node ${GITTOPO_CHECKOUT}/packages/mcp-local/dist/bin.js`;
+var GITTOPO_SETUP_HINT = `GitTopo runs from a local build of its source code in \`${GITTOPO_CHECKOUT}\`, its documented location. If that folder is missing, build it once with \`${GITTOPO_SETUP_COMMAND}\`. If GitTopo is built in another folder, put that folder in place of \`${GITTOPO_CHECKOUT}\` in these commands.`;
+
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/external.js
 var external_exports = {};
 __export(external_exports, {
@@ -4597,6 +4605,7 @@ import path5 from "node:path";
 var package_default = {
   name: "@gittopo/analyzer",
   version: "0.1.0",
+  private: true,
   description: "Deterministic Oxc, Prisma, Drizzle, and SQL codebase analyzer producing GraphIR v1 payloads.",
   license: "MIT",
   repository: {
@@ -4607,7 +4616,6 @@ var package_default = {
   homepage: "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/analyzer#readme",
   bugs: { url: "https://github.com/reasonbuilds/gittopo-oss/issues" },
   engines: { node: ">=22.12.0" },
-  publishConfig: { access: "public" },
   type: "module",
   exports: {
     ".": {

@@ -34,46 +34,74 @@ Add a live architecture map badge to your README:
 
 ---
 
-## Zero-Install CLI (`@gittopo/cli`)
+## Command Line Tool
 
-Analyze any local repository, simulate blast radius before opening a PR, or gate CI on circular dependencies:
+Score any local repository, write a short architecture summary for coding agents, simulate blast radius before opening a PR, or gate CI on circular dependencies.
+
+GitTopo is not on npm yet ([PUBLISHING.md](PUBLISHING.md) says why), so you run it from a build of this repository on your machine. You need Node.js 22.12 or newer and git. The commands are for a bash or zsh shell: macOS, Linux, WSL, or Git Bash on Windows.
+
+Build it once. This puts the source code in `~/gittopo-oss`, the documented location, and builds it with the package manager version this repository pins. Every command below and every text GitTopo writes into a shared file, such as CLAUDE.md, uses that folder. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command in this README, or the commands stop with Node's MODULE_NOT_FOUND error. What GitTopo prints on the screen already names the folder it runs from.
 
 ```bash
+git clone https://github.com/reasonbuilds/gittopo-oss.git ~/gittopo-oss
+npx -y pnpm@12.26.0 --dir ~/gittopo-oss install --frozen-lockfile
+npx -y pnpm@12.26.0 --dir ~/gittopo-oss build
+```
+
+To update it later, run `git -C ~/gittopo-oss pull`, then the last two lines again.
+
+Then run it from the folder of the project you want to map:
+
+```bash
+# Score the project and list its top issues (the same as `node ~/gittopo-oss/packages/cli/dist/cli.js score .`)
+node ~/gittopo-oss/packages/cli/dist/cli.js
+
+# Print the score of a folder as JSON
+node ~/gittopo-oss/packages/cli/dist/cli.js score . --json
+
+# Write a short architecture summary for Claude Code, Codex, and MCP agents
+# (see below for what happens when CLAUDE.md already exists)
+node ~/gittopo-oss/packages/cli/dist/cli.js context . --out CLAUDE.md
+
 # 1. Extract deterministic GraphIR v1 JSON (zero source code bodies)
-npx @gittopo/cli analyze . --out gittopo.graph.json
+node ~/gittopo-oss/packages/cli/dist/cli.js analyze . --out gittopo.graph.json
 
 # Preview sanitized payload without writing to disk (or hash paths with --redact)
-npx @gittopo/cli analyze . --dry-run --redact
+node ~/gittopo-oss/packages/cli/dist/cli.js analyze . --dry-run --redact
 
 # 2. Compute N-hop upstream/downstream blast radius for changed files
-npx @gittopo/cli blast gittopo.graph.json \
+node ~/gittopo-oss/packages/cli/dist/cli.js blast gittopo.graph.json \
   --changed src/lib/auth.ts,src/db/schema.ts \
   --hops 3
 
 # 3. Check domain boundary health & fail CI if circular dependencies exist
-npx @gittopo/cli check . --fail-on-cycles
+node ~/gittopo-oss/packages/cli/dist/cli.js check . --fail-on-cycles
 ```
+
+`context --out` writes the summary between the lines `<!-- gittopo-context:start -->` and `<!-- gittopo-context:end -->`. When the file already exists, the first run adds the section at the end and does not touch the text before it. Later runs replace only the section: GitTopo reads the file, then writes it back with everything outside the section as it read it, so do not edit the file in another program while the command runs. The command stops with exit code 1 and leaves the file as it was when the file has only one of the two lines, has one of them twice or in the wrong order, is not UTF-8 text, holds a NUL character, is too large to read, or cannot be read or written. If writing stops half-way, for example because the disk is full, GitTopo puts the file back as it was, or removes the file it was creating. When it cannot do that, its message says what is left in the file.
+
+Replace the example paths after `--changed` with files from your map. Run `node ~/gittopo-oss/packages/cli/dist/cli.js --help` for every command and option.
 
 ---
 
-## MCP Setup for Coding Agents (`gittopo-mcp`)
+## MCP Setup for Coding Agents
 
-Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. `@gittopo/mcp-local` runs locally over `stdio` and caps every tool response for clean context budgets.
+Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. The GitTopo tool server runs locally over `stdio` and caps every tool response for clean context budgets. It uses the build from [Command Line Tool](#command-line-tool), so build that first.
 
 ### Claude Code
 
 ```bash
-claude mcp add gittopo -- npx -y @gittopo/mcp-local --dir .
+claude mcp add gittopo -- node ~/gittopo-oss/packages/mcp-local/dist/bin.js --dir .
 ```
 
-Or check `.mcp.json` into your repository:
+Or check `.mcp.json` into your repository. A config file does not expand `~`, so it starts the server through `sh`, which macOS and Linux have. Each person who uses the file needs the build in `~/gittopo-oss`.
 
 ```json
 {
   "mcpServers": {
     "gittopo": {
-      "command": "npx",
-      "args": ["-y", "@gittopo/mcp-local", "--dir", "."]
+      "command": "sh",
+      "args": ["-c", "exec node ~/gittopo-oss/packages/mcp-local/dist/bin.js --dir ."]
     }
   }
 }
@@ -85,8 +113,8 @@ Add to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.gittopo]
-command = "npx"
-args = ["-y", "@gittopo/mcp-local", "--dir", "."]
+command = "sh"
+args = ["-c", "exec node ~/gittopo-oss/packages/mcp-local/dist/bin.js --dir ."]
 ```
 
 ### Antigravity
@@ -97,8 +125,8 @@ Add to your Antigravity MCP config (`~/.gemini/antigravity/mcp_config.json`):
 {
   "mcpServers": {
     "gittopo": {
-      "command": "npx",
-      "args": ["-y", "@gittopo/mcp-local", "--dir", "."]
+      "command": "sh",
+      "args": ["-c", "exec node ~/gittopo-oss/packages/mcp-local/dist/bin.js --dir ."]
     }
   }
 }
@@ -186,10 +214,10 @@ The four local results are available even if the upload fails. Only a confirmed 
   Source Repo (JS/TS/Next.js + Prisma/Drizzle/SQL + SDKs)
                          │
                          ▼
-         @gittopo/analyzer (oxc-parser + oxc-resolver)
+         packages/analyzer (oxc-parser + oxc-resolver)
                          │  zero source bodies (assertZeroSourceCodeEgress)
                          ▼
-         @gittopo/graph-ir (GraphIR v1 Zod Schema)
+         packages/graph-ir (GraphIR v1 Zod Schema)
          ├─ Semantic Zoom Projector (L0–L3, <= 150 mounted nodes)
          ├─ Gravity-Sink Utility Demotion (high in-degree utils -> dock)
          ├─ N-Hop Blast-Radius BFS + PR Architecture Diff
@@ -197,19 +225,23 @@ The four local results are available even if the upload fails. Only a confirmed 
                          │
        ┌─────────────────┼─────────────────┬──────────────────────┐
        ▼                 ▼                 ▼                      ▼
-  @gittopo/cli    @gittopo/mcp-local  @gittopo/action     GitTopo Cloud
+  packages/cli    packages/mcp-local  action              GitTopo Cloud
   (local CLI)     (stdio MCP server)  (Zero-Trust OIDC)   (gittopo.com)
 ```
 
-### Packages
+### Folders
 
-| Package | Description |
+Nothing from this repository is published on npm today. [PUBLISHING.md](PUBLISHING.md) says why and how a later publish works.
+
+| Folder | Description |
 | --- | --- |
-| [`@gittopo/graph-ir`](packages/graph-ir) | Versioned GraphIR v1 Zod contract, zero-egress validator, N-hop blast-radius BFS, PR architecture diff, Tarjan SCC cycle detection, gravity-sink scorer, and L0–L3 semantic zoom projector. |
-| [`@gittopo/analyzer`](packages/analyzer) | Fast Oxc AST extractor for JS/TS/Next.js App & Pages Router, Prisma/Drizzle/SQL tables, external SDKs, and salted SHA-256 path/symbol redaction. |
-| [`@gittopo/cli`](packages/cli) | Zero-install CLI (`gittopo analyze`, `gittopo blast`, `gittopo check`). |
-| [`@gittopo/mcp-local`](packages/mcp-local) | Local stdio MCP server (`gittopo-mcp`) exposing 5 deterministic architecture tools to AI coding agents. |
-| [`@gittopo/action`](action) | Zero-trust GitHub Action that parses inside CI and uploads sanitized GraphIR via GitHub OIDC. |
+| [`packages/graph-ir`](packages/graph-ir) | Versioned GraphIR v1 Zod contract, zero-egress validator, N-hop blast-radius BFS, PR architecture diff, Tarjan SCC cycle detection, gravity-sink scorer, and L0–L3 semantic zoom projector. |
+| [`packages/analyzer`](packages/analyzer) | Fast Oxc AST extractor for JS/TS/Next.js App & Pages Router, Prisma/Drizzle/SQL tables, external SDKs, and salted SHA-256 path/symbol redaction. |
+| [`packages/cli`](packages/cli) | The command line tool with the commands score (the default), context, analyze, blast and check. See [Command Line Tool](#command-line-tool). |
+| [`packages/mcp-local`](packages/mcp-local) | Local stdio MCP server exposing 5 deterministic architecture tools to AI coding agents. See [MCP Setup for Coding Agents](#mcp-setup-for-coding-agents). |
+| [`packages/gittopo`](packages/gittopo) | Builds the command line tool into one file for a later npm publish. Not published today. |
+| [`packages/gittopo-mcp`](packages/gittopo-mcp) | Builds the tool server into one file for a later npm publish. Not published today. |
+| [`action`](action) | Zero-trust GitHub Action that parses inside CI and uploads sanitized GraphIR via GitHub OIDC. |
 
 ---
 
@@ -220,8 +252,8 @@ Everything that parses code, builds graphs, computes blast radius, checks cycles
 | Capability | GitTopo OSS (MIT — Free Forever) | GitTopo Cloud (`gittopo.com`) |
 | --- | --- | --- |
 | Oxc AST analyzer + GraphIR v1 engine | Included | Included |
-| CLI (`analyze`, `blast`, `check`) | Included | Included |
-| Local stdio MCP server (`gittopo-mcp`) | Included | Included + Hosted Streamable HTTP MCP |
+| CLI (`score`, `context`, `analyze`, `blast`, `check`) | Included | Included |
+| Local stdio MCP server | Included | Included + Hosted Streamable HTTP MCP |
 | Zero-trust OIDC GitHub Action | Included | Included |
 | Interactive L0–L3 Web Canvas & URL-swap (`gittopo.com/o/r`) | — | **Free** for all public repos |
 | PR Blast-Radius Bot + Live SVG Badges + OG Cards | — | **Free** for all public repos |
@@ -240,6 +272,8 @@ pnpm typecheck
 pnpm test
 pnpm lint
 ```
+
+Nothing is published to npm today. [PUBLISHING.md](PUBLISHING.md) says why and how a later publish works.
 
 ## License
 

@@ -1,6 +1,7 @@
 {
   "name": "@gittopo/graph-ir",
   "version": "0.1.0",
+  "private": true,
   "description": "Versioned GraphIR v1 contract, blast-radius BFS, Tarjan SCC cycles, gravity-sink utility scorer, and L0-L3 semantic zoom projector.",
   "license": "MIT",
   "repository": {
@@ -11,7 +12,6 @@
   "homepage": "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/graph-ir#readme",
   "bugs": { "url": "https://github.com/reasonbuilds/gittopo-oss/issues" },
   "engines": { "node": ">=22.0.0" },
-  "publishConfig": { "access": "public" },
   "type": "module",
   "exports": {
     ".": {

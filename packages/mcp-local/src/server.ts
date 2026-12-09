@@ -32,7 +32,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
   };
 
   const server = new McpServer({
-    name: options.name ?? "@gittopo/mcp-local",
+    name: options.name ?? "gittopo",
     version: options.version ?? manifest.version,
   });
 

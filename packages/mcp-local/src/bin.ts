@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { analyzeRepository, detectRepoMetadata } from "@gittopo/analyzer";
-import { type GraphIR, parseGraphIR } from "@gittopo/graph-ir";
+import { GITTOPO_MCP_COMMAND, type GraphIR, nodeCommandFor, parseGraphIR } from "@gittopo/graph-ir";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createLocalMcpServer } from "./server.js";
 import { DEFAULT_GITTOPO_BASE_URL } from "./tools.js";
@@ -80,12 +81,22 @@ export async function loadGraphIrFromOptions(options: ParsedBinOptions): Promise
   return (await loadToolContext(options)).ir;
 }
 
+function ownCommand(): string {
+  const entry = process.argv[1];
+  if (entry === undefined) return GITTOPO_MCP_COMMAND;
+  try {
+    return nodeCommandFor(realpathSync(entry), os.homedir(), process.platform);
+  } catch {
+    return GITTOPO_MCP_COMMAND;
+  }
+}
+
 export async function startStdioMcpServer(argv: string[] = process.argv.slice(2)): Promise<void> {
   const options = parseBinArgs(argv);
 
   if (options.help) {
     process.stderr.write(
-      "Usage: gittopo-mcp [--dir <path> | --ir <graph.json>] [--public-github] [--base-url <url>] [--owner <o>] [--name <n>] [--sha <sha>]\nUse --public-github only when you know the repository is public on github.com. This enables links without a network request.\n",
+      `Usage: ${ownCommand()} [--dir <path> | --ir <graph.json>] [--public-github] [--base-url <url>] [--owner <o>] [--name <n>] [--sha <sha>]\nUse --public-github only when you know the repository is public on github.com. This enables links without a network request.\n`,
     );
     return;
   }

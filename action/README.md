@@ -30,8 +30,8 @@ To rebuild from the repository root:
 
 ```sh
 pnpm install --frozen-lockfile --os linux,darwin,win32 --cpu x64,arm64 --libc glibc
-pnpm --filter @gittopo/action... build
-pnpm --filter @gittopo/action bundle
+pnpm --filter "{./action}..." build
+pnpm --filter ./action bundle
 ```
 
 The install flags fetch the locked native packages for GitHub's Linux, macOS and Windows runners. They are only needed when rebuilding the shipped files. Pull requests compare a fresh build with `action/runtime/dist` and run the checked-in Action on the demo without an install.

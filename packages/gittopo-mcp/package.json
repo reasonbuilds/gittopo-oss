@@ -1,0 +1,39 @@
+{
+  "name": "gittopo-mcp",
+  "version": "0.1.0",
+  "description": "The local GitTopo tool server for coding agents, built into one file.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reasonbuilds/gittopo-oss.git",
+    "directory": "packages/gittopo-mcp"
+  },
+  "homepage": "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/gittopo-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/reasonbuilds/gittopo-oss/issues"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "bin": {
+    "gittopo-mcp": "./dist/bin.js"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "node ../../scripts/bundle-command.mjs ../mcp-local/dist/bin.js dist/bin.js",
+    "prepublishOnly": "node ../../scripts/check-release.mjs --publish"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "oxc-parser": "0.161.0",
+    "oxc-resolver": "11.25.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@gittopo/mcp-local": "workspace:*"
+  }
+}

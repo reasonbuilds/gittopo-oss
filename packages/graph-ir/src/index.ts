@@ -6,6 +6,7 @@ export {
 export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
 export {
   type FixPromptItem,
+  type FixPromptOptions,
   generateCompactAgentContext,
   generateFixPrompts,
 } from "./fix-prompts.js";
@@ -32,6 +33,15 @@ export {
   isPublicOrBundlerEnvKey,
   scoreRepoHealth,
 } from "./health-score.js";
+export {
+  GITTOPO_CHECKOUT,
+  GITTOPO_CLI_COMMAND,
+  GITTOPO_MCP_COMMAND,
+  GITTOPO_SETUP_COMMAND,
+  GITTOPO_SETUP_HINT,
+  GITTOPO_SOURCE_URL,
+  nodeCommandFor,
+} from "./install-command.js";
 export { projectSemanticZoom } from "./projection.js";
 export {
   ARCH_LANE_PARTITION,

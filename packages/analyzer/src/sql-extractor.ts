@@ -124,12 +124,39 @@ function sqlForStatements(sql: string): string {
   while (i < sql.length) {
     const ch = sql[i] ?? "";
     const next = sql[i + 1] ?? "";
-    if (ch === "-" && next === "-") {
+    if (ch === "-" && next === "-" && /[\s]/.test(sql[i + 2] ?? "")) {
+      // MySQL starts a -- comment only when a space follows the dashes
+      // (https://dev.mysql.com/doc/refman/8.4/en/comments.html). `--`authors`` is an identifier.
       const nl = sql.indexOf("\n", i);
       const end = nl === -1 ? sql.length : nl;
       const marker = /^--\s*(?:migrate:(up|down)|\+goose\s+(up|down))\b/i.exec(sql.slice(i, end));
       if (marker) forward = (marker[1] ?? marker[2] ?? "").toLowerCase() !== "down";
       blankTo(end);
+      continue;
+    }
+    if (ch === "#") {
+      // MySQL # comments run to the end of the line (https://dev.mysql.com/doc/refman/8.4/en/comments.html).
+      const nl = sql.indexOf("\n", i);
+      blankTo(nl === -1 ? sql.length : nl);
+      continue;
+    }
+    if (ch === "[") {
+      // A bracket-quoted identifier (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/delimited-identifiers-transact-sql).
+      // A backtick inside it is not a MySQL identifier quote.
+      let end = i + 1;
+      while (end < sql.length) {
+        if (sql[end] === "]" && sql[end + 1] === "]") {
+          end += 2;
+          continue;
+        }
+        if (sql[end] === "]") {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      write(sql.slice(i, end), true);
+      i = end;
       continue;
     }
     if (ch === "/" && next === "*") {

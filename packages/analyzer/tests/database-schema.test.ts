@@ -351,6 +351,28 @@ describe("SQL migrations applied in file order", () => {
     }
   });
 
+  it("does not let a backtick in a hash comment or a bracket identifier change a later standard string", () => {
+    const after = "\nINSERT INTO keep VALUES ('C:\\');\nCREATE TABLE later (id int);\n";
+    const hash = `CREATE TABLE keep (id int);\n# a \`backtick\` in a hash comment${after}`;
+    const bracket = `CREATE TABLE keep (id int);\nSELECT [col\`name\`];${after}`;
+    expect(extractSqlSchema("migrations/001.sql", hash).tables.map((t) => t.id)).toEqual([
+      "table:keep",
+      "table:later",
+    ]);
+    expect(extractSqlSchema("migrations/001.sql", bracket).tables.map((t) => t.id)).toEqual([
+      "table:keep",
+      "table:later",
+    ]);
+  });
+
+  it("treats a backtick after dashes with no space as an identifier, so a later standard string uses MySQL escapes", () => {
+    const sql =
+      "CREATE TABLE keep (id int);\n--`authors`\nINSERT INTO keep VALUES ('C:\\');\nCREATE TABLE later (id int);\n";
+    expect(extractSqlSchema("migrations/001.sql", sql).tables.map((t) => t.id)).toEqual([
+      "table:keep",
+    ]);
+  });
+
   it("does not apply a statement that is still inside a nested block comment", () => {
     const dropped = extractSqlSchema(
       "migrations/001.sql",

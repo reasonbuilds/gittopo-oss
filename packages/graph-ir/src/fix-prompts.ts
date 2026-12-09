@@ -144,7 +144,9 @@ function buildBoundaryLeakPrompt(
     riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
   }
   riskReasons.push(
-    `Loading it at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
+    tableName
+      ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
+      : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
   );
 
   const serverCallers = leak
@@ -191,14 +193,35 @@ function buildBoundaryLeakPrompt(
   const bridgeInstruction =
     bridgeSuggestions.length > 0
       ? `Route the client call through ${bridgeSuggestions.join(" or ")} (or add a dedicated Server Action / API handler) passing only JSON-serializable arguments.`
-      : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
+      : tableName
+        ? `Move the database call into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
+        : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
 
-  const watchOutLines =
-    uniqueSharedCallers.length > 0
+  const watchOutLines = tableName
+    ? uniqueSharedCallers.length > 0
+      ? [
+          `- Table \`${tableName}\` is also used by ${uniqueSharedCallers.map((c) => `\`${c}\``).join(", ")}. Keep those server-side uses working.`,
+        ]
+      : [`- Keep the server-side uses of table \`${tableName}\` working.`]
+    : uniqueSharedCallers.length > 0
       ? [
           `- \`${targetRef}\` is also used by ${uniqueSharedCallers.map((c) => `\`${c}\``).join(", ")}. Keep its server exports backward-compatible.`,
         ]
       : [`- Keep \`${targetRef}\` working cleanly for all server-side callers.`];
+
+  const refactorSteps = tableName
+    ? [
+        `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`,
+        `2. ${bridgeInstruction}`,
+        `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
+        `4. Confirm no \`"use client"\` file calls the database itself.`,
+      ]
+    : [
+        `1. Remove the direct runtime import of \`${targetRef}\` from \`${sourceRef}\`.`,
+        `2. ${bridgeInstruction}`,
+        `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
+        `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,
+      ];
 
   const prompt = [
     `Fix the client-to-server boundary leak where \`${sourceRef}\` (\`"use client"\`) ${howText}${lineText}.`,
@@ -210,12 +233,7 @@ function buildBoundaryLeakPrompt(
     ...watchOutLines,
     "",
     "Refactor steps:",
-    tableName
-      ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
-      : `1. Remove the direct runtime import of \`${targetRef}\` from \`${sourceRef}\`.`,
-    `2. ${bridgeInstruction}`,
-    `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
-    `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,
+    ...refactorSteps,
     "",
     "Verification:",
     "- Run your typecheck, test suite, and production build to confirm client bundling succeeds without regressions.",
@@ -227,7 +245,9 @@ function buildBoundaryLeakPrompt(
     issueId: issue.id,
     severity: issue.severity,
     category: issue.category,
-    title: `Remove server import from client file ${sourceRef}`,
+    title: tableName
+      ? `Remove database call from client file ${sourceRef}`
+      : `Remove server import from client file ${sourceRef}`,
     estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
     affectedFiles: issue.affectedFiles,
     prompt,

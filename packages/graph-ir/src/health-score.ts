@@ -501,28 +501,52 @@ export function marksTypeOnlyLinks(graph: GraphIR): boolean {
   return graph.schemaVersion !== "1.0.0";
 }
 
-/** Client-to-server leaks proven by a map that marks type-only links. */
+/**
+ * Client-to-server leaks proven by the map. In a map that does not mark type-only links (format
+ * 1.0.0), only the client file's own database calls are proven, because no import is involved.
+ */
 export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
-  return marksTypeOnlyLinks(graph) ? collectClientToServerLeaks(graph) : [];
+  const marked = marksTypeOnlyLinks(graph);
+  return collectClientToServerLeaks(graph)
+    .filter((found) => marked || found.isOwnDatabaseCall)
+    .map((found) => found.leak);
 }
 
 /**
- * Possible leaks in a map made before type-only links were marked (format 1.0.0). Each may be a
- * type-only import that TypeScript removes, so none of them is a confirmed leak.
+ * Possible leaks in a map made before type-only links were marked (format 1.0.0). Each goes
+ * through an import that may be type-only, which TypeScript removes, so none is confirmed.
  */
 export function detectUnconfirmedClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
-  return marksTypeOnlyLinks(graph) ? [] : collectClientToServerLeaks(graph);
+  if (marksTypeOnlyLinks(graph)) return [];
+  return collectClientToServerLeaks(graph)
+    .filter((found) => !found.isOwnDatabaseCall)
+    .map((found) => found.leak);
+}
+
+const DATABASE_CALL_SYMBOL_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/;
+
+/**
+ * A database call written in the file itself, such as `prisma.user.count()`. The analyzer writes
+ * a `model.method` symbol only for such a call, never for an import, so no type-only mark applies.
+ */
+function isOwnDatabaseCall(edge: GraphEdge): boolean {
+  return edge.kind === "db_query" && edge.symbols.some((s) => DATABASE_CALL_SYMBOL_RE.test(s));
+}
+
+interface FoundClientToServerLeak {
+  leak: ClientToServerLeakDetail;
+  isOwnDatabaseCall: boolean;
 }
 
 export function describeUnconfirmedClientToServerLeaks(count: number): string {
   return `${pluralize(count, "possible client-to-server leak")} could not be confirmed, because this map was made by an older GitTopo version that did not mark imports used only as types. Analyse the repository again to know.`;
 }
 
-function collectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
+function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
 
-  const leakByPair = new Map<string, ClientToServerLeakDetail>();
+  const leakByPair = new Map<string, FoundClientToServerLeak>();
 
   for (const edge of graph.edges) {
     if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
@@ -552,13 +576,15 @@ function collectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] 
     if (!reason) continue;
 
     const pairKey = `${src.id}->${tgt.id}`;
-    const existing = leakByPair.get(pairKey);
+    const found = leakByPair.get(pairKey);
     const symbols = [...new Set(edge.symbols)].sort(compareLex);
-    if (existing) {
+    if (found) {
+      const existing = found.leak;
       existing.symbols = [...new Set([...existing.symbols, ...symbols])].sort(compareLex);
       if (edge.line !== undefined && (existing.line === undefined || edge.line < existing.line)) {
         existing.line = edge.line;
       }
+      found.isOwnDatabaseCall ||= isOwnDatabaseCall(edge);
       continue;
     }
 
@@ -571,22 +597,27 @@ function collectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] 
     ].sort(compareLex);
 
     leakByPair.set(pairKey, {
-      sourceNodeId: src.id,
-      sourceRef: formatNodeRef(src, src.id),
-      targetNodeId: tgt.id,
-      targetRef: formatNodeRef(tgt, tgt.id),
-      edgeKind: edge.kind,
-      reason,
-      symbols,
-      ...(edge.line !== undefined ? { line: edge.line } : {}),
-      targetTables,
-      targetServerClients,
-      targetServerOnlyMark: tgt.serverOnly === true,
+      leak: {
+        sourceNodeId: src.id,
+        sourceRef: formatNodeRef(src, src.id),
+        targetNodeId: tgt.id,
+        targetRef: formatNodeRef(tgt, tgt.id),
+        edgeKind: edge.kind,
+        reason,
+        symbols,
+        ...(edge.line !== undefined ? { line: edge.line } : {}),
+        targetTables,
+        targetServerClients,
+        targetServerOnlyMark: tgt.serverOnly === true,
+      },
+      isOwnDatabaseCall: isOwnDatabaseCall(edge),
     });
   }
 
   return [...leakByPair.values()].sort(
-    (a, b) => compareLex(a.sourceRef, b.sourceRef) || compareLex(a.targetRef, b.targetRef),
+    (a, b) =>
+      compareLex(a.leak.sourceRef, b.leak.sourceRef) ||
+      compareLex(a.leak.targetRef, b.leak.targetRef),
   );
 }
 

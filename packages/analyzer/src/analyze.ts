@@ -207,7 +207,10 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         (imp) =>
           (imp.specifier === "server-only" && imp.isSideEffect) ||
           (isNodeModuleWithoutBrowserBuild(imp.specifier) && isRuntimeImport(imp)),
-      ) || mod.dynamicImports.some((dyn) => isNodeModuleWithoutBrowserBuild(dyn.specifier));
+      ) ||
+      mod.dynamicImports.some(
+        (dyn) => !dyn.droppedFromBrowserBuild && isNodeModuleWithoutBrowserBuild(dyn.specifier),
+      );
 
     if (classification.kind === "server_action") {
       serverActionFileSet.add(filePath);
@@ -483,6 +486,25 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
           }
         }
       }
+    }
+
+    // 8c'. Run-time re-exports from an external package, such as `export { PrismaClient } from "@prisma/client"`
+    for (const re of mod.reExports) {
+      if (re.isType) continue;
+      const resolved = moduleResolver.resolve(filePath, re.specifier);
+      if (resolved.kind !== "external") continue;
+      const sdk = matchExternalSdk(re.specifier);
+      if (!sdk) continue;
+      ensureExternalSdkNode(sdk);
+      addEdge(edges, {
+        source: sourceNodeId,
+        target: sdk.id,
+        kind: "sdk_call",
+        confidence: "deterministic",
+        symbol: re.importedName === "default" ? re.exportedName : re.importedName,
+        line: re.line,
+        typeOnly: false,
+      });
     }
 
     // 8d. Inferred fetch('/api/...') route_call edges

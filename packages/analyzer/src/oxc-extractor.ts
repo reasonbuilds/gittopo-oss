@@ -231,6 +231,9 @@ interface AstHandlers {
   MemberExpression?: (node: Extract<Node, { type: "MemberExpression" }>) => void;
   CallExpression?: (node: Extract<Node, { type: "CallExpression" }>) => void;
   VariableDeclarator?: (node: Extract<Node, { type: "VariableDeclarator" }>) => void;
+  IfStatement?: (node: Extract<Node, { type: "IfStatement" }>) => void;
+  ConditionalExpression?: (node: Extract<Node, { type: "ConditionalExpression" }>) => void;
+  LogicalExpression?: (node: Extract<Node, { type: "LogicalExpression" }>) => void;
 }
 
 /**
@@ -278,6 +281,108 @@ function walkAst(root: unknown, handlers: AstHandlers): void {
       }
     }
   }
+}
+
+type BrowserBuildValue = { known: true; value: unknown } | { known: false };
+
+const UNKNOWN_IN_BROWSER_BUILD: BrowserBuildValue = { known: false };
+
+/**
+ * Value of an expression in the Next.js browser build, where it is a build-time constant.
+ * next 15.5.8 dist/build/swc/options.js sets `typeof window` to "object" for browser code, and
+ * dist/build/define-env.js sets `process.env.NEXT_RUNTIME` to "" there.
+ */
+function browserBuildValue(node: unknown): BrowserBuildValue {
+  if (!node || typeof node !== "object") return UNKNOWN_IN_BROWSER_BUILD;
+  const expr = node as Record<string, unknown> & { type?: string };
+  switch (expr.type) {
+    case "ParenthesizedExpression":
+      return browserBuildValue(expr.expression);
+    case "Literal":
+      return typeof expr.value === "string" || typeof expr.value === "boolean"
+        ? { known: true, value: expr.value }
+        : UNKNOWN_IN_BROWSER_BUILD;
+    case "UnaryExpression": {
+      const argument = expr.argument as Record<string, unknown> | undefined;
+      if (expr.operator === "typeof") {
+        return argument?.type === "Identifier" && argument.name === "window"
+          ? { known: true, value: "object" }
+          : UNKNOWN_IN_BROWSER_BUILD;
+      }
+      if (expr.operator === "!") {
+        const inner = browserBuildValue(argument);
+        return inner.known ? { known: true, value: !inner.value } : UNKNOWN_IN_BROWSER_BUILD;
+      }
+      return UNKNOWN_IN_BROWSER_BUILD;
+    }
+    case "MemberExpression":
+      return memberPath(expr) === "process.env.NEXT_RUNTIME"
+        ? { known: true, value: "" }
+        : UNKNOWN_IN_BROWSER_BUILD;
+    case "BinaryExpression": {
+      const left = browserBuildValue(expr.left);
+      const right = browserBuildValue(expr.right);
+      if (!left.known || !right.known) return UNKNOWN_IN_BROWSER_BUILD;
+      switch (expr.operator) {
+        case "===":
+        case "==":
+          return { known: true, value: left.value === right.value };
+        case "!==":
+        case "!=":
+          return { known: true, value: left.value !== right.value };
+        default:
+          return UNKNOWN_IN_BROWSER_BUILD;
+      }
+    }
+    case "LogicalExpression": {
+      const left = browserBuildValue(expr.left);
+      if (!left.known) return UNKNOWN_IN_BROWSER_BUILD;
+      if (expr.operator === "&&") return left.value ? browserBuildValue(expr.right) : left;
+      if (expr.operator === "||") return left.value ? left : browserBuildValue(expr.right);
+      return UNKNOWN_IN_BROWSER_BUILD;
+    }
+    default:
+      return UNKNOWN_IN_BROWSER_BUILD;
+  }
+}
+
+function memberPath(node: Record<string, unknown>): string | null {
+  if (node.type === "Identifier" && typeof node.name === "string") return node.name;
+  if (node.type !== "MemberExpression" || node.computed) return null;
+  const object = memberPath(node.object as Record<string, unknown>);
+  const property = node.property as Record<string, unknown> | undefined;
+  if (!object || property?.type !== "Identifier" || typeof property.name !== "string") return null;
+  return `${object}.${property.name}`;
+}
+
+/**
+ * Source ranges the Next.js browser build drops: branches of `if`, `?:`, `&&` and `||` whose
+ * test is a constant there. Webpack skips those branches before it resolves their imports.
+ */
+function rangesDroppedFromBrowserBuild(program: Program): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  const addRange = (branch: unknown) => {
+    const span = branch as { start?: number; end?: number } | null | undefined;
+    if (span && typeof span.start === "number" && typeof span.end === "number") {
+      ranges.push([span.start, span.end]);
+    }
+  };
+  const addDeadBranch = (node: { test: unknown; consequent: unknown; alternate?: unknown }) => {
+    const test = browserBuildValue(node.test);
+    if (!test.known) return;
+    addRange(test.value ? node.alternate : node.consequent);
+  };
+  walkAst(program, {
+    IfStatement: addDeadBranch,
+    ConditionalExpression: addDeadBranch,
+    LogicalExpression(node) {
+      if (node.operator === "??") return;
+      const left = browserBuildValue(node.left);
+      if (!left.known) return;
+      if (node.operator === "&&" ? !left.value : Boolean(left.value)) addRange(node.right);
+    },
+  });
+  return ranges;
 }
 
 const TYPE_SCRIPT_FILE_RE = /\.(?:ts|tsx|mts|cts)$/i;
@@ -569,13 +674,16 @@ export function extractModuleInfo(
 
   // Extract dynamic imports with static string literal specifiers
   const dynamicImports: ParsedDynamicImport[] = [];
+  const droppedRanges = mod.dynamicImports.length > 0 ? rangesDroppedFromBrowserBuild(program) : [];
   for (const dyn of mod.dynamicImports) {
     const rawReq = sourceText.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
     const specifier = unquoteStaticLiteral(rawReq);
     if (specifier) {
+      const dropped = droppedRanges.some(([start, end]) => dyn.start >= start && dyn.end <= end);
       dynamicImports.push({
         specifier,
         line: offsetToLine(lineStarts, dyn.start),
+        ...(dropped ? { droppedFromBrowserBuild: true } : {}),
       });
     }
   }

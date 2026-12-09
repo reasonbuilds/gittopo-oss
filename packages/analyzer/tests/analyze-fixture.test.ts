@@ -810,6 +810,111 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     );
   });
 
+  it("does not count a dynamic import() that the browser build drops as proof, and counts Node sub-paths, console, and a re-exported Prisma client", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-guards-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+
+    const read = 'const fs = await import("fs"); return fs.existsSync("/x");';
+    const helpers: Record<string, string> = {
+      "guard-window": `if (typeof window === "undefined") { ${read} } return false;`,
+      "guard-window-node-prefix":
+        'if (typeof window === "undefined") { const fs = await import("node:fs"); return fs.existsSync("/x"); } return false;',
+      "guard-window-else": `if (typeof window !== "undefined") { return false; } else { ${read} }`,
+      "guard-window-ternary":
+        'return typeof window === "undefined" ? (await import("fs")).existsSync("/x") : false;',
+      "guard-window-and":
+        'return typeof window === "undefined" && (await import("fs")).existsSync("/x");',
+      "guard-runtime": `if (process.env.NEXT_RUNTIME === "nodejs") { ${read} } return false;`,
+      "guard-runtime-and": `if (process.env.NEXT_RUNTIME === "nodejs" && Date.now() > 0) { ${read} } return false;`,
+      unguarded: read,
+      "early-return": `if (typeof window !== "undefined") return false; ${read}`,
+      "variable-guard": `const onServer = typeof window === "undefined"; if (onServer) { ${read} } return false;`,
+      "wrong-guard": `if (typeof window === "object") { ${read} } return false;`,
+    };
+    const files: Record<string, string> = {};
+    for (const [name, body] of Object.entries(helpers)) {
+      files[`lib/${name}.ts`] = `export async function check() { ${body} }\n`;
+    }
+    const subPaths = [
+      "stream/promises",
+      "timers/promises",
+      "util/types",
+      "path/posix",
+      "path/win32",
+      "assert/strict",
+      "stream/web",
+      "stream/consumers",
+      "console",
+      "node:stream/promises",
+    ];
+    for (const [i, specifier] of subPaths.entries()) {
+      files[`lib/sub-${i}.ts`] =
+        `import * as m from "${specifier}";\nexport const count = () => Object.keys(m).length;\n`;
+    }
+    files["lib/prisma-reexport.ts"] = 'export { PrismaClient } from "@prisma/client";\n';
+    files["lib/prisma-types.ts"] =
+      'export { Prisma } from "@prisma/client";\nexport type { User } from "@prisma/client";\n';
+    const targets = Object.keys(files).map((file) =>
+      file.replace(/^lib\//, "").replace(/\.ts$/, ""),
+    );
+    for (const name of targets) {
+      files[`components/use-${name}.tsx`] = `
+        "use client";
+        import * as server from "../lib/${name}";
+        export function Use() { return <p>{String(Object.keys(server))}</p>; }
+      `;
+    }
+    files["components/new-client.tsx"] = `
+      "use client";
+      import { PrismaClient } from "../lib/prisma-reexport";
+      export function Use() { return <button onClick={() => new PrismaClient().$connect()}>go</button>; }
+    `;
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-guards",
+      commitSha: "efefefe",
+    });
+
+    const marked = ir.nodes
+      .filter((n) => n.serverOnly === true)
+      .map((n) => n.filePath)
+      .sort();
+    expect(marked).toEqual(
+      [
+        "lib/early-return.ts",
+        "lib/variable-guard.ts",
+        "lib/unguarded.ts",
+        "lib/wrong-guard.ts",
+        ...subPaths.map((_, i) => `lib/sub-${i}.ts`),
+      ].sort(),
+    );
+
+    const leaks = detectClientToServerLeaks(ir);
+    const leakPairs = leaks.map((l) => `${l.sourceRef} -> ${l.targetRef}`);
+    for (const name of Object.keys(helpers).filter((n) => n.startsWith("guard-"))) {
+      expect(leakPairs).not.toContain(`components/use-${name}.tsx -> lib/${name}.ts`);
+    }
+    expect(leakPairs).toContain("components/new-client.tsx -> lib/prisma-reexport.ts");
+    expect(leakPairs).toContain("components/use-prisma-reexport.tsx -> lib/prisma-reexport.ts");
+    expect(leakPairs).not.toContain("components/use-prisma-types.tsx -> lib/prisma-types.ts");
+    expect(
+      leaks.find((l) => l.targetRef === "lib/prisma-reexport.ts")?.targetServerClients,
+    ).toEqual(["Prisma"]);
+    expect(
+      ir.edges
+        .filter((e) => e.source === "file:lib/prisma-types.ts" && e.target === "sdk:prisma")
+        .map((e) => e.symbols),
+    ).toEqual([["Prisma"]]);
+  });
+
   it("detects runtime imports of newly added AI SDKs and scores next-saas-demo end-to-end", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-ai-sdks-"));
     tempDirs.push(dir);

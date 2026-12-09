@@ -283,12 +283,46 @@ export const NODE_MODULES_WITHOUT_BROWSER_BUILD: ReadonlySet<string> = new Set([
 
 const PREFIX_ONLY_NODE_MODULES: ReadonlySet<string> = new Set(["sqlite", "test", "sea"]);
 
+/**
+ * Further Node module paths that the browser build cannot provide, matched by their full path.
+ * Each one is in Node's own module list (node 24 `module.builtinModules`) and has no entry in the
+ * client resolve.fallback above: the replacement for "stream" does not provide "stream/promises".
+ * A next 15.5.8 webpack build of a client file that imports each one fails with "Module not
+ * found: Can't resolve".
+ */
+export const NODE_MODULE_PATHS_WITHOUT_BROWSER_BUILD: ReadonlySet<string> = new Set([
+  "assert/strict",
+  "console",
+  "path/posix",
+  "path/win32",
+  "stream/consumers",
+  "stream/promises",
+  "stream/web",
+  "timers/promises",
+  "util/types",
+  "_http_agent",
+  "_http_client",
+  "_http_common",
+  "_http_incoming",
+  "_http_outgoing",
+  "_http_server",
+  "_stream_duplex",
+  "_stream_passthrough",
+  "_stream_readable",
+  "_stream_transform",
+  "_stream_wrap",
+  "_stream_writable",
+  "_tls_common",
+  "_tls_wrap",
+]);
+
 export function isNodeModuleWithoutBrowserBuild(specifier: string): boolean {
   const hasPrefix = specifier.startsWith("node:");
   const name = hasPrefix ? specifier.slice("node:".length) : specifier;
   const base = name.split("/")[0] ?? name;
   return (
     NODE_MODULES_WITHOUT_BROWSER_BUILD.has(base) ||
+    NODE_MODULE_PATHS_WITHOUT_BROWSER_BUILD.has(name) ||
     (hasPrefix && PREFIX_ONLY_NODE_MODULES.has(base))
   );
 }

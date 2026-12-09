@@ -331,6 +331,56 @@ describe("@gittopo/mcp-local", () => {
     );
   });
 
+  it("check_boundary_health counts a client file's own database call in a 1.0.0 map as a confirmed leak", () => {
+    const oldMap: GraphIR = {
+      ...fixtureIr,
+      schemaVersion: "1.0.0",
+      nodes: [
+        ...fixtureIr.nodes,
+        {
+          id: "file:components/user-count.tsx",
+          label: "user-count.tsx",
+          kind: "component",
+          lane: "ui",
+          filePath: "components/user-count.tsx",
+          directive: "use_client",
+          exportedSymbols: ["UserCount"],
+        },
+        {
+          id: "table:AuditEvent",
+          label: "AuditEvent",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      edges: [
+        ...fixtureIr.edges,
+        {
+          id: "e-count-audit",
+          source: "file:components/user-count.tsx",
+          target: "table:AuditEvent",
+          kind: "db_query",
+          confidence: "deterministic",
+          symbols: ["auditEvent.count"],
+        },
+      ],
+    };
+
+    const result = checkBoundaryHealth({ ir: oldMap });
+    expect(result.clientToServerLeaks).toEqual([
+      expect.objectContaining({
+        source: "components/user-count.tsx",
+        target: "prisma/schema.prisma",
+        reason: "db_table",
+      }),
+    ]);
+    expect(result.clientToServerLeakCount).toBe(1);
+    expect(result.status).toBe("unhealthy");
+    expect(scoreRepoHealth(oldMap).metrics.clientToServerLeaks).toBe(1);
+  });
+
   it("wires all 5 tools onto McpServer and responds cleanly over MCP transport", async () => {
     const server = createLocalMcpServer({ ir: fixtureIr, publicGitHub: true });
     const client = new Client({ name: "test-client", version: "0.1.0" });

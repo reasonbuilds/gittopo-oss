@@ -36,6 +36,8 @@ export interface ParsedImport {
 export interface ParsedDynamicImport {
   specifier: string;
   line: number;
+  /** The import() sits in a branch that the Next.js browser build drops before it resolves imports. */
+  droppedFromBrowserBuild?: boolean;
 }
 
 export interface ParsedReExport {

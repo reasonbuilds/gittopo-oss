@@ -99,6 +99,7 @@ export {
   parseGraphIR,
 } from "./validate.js";
 export {
+  NODE_MODULE_PATHS_WITHOUT_BROWSER_BUILD,
   NODE_MODULES_WITHOUT_BROWSER_BUILD,
   SERVER_CLIENT_RULES,
   type ServerClientKind,

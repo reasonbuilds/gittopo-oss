@@ -1652,4 +1652,134 @@ describe("the rule that decides what proves server code", () => {
       expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(false);
     }
   });
+
+  it("counts Node sub-paths and console that the browser build cannot provide", () => {
+    for (const specifier of [
+      "stream/promises",
+      "timers/promises",
+      "util/types",
+      "path/posix",
+      "path/win32",
+      "assert/strict",
+      "stream/web",
+      "stream/consumers",
+      "console",
+      "node:stream/promises",
+      "node:console",
+      "_stream_readable",
+      "fs/promises",
+    ]) {
+      expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(true);
+    }
+    for (const specifier of ["stream", "timers", "util", "assert", "path", "console-log"]) {
+      expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(false);
+    }
+  });
+
+  it("confirms a client file's own database call in a format 1.0.0 map, and keeps leaks through an import unconfirmed", () => {
+    const client = "file:components/role-picker.tsx";
+    const clientNode = codeNode("components/role-picker.tsx", {
+      kind: "component",
+      lane: "ui",
+      directive: "use_client",
+    });
+    const userTable: GraphNode = {
+      id: "table:User",
+      label: "User",
+      kind: "db_table",
+      lane: "data",
+      filePath: "prisma/schema.prisma",
+      exportedSymbols: [],
+    };
+    const usersTable: GraphNode = {
+      id: "table:users",
+      label: "users",
+      kind: "db_table",
+      lane: "data",
+      filePath: "db/schema.ts",
+      exportedSymbols: [],
+    };
+    const oldMap: GraphIR = {
+      ...graphWith(
+        [
+          clientNode,
+          codeNode("components/stats.tsx", {
+            kind: "component",
+            lane: "ui",
+            directive: "use_client",
+          }),
+          codeNode("lib/user-queries.ts"),
+          userTable,
+          usersTable,
+        ],
+        [
+          edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+          edge(client, "table:users", "db_query", ["users"]),
+          edge("file:lib/user-queries.ts", "table:User", "db_query", ["user.findMany"]),
+          edge(client, "file:lib/user-queries.ts", "import", ["getUsers"]),
+        ],
+      ),
+      schemaVersion: "1.0.0",
+    };
+
+    expect(detectClientToServerLeaks(oldMap).map((l) => [l.sourceRef, l.targetRef])).toEqual([
+      ["components/stats.tsx", "prisma/schema.prisma"],
+    ]);
+    expect(
+      detectUnconfirmedClientToServerLeaks(oldMap).map((l) => [l.sourceRef, l.targetRef]),
+    ).toEqual([
+      ["components/role-picker.tsx", "db/schema.ts"],
+      ["components/role-picker.tsx", "lib/user-queries.ts"],
+    ]);
+    const health = scoreRepoHealth(oldMap);
+    expect(health.metrics.clientToServerLeaks).toBe(1);
+    expect(health.unconfirmedClientToServerLeaks).toBe(2);
+    expect(health.score).toBeLessThan(100);
+    expect(health.issues.filter((i) => i.category === "boundary_leak")).toMatchObject([
+      { title: "Client file uses a database table: components/stats.tsx -> User" },
+    ]);
+    expect(generateFixPrompts(oldMap).map((p) => p.affectedFiles[0])).toContain(
+      "components/stats.tsx",
+    );
+  });
+
+  it("gives true repair steps for a client file's own database call", () => {
+    const graph = graphWith(
+      [
+        codeNode("components/stats.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        {
+          id: "table:User",
+          label: "User",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      [edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"])],
+    );
+
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/stats.tsx",
+    );
+    expect(prompt?.title).toBe("Remove database call from client file components/stats.tsx");
+    const lines = prompt?.prompt.split("\n") ?? [];
+    expect(lines).toContain(
+      '- Calling the database inside `"use client"` file `components/stats.tsx` puts that database call and the database client it uses into the browser bundle.',
+    );
+    expect(lines.filter((l) => /^\d\. /.test(l))).toEqual([
+      "1. Remove the direct use of table `User` from `components/stats.tsx`.",
+      '2. Move the database call into a dedicated API route handler or `"use server"` Server Action, and call that from `components/stats.tsx` with plain JSON-serializable arguments.',
+      "3. Give `components/stats.tsx` the data it needs as props or as the return value of that server call.",
+      '4. Confirm no `"use client"` file calls the database itself.',
+    ]);
+    const afterFirstLine = lines.slice(1).join("\n");
+    expect(afterFirstLine).not.toContain("Loading it");
+    expect(afterFirstLine).not.toContain("import type");
+    expect(afterFirstLine).not.toMatch(/(wrapper around|imports|from) `prisma\/schema\.prisma`/);
+  });
 });

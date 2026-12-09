@@ -237,6 +237,5 @@ describe("Gravity-sink utility demotion", () => {
     expect(report.utilityNodeIds.has("file:lib/shared/money.ts")).toBe(false);
     expect(report.utilityNodeIds.has("file:lib/env.ts")).toBe(false);
     expect(report.utilityNodeIds.has("file:lib/plain.ts")).toBe(false);
->>>>>>> 3face1e (fix: read a shared helper only when its name matches and enough files link to it)
   });
 });

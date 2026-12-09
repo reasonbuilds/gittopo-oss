@@ -65,6 +65,79 @@ describe("@gittopo/action", () => {
     expect(result.stepSummary).toMatch(/likely/i);
     expect(result.stepSummary).toMatch(/not proven/i);
   });
+
+  it.each([
+    { setting: "true", exitCode: 1 },
+    { setting: "false", exitCode: 0 },
+    { setting: undefined, exitCode: 0 },
+  ])(
+    "lists a server import and fails only when requested ($setting)",
+    async ({ setting, exitCode }) => {
+      const dir = await makeTempDir();
+      await writeFile(
+        path.join(dir, "loom.ts"),
+        `"use client";\nimport { thread } from "./spool&pin";\nexport const cloth = thread();`,
+      );
+      await writeFile(
+        path.join(dir, "spool&pin.ts"),
+        `import "server-only";\nexport const thread = () => "linen";`,
+      );
+      const summaryFile = path.join(dir, "summary.md");
+      const result = await runMain({
+        INPUT_WORKING_DIRECTORY: dir,
+        INPUT_DRY_RUN: "true",
+        "INPUT_FAIL-ON-LEAKS": setting,
+        GITHUB_STEP_SUMMARY: summaryFile,
+      });
+      expect(result.exitCode).toBe(exitCode);
+      const summary = await readFile(summaryFile, "utf8");
+      expect(summary).toContain("<code>loom.ts</code> imports <code>spool&amp;pin.ts</code>");
+      expect(summary.includes("FAILED")).toBe(exitCode === 1);
+    },
+  );
+
+  it("passes a client that imports only a type from server code", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      path.join(dir, "loom.ts"),
+      `"use client";\nimport type { Thread } from "./spool";\nexport const cloth: Thread = "linen";`,
+    );
+    await writeFile(
+      path.join(dir, "spool.ts"),
+      `import "server-only";\nexport type Thread = string;`,
+    );
+    const result = await runMain({
+      INPUT_WORKING_DIRECTORY: dir,
+      INPUT_DRY_RUN: "true",
+      INPUT_FAIL_ON_LEAKS: "true",
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stepSummary).toContain("No confirmed uses of server code in client code.");
+  });
+
+  it("keeps the leak result and hides both file names when redaction is on", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      path.join(dir, "loom.ts"),
+      `"use client";\nimport { thread } from "./spool";\nexport const cloth = thread();`,
+    );
+    await writeFile(
+      path.join(dir, "spool.ts"),
+      `import "server-only";\nexport const thread = () => "linen";`,
+    );
+    const result = await runMain({
+      INPUT_WORKING_DIRECTORY: dir,
+      INPUT_DRY_RUN: "true",
+      INPUT_FAIL_ON_LEAKS: "true",
+      INPUT_REDACT: "true",
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stepSummary).not.toMatch(/loom\.ts|spool\.ts/);
+    for (const node of result.ir.nodes.filter((node) => node.filePath)) {
+      expect(result.stepSummary).toContain(`<code>${node.filePath}</code>`);
+    }
+  });
+
   it("never takes the Action default from the checkout, even when its slug matches", async () => {
     const dir = await makeTempDir();
     const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });

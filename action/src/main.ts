@@ -25,6 +25,16 @@ function readInput(env: NodeJS.ProcessEnv, name: string, edges?: RegExp): string
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function readFailOnLeaks(env: NodeJS.ProcessEnv): boolean {
+  const raw = readRawInput(env, "fail-on-leaks");
+  if (raw === undefined || raw === "") return false;
+  // GitHub's getBooleanInput: https://github.com/actions/toolkit/tree/main/packages/core#inputsoutputs
+  const value = raw.trim();
+  if (["true", "True", "TRUE"].includes(value)) return true;
+  if (["false", "False", "FALSE"].includes(value)) return false;
+  throw new Error("Set fail-on-leaks to true or false.");
+}
+
 function readWorkspaceToken(env: NodeJS.ProcessEnv): string | undefined {
   return readInput(env, "workspace-token", /^ +| +$/g);
 }
@@ -78,6 +88,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     redact,
     dryRun,
     failOnCycles,
+    failOnLeaks: readFailOnLeaks(env),
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(workspaceToken ? { workspaceToken } : {}),
@@ -145,6 +156,9 @@ if (isEntrypoint) {
         annotate("warning", warning);
       }
       if (!result.ok) {
+        for (const pair of result.failedLeakPairs ?? []) {
+          annotate("error", pair);
+        }
         annotate("error", result.failureReason ?? "GitTopo action failed");
         process.exitCode = result.exitCode;
       }

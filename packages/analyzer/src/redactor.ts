@@ -9,9 +9,12 @@ function sha256Hex(salt: string, namespace: string, value: string, length: numbe
     .slice(0, length);
 }
 
-export function redactGraphIR(ir: GraphIR, saltOverride?: string): GraphIR {
+export function redactGraphIR(
+  ir: GraphIR,
+  saltOverride?: string,
+  nodeIdMap = new Map<string, string>(),
+): GraphIR {
   const salt = saltOverride ?? randomBytes(16).toString("hex");
-  const nodeIdMap = new Map<string, string>();
 
   const redactedNodes: GraphNode[] = ir.nodes.map((node) => {
     const hashSymbol = (sym: string) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;

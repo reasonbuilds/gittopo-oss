@@ -200,6 +200,7 @@ jobs:
           working-directory: "."
           redact: "false" # Set "true" to SHA-256 hash file paths & symbol names
           fail-on-cycles: "false" # Set "true" to gate PRs on circular dependencies
+          fail-on-leaks: "false" # Set "true" to fail when client code uses server code
           fail-on-upload-error: "false"
           dry-run: "false" # Set "true" to audit payload offline with zero network calls
           workspace-token: ${{ secrets.GITTOPO_WORKSPACE_TOKEN }} # Optional
@@ -212,6 +213,8 @@ The Action reads every supported code file by default, just like the CLI and loc
 **Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`. When a limit leaves files out, `dropped-files` gives the number missing from the current map. `base-dropped-files` gives the number missing from the pull request base when that comparison was cut. The log and summary also report the cut. A saved partial map made by this version records that files were dropped, but not how many.
 
 With `fail-on-upload-error: "false"` an upload failure warns and the build can continue; the default `"true"` fails the step.
+
+The summary names the files where client code uses server code. Set `fail-on-leaks: "true"` to fail the step on those findings, even if no page uses the client file yet. To fix an import, keep the server code in a server route or Server Action and call it from the client. The [Action guide](action/README.md) shows how to list every pair locally without uploading anything.
 
 On `pull_request`, `risk-level` measures the files changed inside `working-directory`. For a deleted file it includes the code that used the file before deletion.
 

@@ -9,6 +9,7 @@ import {
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
   describeQueryRisk,
+  detectClientToServerLeaks,
   detectCycles,
   fileLimitNotice,
   parseGraphIR,
@@ -23,6 +24,7 @@ export const DEFAULT_API_URL = "https://gittopo.com";
 export const DEFAULT_WEB_URL = "https://gittopo.com";
 // Each attempt matches gittopo-cloud's apps/web/src/app/v1/oidc/upload/route.ts maxDuration.
 const UPLOAD_TIMEOUT_MS = 60_000;
+const SUMMARY_LIST_LIMIT = 10;
 
 export interface ZeroTrustActionOptions {
   workingDirectory: string;
@@ -37,6 +39,7 @@ export interface ZeroTrustActionOptions {
   redact?: boolean;
   dryRun?: boolean;
   failOnCycles?: boolean;
+  failOnLeaks?: boolean;
   failOnUploadError?: boolean;
   outFile?: string;
   workspaceToken?: string;
@@ -65,6 +68,7 @@ export interface ZeroTrustActionResult {
   ok: boolean;
   exitCode: 0 | 1;
   failureReason?: string;
+  failedLeakPairs?: string[];
   warnings: string[];
   uploaded: boolean;
   dryRun: boolean;
@@ -194,6 +198,22 @@ function computeActionRisk(
   return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
 }
 
+interface LeakPair {
+  source: string;
+  target: string;
+  imports: boolean;
+}
+
+function describePair(pair: LeakPair, html = false): string {
+  const name = (ref: string) => {
+    const text = JSON.stringify(ref).slice(1, -1);
+    return html
+      ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>`
+      : text;
+  };
+  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+}
+
 export function renderActionStepSummary(params: {
   ir: GraphIR;
   outputs: ZeroTrustActionOutputs;
@@ -203,14 +223,21 @@ export function renderActionStepSummary(params: {
   rawBytes: number;
   gzipBytes: number;
   failedCycleGate: boolean;
+  failedLeakGate?: boolean;
+  leaks?: LeakPair[];
   localOnly?: boolean;
   riskNote?: string;
   fileLimitNotices?: string[];
+  leakCheckPartial?: boolean;
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
-  const statusLabel = failedCycleGate
-    ? "FAILED (circular dependencies detected)"
+  const failures = [
+    ...(failedCycleGate ? ["circular dependencies detected"] : []),
+    ...(params.failedLeakGate ? ["client code uses server code"] : []),
+  ];
+  const statusLabel = failures.length
+    ? `FAILED (${failures.join("; ")})`
     : dryRun
       ? "DRY RUN (offline, verified zero-source-code egress)"
       : uploaded
@@ -235,7 +262,7 @@ export function renderActionStepSummary(params: {
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...(outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : []),
-    ...(!dryRun && !uploaded && !params.localOnly && failedCycleGate ? ["- Upload failed"] : []),
+    ...(!dryRun && !uploaded && !params.localOnly && failures.length ? ["- Upload failed"] : []),
     "",
     "| Metric | Value |",
     "| --- | ---: |",
@@ -247,10 +274,52 @@ export function renderActionStepSummary(params: {
 
   if (cycles.cycles.length > 0) {
     lines.push("", "### Detected Circular Dependencies", "");
-    for (const scc of cycles.cycles.slice(0, 10)) {
+    for (const scc of cycles.cycles.slice(0, SUMMARY_LIST_LIMIT)) {
       const formatted = scc.map((id) => `\`${nodeMap.get(id)?.filePath ?? id}\``).join(" <-> ");
       lines.push(`- ${formatted}`);
     }
+  }
+
+  if (params.leaks?.length) {
+    lines.push(
+      "",
+      params.leaks.every((leak) => leak.imports)
+        ? "### Client code imports server code"
+        : "### Client code uses server code",
+      "",
+    );
+    if (params.leaks.length > SUMMARY_LIST_LIMIT) {
+      const hidden = params.leaks.length - SUMMARY_LIST_LIMIT;
+      const where = params.failedLeakGate
+        ? "See the step log for every pair."
+        : "To see every pair in the log, run the Action locally with `dry-run` and `fail-on-leaks` set to `true`.";
+      lines.push(
+        `Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections. ${hidden} ${hidden === 1 ? "pair is" : "pairs are"} not shown. ${where}`,
+        "",
+      );
+    }
+    lines.push("<ul>");
+    for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
+      lines.push(`<li>${describePair(leak, true)}</li>`);
+    }
+    lines.push(
+      "</ul>",
+      "",
+      "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
+      "",
+      "Move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded).",
+    );
+    if (ir.redacted) {
+      lines.push(
+        "",
+        "To see the real file names, run the Action locally with `dry-run` set to `true` and `redact` set to `false`.",
+      );
+    }
+  } else if (params.leaks) {
+    lines.push("", "No confirmed uses of server code in client code.");
+  }
+  if (params.leakCheckPartial) {
+    lines.push("", LEAK_CHECK_PARTIAL);
   }
 
   lines.push("");
@@ -258,6 +327,8 @@ export function renderActionStepSummary(params: {
 }
 
 const BASE_PREFIX = "Pull request base: ";
+const LEAK_CHECK_PARTIAL =
+  "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
 
 function collectFileLimitNotices(head?: string, base?: string): string[] {
   if (head && base && head === base) {
@@ -392,12 +463,24 @@ export async function runZeroTrustAction(
     options.pullRequest && "files" in options.pullRequest
       ? options.pullRequest.ancestorFileLimit
       : undefined;
-  const fileLimitNotices = collectFileLimitNotices(
-    fileLimitNotice(analyzed, droppedCodeFiles),
-    baseLimit?.notice,
-  );
+  const headLimitNotice = fileLimitNotice(analyzed, droppedCodeFiles);
+  const leakCheckPartial = options.failOnLeaks === true && headLimitNotice !== undefined;
+  const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
+  const redactedIds = new Map<string, string>();
   const prepared = prepareUploadPayload(
-    redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed,
+    redact ? canonicalizeGraphIR(redactGraphIR(analyzed, undefined, redactedIds)) : analyzed,
+  );
+  const redactedNames = redact
+    ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label]))
+    : undefined;
+  const displayName = (id: string, ref: string) =>
+    redactedNames ? (redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown") : ref;
+  const leaks = detectClientToServerLeaks(analyzed).map(
+    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+      source: displayName(sourceNodeId, sourceRef),
+      target: displayName(targetNodeId, targetRef),
+      imports: edgeKind === "import",
+    }),
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
   const risk = computeActionRisk(analyzed, options);
@@ -464,6 +547,7 @@ export async function runZeroTrustAction(
   }
 
   const failedCycleGate = failOnCycles && cycles.hasCycles;
+  const failedLeakGate = options.failOnLeaks === true && leaks.length > 0;
   const unmapped =
     options.pullRequest && "unmappedRemoved" in options.pullRequest
       ? options.pullRequest.unmappedRemoved
@@ -485,8 +569,11 @@ export async function runZeroTrustAction(
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
+    failedLeakGate,
+    leaks,
     localOnly,
     fileLimitNotices,
+    leakCheckPartial,
     ...(riskNote ? { riskNote } : {}),
   });
 
@@ -498,6 +585,7 @@ export async function runZeroTrustAction(
     failedCycleGate
       ? `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.`
       : undefined,
+    failedLeakGate ? "Client code uses server code and fail-on-leaks is enabled." : undefined,
     options.failOnUploadError !== false ? uploadFailure : undefined,
   ]
     .filter(Boolean)
@@ -507,8 +595,10 @@ export async function runZeroTrustAction(
     ok: !failureReason,
     exitCode: failureReason ? 1 : 0,
     ...(failureReason ? { failureReason } : {}),
+    ...(failedLeakGate ? { failedLeakPairs: leaks.map((pair) => describePair(pair)) } : {}),
     warnings: [
       ...fileLimitNotices,
+      ...(leakCheckPartial ? [LEAK_CHECK_PARTIAL] : []),
       ...(riskWarning ? [riskWarning] : []),
       ...(uploadWarning ? [uploadWarning] : []),
       ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),

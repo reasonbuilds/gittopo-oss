@@ -44,6 +44,8 @@ function parseRemote(address: string) {
 
 function branchName(value: unknown): string | undefined {
   // https://git-scm.com/docs/git-check-ref-format#Documentation/git-check-ref-format.txt---branch
+  // Git allows names starting with refs/, but in GitHub event data they are more likely full refs.
+  // Leave the default unknown rather than mistake a full ref for a branch name.
   if (typeof value !== "string" || !value || value.startsWith("refs/")) return undefined;
   return git(process.cwd(), "check-ref-format", "--branch", value) === value ? value : undefined;
 }

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { analyzeRepository } from "../src/index.js";
+import { analyzeRepository, extractPrismaSchema, extractSqlSchema } from "../src/index.js";
 
 async function analyze(files: Record<string, string>) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "database-schema-"));
@@ -74,6 +74,14 @@ describe("Prisma schema split into several files", () => {
     });
     expect(result.relations).toEqual([]);
   });
+});
+
+it("stops looking for a missing Prisma model at the top of an absolute path", () => {
+  const result = extractPrismaSchema(
+    "/repo/prisma/post.prisma",
+    "model Post {\n id String @id\n userId String\n user User @relation(fields: [userId], references: [id])\n}\n",
+  );
+  expect(result.foreignKeys).toEqual([]);
 });
 
 describe("Drizzle relational queries", () => {
@@ -194,5 +202,32 @@ describe("SQL migrations applied in file order", () => {
         ALTER TABLE teams RENAME COLUMN id TO team_id;`,
     });
     expect(result.tables).toEqual([["table:teams", "teams"]]);
+  });
+
+  it("ignores table statements inside string literals", () => {
+    const result = extractSqlSchema(
+      "schema.sql",
+      `CREATE TABLE users (id int);
+      COMMENT ON TABLE users IS 'Never run DROP TABLE users; or ALTER TABLE users RENAME TO x;';
+      INSERT INTO notes VALUES ('it''s fine: RENAME TABLE users TO y');`,
+    );
+    expect(result.tables.map((t) => t.id)).toEqual(["table:users"]);
+  });
+
+  it("keeps a quoted dot in a name and an explicit schema on the new name of a rename", () => {
+    const result = extractSqlSchema(
+      "schema.sql",
+      `CREATE TABLE "old.users" (id int);
+      ALTER TABLE "old.users" RENAME TO members;
+      CREATE TABLE auth.accounts (id int);
+      RENAME TABLE auth.accounts TO public.people;
+      CREATE TABLE auth.sessions (id int);
+      ALTER TABLE auth.sessions RENAME TO logins;`,
+    );
+    expect(result.tables.map((t) => [t.id, t.name])).toEqual([
+      ["table:members", "members"],
+      ["table:people", "people"],
+      ["table:auth.logins", "auth.logins"],
+    ]);
   });
 });

@@ -205,14 +205,14 @@ function resolveModel(
   if (own) return own.tableId;
   let dir = path.posix.dirname(filePath);
   while (true) {
+    const prefix = dir.endsWith("/") ? dir : `${dir}/`;
     const ids = new Set(
-      definitions
-        .filter((d) => dir === "." || d.filePath.startsWith(`${dir}/`))
-        .map((d) => d.tableId),
+      definitions.filter((d) => dir === "." || d.filePath.startsWith(prefix)).map((d) => d.tableId),
     );
     if (ids.size) return ids.size === 1 ? [...ids][0] : undefined;
-    if (dir === ".") return undefined;
-    dir = path.posix.dirname(dir);
+    const parent = path.posix.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
   }
 }
 

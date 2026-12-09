@@ -78,13 +78,15 @@ function stripSqlComments(sql: string): string {
   return out;
 }
 
+type SqlName = { schema?: string | undefined; name: string; qualified: boolean };
+
 /**
  * The table name of a possibly schema-qualified identifier. The default schemas `public`
  * (https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PUBLIC) and `dbo`
  * (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/ownership-and-user-schema-separation#the-dbo-schema)
  * are left out, so `public.users` is `users` and `auth.users` stays `auth.users`.
  */
-function cleanSqlIdentifier(raw: string): string {
+function sqlName(raw: string): SqlName {
   const parts = [...raw.trim().matchAll(SEGMENT)].map((m) => {
     const segment = m[0];
     if (segment.startsWith('"')) return segment.slice(1, -1).replaceAll('""', '"');
@@ -94,13 +96,41 @@ function cleanSqlIdentifier(raw: string): string {
   });
   const name = parts.at(-1) ?? raw.trim();
   const schema = parts.length > 1 ? parts.at(-2) : undefined;
-  return schema && !DEFAULT_SCHEMAS.has(schema.toLowerCase()) ? `${schema}.${name}` : name;
+  return {
+    name,
+    qualified: schema !== undefined,
+    ...(schema && !DEFAULT_SCHEMAS.has(schema.toLowerCase()) ? { schema } : {}),
+  };
 }
 
-function renamedTable(from: string, to: string): string {
-  if (to.includes(".")) return to;
-  const dot = from.lastIndexOf(".");
-  return dot === -1 ? to : `${from.slice(0, dot)}.${to}`;
+function tableName(name: SqlName): string {
+  return name.schema ? `${name.schema}.${name.name}` : name.name;
+}
+
+function cleanSqlIdentifier(raw: string): string {
+  return tableName(sqlName(raw));
+}
+
+/** Replaces the text inside single-quoted string literals with spaces, keeping every offset. */
+function maskStringLiterals(sql: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i] ?? "";
+    if (!inString) {
+      out += ch;
+      if (ch === "'") inString = true;
+      continue;
+    }
+    if (ch === "'" && sql[i + 1] === "'") {
+      out += "  ";
+      i += 1;
+    } else if (ch === "'") {
+      out += ch;
+      inString = false;
+    } else out += ch === "\n" ? ch : " ";
+  }
+  return out;
 }
 
 function countLinesUpTo(text: string, index: number): number {
@@ -180,11 +210,12 @@ type SqlStatement =
   | {
       kind: "create";
       table: string;
+      schema?: string;
       foreignKeys: { target: string; symbol: string; line: number }[];
     }
   | { kind: "foreignKey"; table: string; target: string; symbol: string; line: number }
   | { kind: "drop"; tables: string[] }
-  | { kind: "rename"; from: string; to: string };
+  | { kind: "rename"; from: string; to: SqlName };
 
 /**
  * Applies the statements of every file in the given order, so a table dropped or renamed by a
@@ -194,6 +225,7 @@ export function extractSqlSchemas(
   files: { filePath: string; sourceText: string }[],
 ): SqlExtractionResult {
   const tables = new Map<string, ExtractedTable>();
+  const schemas = new Map<string, string | undefined>();
   let foreignKeys: ExtractedForeignKey[] = [];
   for (const { filePath, sourceText } of files) {
     for (const statement of sqlStatements(sourceText)) {
@@ -201,6 +233,7 @@ export function extractSqlSchemas(
         case "create": {
           const sourceTableId = normalizeTableId(statement.table);
           if (!tables.has(sourceTableId)) {
+            schemas.set(sourceTableId, statement.schema);
             tables.set(sourceTableId, {
               id: sourceTableId,
               name: statement.table,
@@ -239,9 +272,13 @@ export function extractSqlSchemas(
           const fromId = normalizeTableId(statement.from);
           const table = tables.get(fromId);
           if (!table) break;
-          const name = renamedTable(table.name, statement.to);
+          const target = statement.to;
+          const name = tableName(
+            target.qualified ? target : { ...target, schema: schemas.get(fromId) },
+          );
           const toId = normalizeTableId(name);
           tables.delete(fromId);
+          schemas.set(toId, target.qualified ? target.schema : schemas.get(fromId));
           tables.set(toId, { ...table, id: toId, name });
           foreignKeys = foreignKeys.flatMap((fk) => {
             const moved = {
@@ -260,7 +297,7 @@ export function extractSqlSchemas(
 
 /** The table statements of one file, in the order they appear. */
 function sqlStatements(sourceText: string): SqlStatement[] {
-  const cleaned = stripSqlComments(sourceText);
+  const cleaned = maskStringLiterals(stripSqlComments(sourceText));
   const found: { index: number; statement: SqlStatement }[] = [];
 
   const createTableRegex = new RegExp(
@@ -273,9 +310,11 @@ function sqlStatements(sourceText: string): SqlStatement[] {
     const matchIndex = match.index;
     if (!rawTableName || matchIndex === undefined) continue;
 
+    const name = sqlName(rawTableName);
     const statement: Extract<SqlStatement, { kind: "create" }> = {
       kind: "create",
-      table: cleanSqlIdentifier(rawTableName),
+      table: tableName(name),
+      ...(name.schema ? { schema: name.schema } : {}),
       foreignKeys: [],
     };
     found.push({ index: matchIndex, statement });
@@ -371,7 +410,7 @@ function sqlStatements(sourceText: string): SqlStatement[] {
       statement: {
         kind: "rename",
         from: cleanSqlIdentifier(match[1]),
-        to: cleanSqlIdentifier(match[2]),
+        to: sqlName(match[2]),
       },
     });
   }
@@ -387,7 +426,7 @@ function sqlStatements(sourceText: string): SqlStatement[] {
       if (!from || !to) continue;
       found.push({
         index: match.index,
-        statement: { kind: "rename", from: cleanSqlIdentifier(from), to: cleanSqlIdentifier(to) },
+        statement: { kind: "rename", from: cleanSqlIdentifier(from), to: sqlName(to) },
       });
     }
   }

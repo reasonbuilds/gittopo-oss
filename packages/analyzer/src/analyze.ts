@@ -22,7 +22,7 @@ import { extractModuleInfo } from "./oxc-extractor.js";
 import { extractPrismaSchema } from "./prisma-extractor.js";
 import { redactGraphIR } from "./redactor.js";
 import { ModuleResolver } from "./resolver.js";
-import { scanRepositoryFiles } from "./scanner.js";
+import { BABEL_CONFIG_FILES, scanRepositoryFiles } from "./scanner.js";
 import { matchExternalSdk } from "./sdk-registry.js";
 import { extractSqlSchema } from "./sql-extractor.js";
 import type {
@@ -104,48 +104,24 @@ function serverClientMembers(sdkId: string, members: string[] | undefined): stri
 }
 
 /**
- * Source: next 15.5.8 dist/build/get-babel-config-file.js. Next.js uses Babel instead of SWC when
- * one exists, and then its webpack builds (15.5.8 and 16.5.1) keep guarded imports on both
- * `typeof window` and `process.env.NEXT_RUNTIME`.
+ * True when a folder above the analyzed root, up to the repository root (the first folder that
+ * holds `.git`, or the file system root when there is none), has a Babel config. A Next.js app
+ * there would build the analyzed files with Babel.
  */
-const BABEL_CONFIG_FILES = [
-  ".babelrc",
-  ".babelrc.json",
-  ".babelrc.js",
-  ".babelrc.mjs",
-  ".babelrc.cjs",
-  "babel.config.js",
-  "babel.config.json",
-  "babel.config.mjs",
-  "babel.config.cjs",
-];
-
-/** True when the file's folder or any folder above it, up to the repository root, has a Babel config. */
-async function underBabelConfig(
-  rootDir: string,
-  relPath: string,
-  cache: Map<string, Promise<boolean>>,
-): Promise<boolean> {
-  const dirHasConfig = (dir: string): Promise<boolean> => {
-    let found = cache.get(dir);
-    if (!found) {
-      found = Promise.all(
-        BABEL_CONFIG_FILES.map((name) =>
-          access(path.join(rootDir, dir, name)).then(
-            () => true,
-            () => false,
-          ),
-        ),
-      ).then((hits) => hits.some(Boolean));
-      cache.set(dir, found);
-    }
-    return found;
-  };
-  let dir = path.posix.dirname(relPath);
+async function babelConfigAboveRoot(rootDir: string): Promise<boolean> {
+  const exists = (file: string) =>
+    access(file).then(
+      () => true,
+      () => false,
+    );
+  let dir = rootDir;
   while (true) {
-    if (await dirHasConfig(dir === "." ? "" : dir)) return true;
-    if (dir === "." || dir === "") return false;
-    dir = path.posix.dirname(dir);
+    const parent = path.dirname(dir);
+    if (await exists(path.join(dir, ".git"))) return false;
+    if (parent === dir) return false;
+    dir = parent;
+    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path.join(dir, name))));
+    if (hits.some(Boolean)) return true;
   }
 }
 
@@ -170,10 +146,9 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
 
   // Step 1: Parse all TS/JS code files via Oxc
   const modules = new Map<string, ParsedModule>();
-  const babelConfigByDir = new Map<string, Promise<boolean>>();
+  const usesBabel = scanned.babelConfigFiles.length > 0 || (await babelConfigAboveRoot(rootDir));
   for (const relPath of scanned.codeFiles) {
     const sourceText = await readFile(path.join(rootDir, relPath), "utf8");
-    const usesBabel = await underBabelConfig(rootDir, relPath, babelConfigByDir);
     const parsed = extractModuleInfo(
       relPath,
       sourceText,
@@ -235,27 +210,43 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
 
   /**
    * The external package export that a local file passes on under `name`: a named or default
-   * re-export, `export * as name`, or `export *` (also through local `export *` files).
-   * `importedName` is "*" for a whole-package namespace.
+   * re-export, `export * as name`, or `export *`, also through local re-export files of any
+   * length. `importedName` is "*" for a whole-package namespace; `viaFile` is the file that
+   * re-exports the package.
    */
+  type ReExportedPackageExport = {
+    sdk: { id: string; label: string };
+    importedName: string;
+    viaFile: string;
+  };
   const findReExportedPackageExport = (
     filePath: string,
     name: string,
     visited = new Set<string>(),
-  ): Array<{ sdk: { id: string; label: string }; importedName: string }> => {
-    if (visited.has(filePath)) return [];
-    visited.add(filePath);
+  ): ReExportedPackageExport[] => {
+    const key = `${filePath}::${name}`;
+    if (visited.has(key)) return [];
+    visited.add(key);
     const named = externalReExports.get(filePath)?.get(name);
     if (named) {
       const [specifier, importedName] = named;
       const sdk = specifier ? matchExternalSdk(specifier) : undefined;
-      return sdk && importedName ? [{ sdk, importedName }] : [];
+      return sdk && importedName ? [{ sdk, importedName, viaFile: filePath }] : [];
     }
-    const found: Array<{ sdk: { id: string; label: string }; importedName: string }> = [];
+    const mod = modules.get(filePath);
+    const localReExport = mod?.reExports.find((re) => re.exportedName === name && !re.isType);
+    if (localReExport) {
+      const target = moduleResolver.resolve(filePath, localReExport.specifier);
+      return target.kind === "internal"
+        ? findReExportedPackageExport(target.filePath, localReExport.importedName, visited)
+        : [];
+    }
+    const found: ReExportedPackageExport[] = [];
     for (const star of externalStarExports.get(filePath) ?? []) {
       if (star.alias !== undefined ? star.alias !== name : name === "default") continue;
       const sdk = matchExternalSdk(star.specifier);
-      if (sdk) found.push({ sdk, importedName: star.alias !== undefined ? "*" : name });
+      if (sdk)
+        found.push({ sdk, importedName: star.alias !== undefined ? "*" : name, viaFile: filePath });
     }
     if (name !== "default") {
       for (const star of barrelResolver.getEntry(filePath)?.starExports ?? []) {
@@ -307,6 +298,9 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
       ) ||
       mod.dynamicImports.some(
         (dyn) => !dyn.droppedFromBrowserBuild && isNodeModuleWithoutBrowserBuild(dyn.specifier),
+      ) ||
+      [...mod.reExports, ...mod.starExports].some(
+        (re) => !re.isType && isNodeModuleWithoutBrowserBuild(re.specifier),
       );
 
     if (classification.kind === "server_action") {
@@ -395,13 +389,19 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
      */
     const addServerClientUseThroughReExport = (
       source: string,
+      linkedFile: string,
       originFile: string,
       originName: string,
       localName: string,
       accessedMembers: string[] | undefined,
       line: number,
     ) => {
-      for (const { sdk, importedName } of findReExportedPackageExport(originFile, originName)) {
+      for (const { sdk, importedName, viaFile } of findReExportedPackageExport(
+        originFile,
+        originName,
+      )) {
+        // The client's link to a file that re-exports such a package is already a leak of that file.
+        if (viaFile === linkedFile && serverClientExports(sdk.id) === undefined) continue;
         const base = importedName === "default" || importedName === "*" ? localName : importedName;
         const symbols = [base, ...serverClientMembers(sdk.id, accessedMembers)];
         if (!isServerClientUse(sdk.id, symbols)) continue;
@@ -459,6 +459,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
             const origin = barrelResolver.resolveSymbolOrigin(resolved.filePath, member);
             addServerClientUseThroughReExport(
               sourceNodeId,
+              resolved.filePath,
               origin.filePath,
               origin.symbolName,
               member,
@@ -494,6 +495,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
           if (binding.usedOnlyAsType !== true) {
             addServerClientUseThroughReExport(
               sourceNodeId,
+              origin.filePath,
               origin.filePath,
               origin.symbolName,
               binding.localName,
@@ -559,6 +561,30 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
           }
         }
       }
+    }
+
+    // 8a'. Run-time re-exports of a package whose every run-time use is server code (such as
+    // `export { Pool } from "pg"` or `export * from "pg"`): loading this file loads the package.
+    // Packages with browser-safe exports (Prisma, Drizzle, Kysely) are judged by the names a
+    // client takes through the re-export instead.
+    for (const re of [
+      ...mod.reExports.map((r) => ({ ...r, symbol: r.importedName })),
+      ...mod.starExports.map((r) => ({ ...r, symbol: "*" })),
+    ]) {
+      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external") continue;
+      const sdk = matchExternalSdk(re.specifier);
+      if (!sdk || serverClientExports(sdk.id) !== undefined || !isServerClientUse(sdk.id, []))
+        continue;
+      ensureExternalSdkNode(sdk);
+      addEdge(edges, {
+        source: sourceNodeId,
+        target: sdk.id,
+        kind: "sdk_call",
+        confidence: "deterministic",
+        symbol: re.symbol,
+        line: re.line,
+        typeOnly: false,
+      });
     }
 
     // 8b. Dynamic imports

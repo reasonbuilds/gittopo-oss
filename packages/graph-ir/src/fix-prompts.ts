@@ -105,7 +105,13 @@ function describeImportForPrompt(
   if (leak.reason === "db_table") return describeDatabaseTableUse(leak);
   const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
   const ways: string[] = [];
-  if (names.length > 0) ways.push(`imports ${formatSymbols(names)} from \`${targetRef}\``);
+  if (names.length > 0) {
+    ways.push(
+      leak.reason === "server_sdk"
+        ? `uses ${formatSymbols(names)} from \`${targetRef}\` at run time`
+        : `imports ${formatSymbols(names)} from \`${targetRef}\``,
+    );
+  }
   if (leak.symbols.includes("import()")) {
     ways.push(`loads \`${targetRef}\` with a dynamic import()`);
   }
@@ -157,26 +163,6 @@ function buildBoundaryLeakPrompt(
     ? findDirectServerCallers(graph, nodeMap, leak.targetNodeId)
     : { apiRoutes: [], serverActions: [], otherCallers: [] };
 
-  const targetBlast = leak
-    ? computeBlastRadius(graph, {
-        changedNodeIds: [leak.targetNodeId],
-        maxUpstreamHops: 2,
-        maxDownstreamHops: 1,
-        includeUtilities: false,
-      })
-    : null;
-
-  const sharedCallers = targetBlast
-    ? [
-        ...targetBlast.impactedApiRoutes,
-        ...targetBlast.impactedRoutes,
-        ...serverCallers.otherCallers,
-      ]
-        .map((id) => formatNodeRef(nodeMap.get(id), id))
-        .filter((ref) => ref !== sourceRef && ref !== targetRef)
-    : [];
-  const uniqueSharedCallers = [...new Set(sharedCallers)].sort(compareLex).slice(0, 6);
-
   const bridgeSuggestions: string[] = [];
   if (serverCallers.apiRoutes.length > 0) {
     bridgeSuggestions.push(
@@ -201,27 +187,27 @@ function buildBoundaryLeakPrompt(
         ? `Move the ${callsDatabase ? "database call" : `code that uses table \`${tableName}\``} into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
         : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
 
-  const tableUsers = [
+  const directUsers = [
     ...new Set([
       ...serverCallers.apiRoutes,
       ...serverCallers.serverActions,
       ...serverCallers.otherCallers,
     ]),
   ]
-    .filter((ref) => ref !== sourceRef)
+    .filter((ref) => ref !== sourceRef && ref !== targetRef)
     .sort(compareLex);
-  const shownTableUsers = tableUsers.slice(0, 6).map((c) => `\`${c}\``);
-  if (tableUsers.length > 6) shownTableUsers.push(`${tableUsers.length - 6} more`);
+  const shownDirectUsers = directUsers.slice(0, 6).map((c) => `\`${c}\``);
+  if (directUsers.length > 6) shownDirectUsers.push(`${directUsers.length - 6} more`);
 
   const watchOutLines = tableName
-    ? tableUsers.length > 0
+    ? directUsers.length > 0
       ? [
-          `- Table \`${tableName}\` is also used by ${shownTableUsers.join(", ")}. Keep those server-side uses working.`,
+          `- Table \`${tableName}\` is also used by ${shownDirectUsers.join(", ")}. Keep those server-side uses working.`,
         ]
       : [`- Keep the server-side uses of table \`${tableName}\` working.`]
-    : uniqueSharedCallers.length > 0
+    : directUsers.length > 0
       ? [
-          `- \`${targetRef}\` is also used by ${uniqueSharedCallers.map((c) => `\`${c}\``).join(", ")}. Keep its server exports backward-compatible.`,
+          `- \`${targetRef}\` is also used by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
         ]
       : [`- Keep \`${targetRef}\` working cleanly for all server-side callers.`];
 
@@ -237,7 +223,7 @@ function buildBoundaryLeakPrompt(
           : `4. Confirm no \`"use client"\` file imports a database table object.`,
       ]
     : [
-        `1. Remove the direct runtime import of \`${targetRef}\` from \`${sourceRef}\`.`,
+        `1. Remove the run-time import of \`${targetRef}\` from \`${sourceRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
         `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,

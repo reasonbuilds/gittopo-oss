@@ -815,7 +815,8 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     tempDirs.push(dir);
     const { mkdir } = await import("node:fs/promises");
     // Each form, and whether any of the three production builds keeps its import (third check, guard-table.txt;
-    // babel_rt_nodejs is an extra form whose webpack builds fail with a Babel config).
+    // fourth check, builds-new-merged.txt for the nd_, nv_, nm_ and nq_ forms; babel_rt_nodejs is an extra
+    // form whose webpack builds fail with a Babel config).
     const forms: Record<string, { keptByABuild: boolean; babel?: boolean; source: string }> = {
       babel_rt_nodejs: {
         keptByABuild: true,
@@ -1063,6 +1064,71 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         source:
           'declare const require: (s: string) => any;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = require("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
       },
+      nd_import_equals_process: {
+        keptByABuild: true,
+        source:
+          'namespace NP { export const env = { NEXT_RUNTIME: "nodejs" }; }\nimport process = NP;\nexport async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_import_equals_require_process: {
+        keptByABuild: true,
+        source:
+          'import process = require("./p");\nexport async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_import_equals_window: {
+        keptByABuild: true,
+        source:
+          'namespace NS { export const w = undefined; }\nimport window = NS.w;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nv_window_assigned_bare: {
+        keptByABuild: true,
+        source:
+          'export function reset() { (window as any) = undefined; }\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nm_ternary_in_if: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined" ? true : false) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nq_require_space: {
+        keptByABuild: false,
+        source:
+          'declare const require: (s: string) => any;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = require ("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_class_member: {
+        keptByABuild: false,
+        source:
+          'export class A { window = 1; process = 2; }\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_type_alias: {
+        keptByABuild: false,
+        source:
+          'type window = string;\nexport type X = window;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_object_key: {
+        keptByABuild: false,
+        source:
+          'export const o = { window: 1, process: 2 };\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_label: {
+        keptByABuild: false,
+        source:
+          'export function f() { window: for (;;) { break window; } }\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_fn_type_param: {
+        keptByABuild: false,
+        source:
+          'export type F = (window: string) => void;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nd_interface_process: {
+        keptByABuild: false,
+        source:
+          'interface process { a: string }\nexport type X = process;\nexport async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      nv_global_window_assigned: {
+        keptByABuild: false,
+        source:
+          '(globalThis as any).window = undefined;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
       gb_babelrc_guard: {
         keptByABuild: true,
         babel: true,
@@ -1071,7 +1137,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       },
     };
     for (const [name, form] of Object.entries(forms)) {
-      const base = form.babel ? "babel-app/" : "";
+      const base = form.babel ? "babel-app/" : "plain-app/";
       await mkdir(path.join(dir, base, "lib"), { recursive: true });
       await mkdir(path.join(dir, base, "components"), { recursive: true });
       await writeFile(path.join(dir, base, "lib", `${name}.ts`), form.source, "utf8");
@@ -1089,24 +1155,79 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       }
     }
 
-    const ir = await analyzeRepository({
-      rootDir: dir,
-      owner: "acme",
-      name: "guard-forms",
-      commitSha: "abababa",
-    });
-
-    const leakTargets = new Set(detectClientToServerLeaks(ir).map((l) => l.targetRef));
-    const marked = new Set(ir.nodes.filter((n) => n.serverOnly === true).map((n) => n.filePath));
+    // A Babel config switches guard reading off for the whole run, so the Babel forms get their own run.
+    const leakTargets = new Set<string>();
+    const marked = new Set<string>();
+    for (const base of ["plain-app", "babel-app"]) {
+      const ir = await analyzeRepository({
+        rootDir: path.join(dir, base),
+        owner: "acme",
+        name: "guard-forms",
+        commitSha: "abababa",
+      });
+      for (const leak of detectClientToServerLeaks(ir))
+        leakTargets.add(`${base}/${leak.targetRef}`);
+      for (const node of ir.nodes)
+        if (node.serverOnly === true) marked.add(`${base}/${node.filePath}`);
+    }
     const wrong: string[] = [];
     for (const [name, form] of Object.entries(forms)) {
-      const file = `${form.babel ? "babel-app/" : ""}lib/${name}.ts`;
+      const file = `${form.babel ? "babel-app" : "plain-app"}/lib/${name}.ts`;
       if (leakTargets.has(file) !== form.keptByABuild || marked.has(file) !== form.keptByABuild) {
         wrong.push(name);
       }
     }
     expect(wrong).toEqual([]);
-    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(24);
+    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(33);
+  });
+
+  it("reads no guard in a run whose scanned folders, or the folders above it up to the repository root, hold a Babel config", async () => {
+    const { mkdir } = await import("node:fs/promises");
+    const helper =
+      'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n';
+    const client =
+      '"use client";\nimport { load } from "../../../packages/utils/n";\nexport function Use() { return <button onClick={() => load()}>go</button>; }\n';
+    const reported = async (layout: { files: Record<string, string>; root: string }) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-babel-run-"));
+      tempDirs.push(dir);
+      for (const [rel, content] of Object.entries(layout.files)) {
+        await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+        await writeFile(path.join(dir, rel), content, "utf8");
+      }
+      const ir = await analyzeRepository({
+        rootDir: path.join(dir, layout.root),
+        owner: "acme",
+        name: "babel-run",
+        commitSha: "cdcdcdc",
+      });
+      return detectClientToServerLeaks(ir).map((l) => l.targetRef);
+    };
+    const monorepo = (extra: Record<string, string>) => ({
+      "repo/.git/HEAD": "ref: refs/heads/main\n",
+      "repo/packages/utils/n.ts": helper,
+      "repo/apps/web/components/c.tsx": client,
+      ...extra,
+    });
+    const babel = JSON.stringify({ presets: ["next/babel"] });
+
+    // The app folder holds the Babel config, the helper lives in another package (both webpack builds keep it).
+    expect(
+      await reported({ files: monorepo({ "repo/apps/web/.babelrc": babel }), root: "repo" }),
+    ).toEqual(["packages/utils/n.ts"]);
+    // The run starts below the folder that holds the Babel config, which is still inside the repository.
+    const app = (extra: Record<string, string>) => ({
+      "repo/.git/HEAD": "ref: refs/heads/main\n",
+      "repo/apps/web/lib/n.ts": helper,
+      "repo/apps/web/components/c.tsx": client.replace("../../../packages/utils/n", "../lib/n"),
+      ...extra,
+    });
+    expect(
+      await reported({ files: app({ "repo/.babelrc": babel }), root: "repo/apps/web" }),
+    ).toEqual(["lib/n.ts"]);
+    expect(await reported({ files: app({}), root: "repo/apps/web" })).toEqual([]);
+    // A Babel config above the repository root is not part of the repository.
+    expect(await reported({ files: monorepo({ ".babelrc": babel }), root: "repo" })).toEqual([]);
+    expect(await reported({ files: monorepo({}), root: "repo" })).toEqual([]);
   });
 
   it("reports a client that uses a database client through every kind of local re-export, and not one that takes only an enum or a type", async () => {
@@ -1254,9 +1375,150 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       .filter(([name, form]) => reportedClients.has(`components/${name}.tsx`) !== form.reported)
       .map(([name]) => name);
     expect(wrong).toEqual([]);
+    // Only a re-export of a package whose every run-time use is server code links the re-export file to it.
     expect(
-      ir.edges.filter((e) => e.source.startsWith("file:lib/") && e.kind === "sdk_call"),
-    ).toEqual([]);
+      ir.edges
+        .filter((e) => e.source.startsWith("file:lib/") && e.kind === "sdk_call")
+        .map((e) => [e.source, e.target, e.symbols]),
+    ).toEqual([
+      ["file:lib/re_default_pg/db.ts", "sdk:postgres", ["default"]],
+      ["file:lib/re_named_pg/db.ts", "sdk:postgres", ["Pool"]],
+      ["file:lib/re_star_pg/db.ts", "sdk:postgres", ["*"]],
+    ]);
+  });
+
+  it("reports a client of a local file that re-exports a package the browser build cannot bundle, however the client loads that file", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-reexport-load-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    const use = (imports: string, call: string) =>
+      `"use client";\n${imports}\nexport function Use() { return <button onClick={async () => { ${call} }}>go</button>; }\n`;
+    const longChain: Record<string, string> = {};
+    for (let i = 0; i < 30; i += 1) longChain[`c${i}.ts`] = `export { Pool } from "./c${i + 1}";\n`;
+    longChain["c30.ts"] = 'export { Pool } from "pg";\n';
+    // Fourth check probes (builds-rx.txt): every pg form fails all three builds; Prisma has a browser entry.
+    const forms: Record<
+      string,
+      { files: Record<string, string>; client: string; pair: string | null }
+    > = {
+      pg_side_effect: {
+        files: { "db.ts": 'export { Pool } from "pg";\n' },
+        client: use('import "../lib/pg_side_effect/db";', "return;"),
+        pair: "lib/pg_side_effect/db.ts",
+      },
+      pg_other_export: {
+        files: {
+          "db.ts":
+            'export { Pool } from "pg";\nexport function fmt(s: string) { return s.trim(); }\n',
+        },
+        client: use('import { fmt } from "../lib/pg_other_export/db";', 'fmt(" a ");'),
+        pair: "lib/pg_other_export/db.ts",
+      },
+      pg_default_other_export: {
+        files: {
+          "db.ts":
+            'export { default } from "pg";\nexport function fmt(s: string) { return s.trim(); }\n',
+        },
+        client: use('import { fmt } from "../lib/pg_default_other_export/db";', 'fmt(" a ");'),
+        pair: "lib/pg_default_other_export/db.ts",
+      },
+      pg_namespace_keys: {
+        files: { "db.ts": 'export { Pool } from "pg";\n' },
+        client: use(
+          'import * as server from "../lib/pg_namespace_keys/db";',
+          "console.log(Object.keys(server));",
+        ),
+        pair: "lib/pg_namespace_keys/db.ts",
+      },
+      pg_star_local_fmt: {
+        files: {
+          "db.ts": 'export * from "pg";\nexport function fmt(s: string) { return s.trim(); }\n',
+        },
+        client: use('import { fmt } from "../lib/pg_star_local_fmt/db";', 'fmt(" a ");'),
+        pair: "lib/pg_star_local_fmt/db.ts",
+      },
+      pg_long_named_chain: {
+        files: longChain,
+        client: use(
+          'import { Pool } from "../lib/pg_long_named_chain/c0";',
+          'await new Pool().query("select 1");',
+        ),
+        pair: "PostgreSQL",
+      },
+      pg_namespace_chain: {
+        files: {
+          "a.ts": 'export * from "./b";\n',
+          "b.ts": 'export { Pool } from "pg";\n',
+        },
+        client: use(
+          'import * as db from "../lib/pg_namespace_chain/a";',
+          'await new db.Pool().query("select 1");',
+        ),
+        pair: "PostgreSQL",
+      },
+      prisma_namespace_chain: {
+        files: {
+          "a.ts": 'export * from "./b";\n',
+          "b.ts": 'export * from "@prisma/client";\n',
+        },
+        client: use(
+          'import * as db from "../lib/prisma_namespace_chain/a";',
+          "await new db.PrismaClient().$connect();",
+        ),
+        pair: "Prisma",
+      },
+      fs_side_effect: {
+        files: { "files.ts": 'export { readFileSync } from "fs";\n' },
+        client: use('import "../lib/fs_side_effect/files";', "return;"),
+        pair: "lib/fs_side_effect/files.ts",
+      },
+      prisma_side_effect: {
+        files: { "db.ts": 'export { PrismaClient } from "@prisma/client";\n' },
+        client: use('import "../lib/prisma_side_effect/db";', "return;"),
+        pair: null,
+      },
+      prisma_namespace_keys: {
+        files: { "db.ts": 'export { PrismaClient } from "@prisma/client";\n' },
+        client: use(
+          'import * as server from "../lib/prisma_namespace_keys/db";',
+          "console.log(Object.keys(server));",
+        ),
+        pair: null,
+      },
+      pg_type_only: {
+        files: { "db.ts": 'export type { Pool } from "pg";\nexport const name = "db";\n' },
+        client: use('import { name } from "../lib/pg_type_only/db";', "console.log(name);"),
+        pair: null,
+      },
+    };
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    for (const [name, form] of Object.entries(forms)) {
+      await mkdir(path.join(dir, "lib", name), { recursive: true });
+      for (const [file, content] of Object.entries(form.files)) {
+        await writeFile(path.join(dir, "lib", name, file), content, "utf8");
+      }
+      await writeFile(path.join(dir, "components", `${name}.tsx`), form.client, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "reexport-load",
+      commitSha: "efefefe",
+    });
+
+    const pairs = new Map<string, string[]>();
+    for (const leak of detectClientToServerLeaks(ir)) {
+      pairs.set(leak.sourceRef, [...(pairs.get(leak.sourceRef) ?? []), leak.targetRef]);
+    }
+    const got = Object.fromEntries(
+      Object.keys(forms).map((name) => [name, pairs.get(`components/${name}.tsx`) ?? []]),
+    );
+    expect(got).toEqual(
+      Object.fromEntries(
+        Object.entries(forms).map(([name, form]) => [name, form.pair ? [form.pair] : []]),
+      ),
+    );
   });
 
   it("does not count a dynamic import() that the browser build drops as proof, and counts Node sub-paths, console, and a re-exported Prisma client", async () => {

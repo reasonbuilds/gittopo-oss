@@ -22,6 +22,25 @@ const IGNORED_DIRS = new Set([
   ".venv",
 ]);
 
+/**
+ * Source: next 15.5.8 dist/build/get-babel-config-file.js. Next.js uses Babel instead of SWC when
+ * one exists, and then its webpack builds (15.5.8 and 16.5.1) keep guarded imports on both
+ * `typeof window` and `process.env.NEXT_RUNTIME`.
+ */
+export const BABEL_CONFIG_FILES = [
+  ".babelrc",
+  ".babelrc.json",
+  ".babelrc.js",
+  ".babelrc.mjs",
+  ".babelrc.cjs",
+  "babel.config.js",
+  "babel.config.json",
+  "babel.config.mjs",
+  "babel.config.cjs",
+];
+
+const BABEL_CONFIG_NAMES: ReadonlySet<string> = new Set(BABEL_CONFIG_FILES);
+
 const CODE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
 
 export interface ScannedRepository {
@@ -29,6 +48,8 @@ export interface ScannedRepository {
   prismaFiles: string[];
   sqlFiles: string[];
   packageJsonFiles: string[];
+  /** Babel config files in the scanned folders (Next.js then builds with Babel instead of SWC). */
+  babelConfigFiles: string[];
   totalFilesDiscovered: number;
   truncated: boolean;
 }
@@ -72,6 +93,7 @@ export async function scanRepositoryFiles(
   const prismaFiles: string[] = [];
   const sqlFiles: string[] = [];
   const packageJsonFiles: string[] = [];
+  const babelConfigFiles: string[] = [];
 
   async function walk(currentDir: string): Promise<void> {
     const entries = await readdir(currentDir, { withFileTypes: true });
@@ -97,6 +119,7 @@ export async function scanRepositoryFiles(
 
       const rel = toPosixPath(path.relative(resolvedRoot, fullPath));
       const kind = mapInputKind(rel);
+      if (BABEL_CONFIG_NAMES.has(entry.name)) babelConfigFiles.push(rel);
       if (entry.name === "package.json") {
         packageJsonFiles.push(rel);
       } else if (kind === "prisma") {
@@ -115,6 +138,7 @@ export async function scanRepositoryFiles(
   prismaFiles.sort(compareLex);
   sqlFiles.sort(compareLex);
   packageJsonFiles.sort(compareLex);
+  babelConfigFiles.sort(compareLex);
 
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
   let truncated = false;
@@ -129,6 +153,7 @@ export async function scanRepositoryFiles(
     prismaFiles,
     sqlFiles,
     packageJsonFiles,
+    babelConfigFiles,
     totalFilesDiscovered,
     truncated,
   };

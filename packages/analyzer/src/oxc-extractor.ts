@@ -345,6 +345,11 @@ function browserBuildValue(node: unknown, constants: BrowserBuildConstants): Bro
           return UNKNOWN_IN_BROWSER_BUILD;
       }
     }
+    case "ConditionalExpression": {
+      const test = browserBuildValue(expr.test, constants);
+      if (!test.known) return UNKNOWN_IN_BROWSER_BUILD;
+      return browserBuildValue(test.value ? expr.consequent : expr.alternate, constants);
+    }
     case "LogicalExpression": {
       const left = browserBuildValue(expr.left, constants);
       if (!left.known) return UNKNOWN_IN_BROWSER_BUILD;
@@ -374,66 +379,163 @@ function memberPath(node: Record<string, unknown>): string | null {
   return null;
 }
 
-const BINDING_HOLDERS: Record<string, readonly string[]> = {
-  VariableDeclarator: ["id"],
-  FunctionDeclaration: ["id", "params"],
-  FunctionExpression: ["id", "params"],
-  ArrowFunctionExpression: ["params"],
-  TSDeclareFunction: ["id", "params"],
-  ClassDeclaration: ["id"],
-  ClassExpression: ["id"],
-  ImportSpecifier: ["local"],
-  ImportDefaultSpecifier: ["local"],
-  ImportNamespaceSpecifier: ["local"],
-  CatchClause: ["param"],
-  TSEnumDeclaration: ["id"],
-  TSModuleDeclaration: ["id"],
+const BROWSER_BUILD_GLOBALS = ["window", "process"] as const;
+
+/** Nodes that only wrap an expression, such as `(window as any)` or `window!`. */
+const EXPRESSION_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+]);
+
+/** Parent node types in which a name is read at any child key. */
+const READ_PARENTS = new Set([
+  "MemberExpression",
+  "UnaryExpression",
+  "CallExpression",
+  "NewExpression",
+  "BinaryExpression",
+  "LogicalExpression",
+  "ConditionalExpression",
+  "SequenceExpression",
+  "ArrayExpression",
+  "SpreadElement",
+  "TemplateLiteral",
+  "TaggedTemplateExpression",
+  "AwaitExpression",
+  "YieldExpression",
+  "ReturnStatement",
+  "ThrowStatement",
+  "ExpressionStatement",
+  "IfStatement",
+  "SwitchStatement",
+  "SwitchCase",
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForStatement",
+  "ChainExpression",
+  "ImportExpression",
+  "JSXExpressionContainer",
+  "JSXSpreadAttribute",
+  "ExportDefaultDeclaration",
+  "ExportSpecifier",
+  "Decorator",
+  "TSExportAssignment",
+  "TSEnumMember",
+  "TSQualifiedName",
+  "TSTypeQuery",
+  "LabeledStatement",
+  "BreakStatement",
+  "ContinueStatement",
+  "MethodDefinition",
+  "PropertyDefinition",
+  "AccessorProperty",
+  "TSAbstractMethodDefinition",
+  "TSAbstractPropertyDefinition",
+  "TSAbstractAccessorProperty",
+]);
+
+/** Parent node types in which a name is read only at the given child key. */
+const READ_KEYS: Record<string, string> = {
+  AssignmentExpression: "right",
+  AssignmentPattern: "right",
+  VariableDeclarator: "init",
+  ForInStatement: "right",
+  ForOfStatement: "right",
+  ArrowFunctionExpression: "body",
+  ClassDeclaration: "superClass",
+  ClassExpression: "superClass",
+  ImportSpecifier: "imported",
+  ExportAllDeclaration: "exported",
 };
 
-function addPatternNames(pattern: unknown, names: Set<string>): void {
-  if (!pattern || typeof pattern !== "object") return;
-  if (Array.isArray(pattern)) {
-    for (const item of pattern) addPatternNames(item, names);
-    return;
-  }
-  const node = pattern as Record<string, unknown>;
-  switch (node.type) {
-    case "Identifier":
-      if (typeof node.name === "string") names.add(node.name);
-      return;
-    case "ObjectPattern":
-      addPatternNames(node.properties, names);
-      return;
-    case "Property":
-      addPatternNames(node.value, names);
-      return;
-    case "ArrayPattern":
-      addPatternNames(node.elements, names);
-      return;
-    case "AssignmentPattern":
-      addPatternNames(node.left, names);
-      return;
-    case "RestElement":
-      addPatternNames(node.argument, names);
-      return;
-    case "TSParameterProperty":
-      addPatternNames(node.parameter, names);
-      return;
-  }
+interface AstPathEntry {
+  node: Record<string, unknown>;
+  parent: AstPathEntry | null;
+  key: string;
+  inType: boolean;
 }
 
-/** Every name the file declares anywhere: variables, parameters, functions, classes and imports. */
-function declaredNames(program: Program): Set<string> {
-  const names = new Set<string>();
-  const handlers: Record<string, (node: unknown) => void> = {};
-  for (const [type, keys] of Object.entries(BINDING_HOLDERS)) {
-    handlers[type] = (node) => {
-      const record = node as Record<string, unknown>;
-      for (const key of keys) addPatternNames(record[key], names);
-    };
+function nodeType(entry: AstPathEntry | null): string {
+  return typeof entry?.node.type === "string" ? entry.node.type : "";
+}
+
+/** True when the identifier at `entry` is only read, never declared, bound or assigned. */
+function isPlainRead(entry: AstPathEntry): boolean {
+  if (entry.inType) return true;
+  let at = entry;
+  while (at.parent && EXPRESSION_WRAPPERS.has(nodeType(at.parent)) && at.key === "expression") {
+    at = at.parent;
   }
-  walkAst(program, handlers as AstHandlers);
-  return names;
+  const parent = at.parent;
+  if (!parent) return false;
+  const type = nodeType(parent);
+  if (type === "Property") {
+    return (
+      nodeType(parent.parent) === "ObjectExpression" ||
+      (at.key === "key" && parent.node.shorthand !== true)
+    );
+  }
+  if (READ_PARENTS.has(type)) return true;
+  return READ_KEYS[type] === at.key;
+}
+
+/** True when an assignment target, after its wrappers, is `process.env` or a key below it. */
+function assignsProcessEnv(target: unknown): boolean {
+  let node = target as Record<string, unknown> | undefined;
+  while (node && EXPRESSION_WRAPPERS.has(String(node.type))) {
+    node = node.expression as Record<string, unknown> | undefined;
+  }
+  if (!node || node.type !== "MemberExpression") return false;
+  const pathText = memberPath(node);
+  if (pathText === "process.env" || pathText?.startsWith("process.env.")) return true;
+  return assignsProcessEnv(node.object);
+}
+
+/**
+ * The browser build globals (`window`, `process`) that the file uses in any way other than a
+ * plain read: a declaration, parameter, import, catch binding, TypeScript `import x = ...`,
+ * an assignment such as `(window as any) = undefined`, or an assignment to `process.env`.
+ * Any use not known to be a plain read counts, so an unknown syntax turns guard reading off.
+ */
+function rebindsBrowserGlobals(program: Program): Set<string> {
+  const found = new Set<string>();
+  const stack: AstPathEntry[] = [
+    { node: program as unknown as Record<string, unknown>, parent: null, key: "", inType: false },
+  ];
+  while (stack.length > 0 && found.size < BROWSER_BUILD_GLOBALS.length) {
+    const entry = stack.pop();
+    if (!entry) continue;
+    const record = entry.node;
+    const type = typeof record.type === "string" ? record.type : "";
+    if (type === "Identifier" && typeof record.name === "string") {
+      const name = record.name;
+      if ((name === "window" || name === "process") && !isPlainRead(entry)) found.add(name);
+    }
+    if (
+      (type === "AssignmentExpression" && assignsProcessEnv(record.left)) ||
+      (type === "UpdateExpression" && assignsProcessEnv(record.argument))
+    ) {
+      found.add("process");
+    }
+    const childInType =
+      entry.inType || type === "TSInterfaceDeclaration" || type === "TSTypeAliasDeclaration";
+    for (const key of Object.keys(record)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      const value = record[key];
+      const inType = childInType || TYPE_POSITION_KEYS.has(key);
+      const children = Array.isArray(value) ? value : [value];
+      for (const child of children) {
+        if (child && typeof child === "object" && !Array.isArray(child)) {
+          stack.push({ node: child as Record<string, unknown>, parent: entry, key, inType });
+        }
+      }
+    }
+  }
+  return found;
 }
 
 /**
@@ -446,10 +548,10 @@ function rangesDroppedFromBrowserBuild(
   program: Program,
   constants: BrowserBuildConstants,
 ): Array<[number, number]> {
-  const declared = declaredNames(program);
+  const rebound = rebindsBrowserGlobals(program);
   const fileConstants: BrowserBuildConstants = {
-    typeofWindow: constants.typeofWindow && !declared.has("window"),
-    nextRuntime: constants.nextRuntime && !declared.has("process"),
+    typeofWindow: constants.typeofWindow && !rebound.has("window"),
+    nextRuntime: constants.nextRuntime && !rebound.has("process"),
   };
   if (!fileConstants.typeofWindow && !fileConstants.nextRuntime) return [];
   const ranges: Array<[number, number]> = [];
@@ -762,7 +864,7 @@ export function extractModuleInfo(
   // Extract dynamic imports with static string literal specifiers
   const dynamicImports: ParsedDynamicImport[] = [];
   const droppedRanges =
-    mod.dynamicImports.length > 0 || sourceText.includes("require(")
+    mod.dynamicImports.length > 0 || sourceText.includes("require")
       ? rangesDroppedFromBrowserBuild(program, browserBuild)
       : [];
   const isDroppedFromBrowserBuild = (node: { start: number; end: number }) =>

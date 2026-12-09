@@ -1834,6 +1834,35 @@ describe("the rule that decides what proves server code", () => {
     );
   });
 
+  it("names only files that use the server code itself, and never calls an import through a local file direct", () => {
+    const graph = graphWith(
+      [
+        codeNode("app/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("components/c.tsx", { kind: "component", lane: "ui", directive: "use_client" }),
+        codeNode("lib/db.ts"),
+      ],
+      [
+        edge("file:app/page.tsx", "file:components/c.tsx", "import", ["C"]),
+        { ...edge("file:components/c.tsx", "sdk:prisma", "sdk_call", ["PrismaClient"]), line: 2 },
+        edge("file:lib/db.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+      ],
+    );
+
+    const prompt =
+      generateFixPrompts(graph).find((p) => p.affectedFiles[0] === "components/c.tsx")?.prompt ??
+      "";
+    const lines = prompt.split("\n");
+    expect(lines[0]).toBe(
+      'Fix the client-to-server boundary leak where `components/c.tsx` (`"use client"`) uses `PrismaClient` from `Prisma` at run time (line 2).',
+    );
+    expect(lines).toContain(
+      "- `Prisma` is also used by `lib/db.ts`. Keep its server exports backward-compatible.",
+    );
+    expect(lines).toContain("1. Remove the run-time import of `Prisma` from `components/c.tsx`.");
+    expect(prompt).not.toContain("app/page.tsx");
+    expect(prompt).not.toMatch(/\bdirect(ly)? (runtime )?import/);
+  });
+
   it("gives true repair steps for a client file's own database call", () => {
     const graph = graphWith(
       [

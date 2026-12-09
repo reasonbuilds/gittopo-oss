@@ -239,7 +239,7 @@ function isTestOrStoryNode(node: GraphNode): boolean {
  * Both with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
  * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions).
  * An `app` or `pages` folder that itself stands inside a test, story or fixture folder is
- * test material, so the owner's skip of those folders applies to it.
+ * test material, so the skip of those folders applies to it.
  */
 const APP_ROUTER_ROUTE_FILE_RE =
   /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;

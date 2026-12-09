@@ -542,9 +542,10 @@ const OWN_SCOPE_NODES = new Set(["FunctionExpression", "ArrowFunctionExpression"
 
 /**
  * Ranges of the functions declared in a dropped branch outside any function of that branch,
- * sorted by start. Next.js 16.5.1 Turbopack keeps these functions and the imports in them, also
- * inside a class static block (fifth check, builds-g5h.txt; sixth check, builds-g6b.txt). All
- * three builds drop a function declared inside a nested function, a method or a class field.
+ * sorted by start. In production builds of a "use client" file that calls such code, Next.js
+ * 16.5.1 Turbopack keeps these functions and the imports in them, also inside a class static
+ * block, while Next.js 15.5.8 webpack and Next.js 16.5.1 webpack drop them. All three builds
+ * drop a function declared inside a nested function, a method or a class field.
  */
 function functionsDeclaredInBranch(branch: unknown): Array<[number, number]> {
   const found: Array<[number, number]> = [];

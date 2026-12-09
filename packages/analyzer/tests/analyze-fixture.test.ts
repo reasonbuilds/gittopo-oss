@@ -814,9 +814,9 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-guard-forms-"));
     tempDirs.push(dir);
     const { mkdir } = await import("node:fs/promises");
-    // Each form, and whether any of the three production builds keeps its import (third check, guard-table.txt;
-    // fourth check, builds-new-merged.txt for the nd_, nv_, nm_ and nq_ forms; babel_rt_nodejs is an extra
-    // form whose webpack builds fail with a Babel config; fifth check, builds-g5.txt and builds-g5h.txt for the c5 forms; c6g forms built for this change; sixth check, builds-g6.txt and builds-g6b.txt for the c6_ and c6b_ forms).
+    // Each form, and whether any of three production builds of a "use client" file that calls it keeps its
+    // import: Next.js 15.5.8 webpack, Next.js 16.5.1 webpack and Next.js 16.5.1 Turbopack. The babel forms
+    // were built with a .babelrc, and both webpack builds then keep the import.
     const forms: Record<string, { keptByABuild: boolean; babel?: boolean; source: string }> = {
       babel_rt_nodejs: {
         keptByABuild: true,
@@ -1366,7 +1366,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     const { mkdir } = await import("node:fs/promises");
     const use = (imports: string, call: string) =>
       `"use client";\n${imports}\nexport function Use() { return <button onClick={async () => { ${call} }}>go</button>; }\n`;
-    // Third check probes re_*: the local file, the client, and whether the client uses a database client at run time.
+    // Re-export forms: the local file, the client, and whether the client uses a database client at run time.
     const forms: Record<
       string,
       { files: Record<string, string>; client: string; reported: boolean }
@@ -1526,7 +1526,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     const longChain: Record<string, string> = {};
     for (let i = 0; i < 30; i += 1) longChain[`c${i}.ts`] = `export { Pool } from "./c${i + 1}";\n`;
     longChain["c30.ts"] = 'export { Pool } from "pg";\n';
-    // Fourth check probes (builds-rx.txt): every pg form fails all three builds; Prisma has a browser entry.
+    // Every pg form fails the Next.js 15.5.8 webpack, 16.5.1 webpack and 16.5.1 Turbopack builds; Prisma has a browser entry.
     const forms: Record<
       string,
       { files: Record<string, string>; client: string; pair: string | null }

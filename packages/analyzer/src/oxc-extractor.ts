@@ -287,17 +287,26 @@ type BrowserBuildValue = { known: true; value: unknown } | { known: false };
 
 const UNKNOWN_IN_BROWSER_BUILD: BrowserBuildValue = { known: false };
 
+/** Which build-time constants the browser build of this file replaces. A Babel config turns both off. */
+export interface BrowserBuildConstants {
+  /** `typeof window` becomes "object". */
+  typeofWindow: boolean;
+  /** `process.env.NEXT_RUNTIME` becomes "". */
+  nextRuntime: boolean;
+}
+
 /**
  * Value of an expression in the Next.js browser build, where it is a build-time constant.
  * next 15.5.8 dist/build/swc/options.js sets `typeof window` to "object" for browser code, and
- * dist/build/define-env.js sets `process.env.NEXT_RUNTIME` to "" there.
+ * dist/build/define-env.js sets `process.env.NEXT_RUNTIME` to "" there. Both replace only the
+ * global names, so a file that declares its own `window` or `process` gets neither.
  */
-function browserBuildValue(node: unknown): BrowserBuildValue {
+function browserBuildValue(node: unknown, constants: BrowserBuildConstants): BrowserBuildValue {
   if (!node || typeof node !== "object") return UNKNOWN_IN_BROWSER_BUILD;
   const expr = node as Record<string, unknown> & { type?: string };
   switch (expr.type) {
     case "ParenthesizedExpression":
-      return browserBuildValue(expr.expression);
+      return browserBuildValue(expr.expression, constants);
     case "Literal":
       return typeof expr.value === "string" || typeof expr.value === "boolean"
         ? { known: true, value: expr.value }
@@ -305,23 +314,25 @@ function browserBuildValue(node: unknown): BrowserBuildValue {
     case "UnaryExpression": {
       const argument = expr.argument as Record<string, unknown> | undefined;
       if (expr.operator === "typeof") {
-        return argument?.type === "Identifier" && argument.name === "window"
+        return constants.typeofWindow &&
+          argument?.type === "Identifier" &&
+          argument.name === "window"
           ? { known: true, value: "object" }
           : UNKNOWN_IN_BROWSER_BUILD;
       }
       if (expr.operator === "!") {
-        const inner = browserBuildValue(argument);
+        const inner = browserBuildValue(argument, constants);
         return inner.known ? { known: true, value: !inner.value } : UNKNOWN_IN_BROWSER_BUILD;
       }
       return UNKNOWN_IN_BROWSER_BUILD;
     }
     case "MemberExpression":
-      return memberPath(expr) === "process.env.NEXT_RUNTIME"
+      return constants.nextRuntime && memberPath(expr) === "process.env.NEXT_RUNTIME"
         ? { known: true, value: "" }
         : UNKNOWN_IN_BROWSER_BUILD;
     case "BinaryExpression": {
-      const left = browserBuildValue(expr.left);
-      const right = browserBuildValue(expr.right);
+      const left = browserBuildValue(expr.left, constants);
+      const right = browserBuildValue(expr.right, constants);
       if (!left.known || !right.known) return UNKNOWN_IN_BROWSER_BUILD;
       switch (expr.operator) {
         case "===":
@@ -335,10 +346,12 @@ function browserBuildValue(node: unknown): BrowserBuildValue {
       }
     }
     case "LogicalExpression": {
-      const left = browserBuildValue(expr.left);
+      const left = browserBuildValue(expr.left, constants);
       if (!left.known) return UNKNOWN_IN_BROWSER_BUILD;
-      if (expr.operator === "&&") return left.value ? browserBuildValue(expr.right) : left;
-      if (expr.operator === "||") return left.value ? left : browserBuildValue(expr.right);
+      if (expr.operator === "&&")
+        return left.value ? browserBuildValue(expr.right, constants) : left;
+      if (expr.operator === "||")
+        return left.value ? left : browserBuildValue(expr.right, constants);
       return UNKNOWN_IN_BROWSER_BUILD;
     }
     default:
@@ -348,18 +361,97 @@ function browserBuildValue(node: unknown): BrowserBuildValue {
 
 function memberPath(node: Record<string, unknown>): string | null {
   if (node.type === "Identifier" && typeof node.name === "string") return node.name;
-  if (node.type !== "MemberExpression" || node.computed) return null;
+  if (node.type !== "MemberExpression") return null;
   const object = memberPath(node.object as Record<string, unknown>);
   const property = node.property as Record<string, unknown> | undefined;
-  if (!object || property?.type !== "Identifier" || typeof property.name !== "string") return null;
-  return `${object}.${property.name}`;
+  if (!object || !property) return null;
+  if (!node.computed && property.type === "Identifier" && typeof property.name === "string") {
+    return `${object}.${property.name}`;
+  }
+  if (node.computed && property.type === "Literal" && typeof property.value === "string") {
+    return `${object}.${property.value}`;
+  }
+  return null;
+}
+
+const BINDING_HOLDERS: Record<string, readonly string[]> = {
+  VariableDeclarator: ["id"],
+  FunctionDeclaration: ["id", "params"],
+  FunctionExpression: ["id", "params"],
+  ArrowFunctionExpression: ["params"],
+  TSDeclareFunction: ["id", "params"],
+  ClassDeclaration: ["id"],
+  ClassExpression: ["id"],
+  ImportSpecifier: ["local"],
+  ImportDefaultSpecifier: ["local"],
+  ImportNamespaceSpecifier: ["local"],
+  CatchClause: ["param"],
+  TSEnumDeclaration: ["id"],
+  TSModuleDeclaration: ["id"],
+};
+
+function addPatternNames(pattern: unknown, names: Set<string>): void {
+  if (!pattern || typeof pattern !== "object") return;
+  if (Array.isArray(pattern)) {
+    for (const item of pattern) addPatternNames(item, names);
+    return;
+  }
+  const node = pattern as Record<string, unknown>;
+  switch (node.type) {
+    case "Identifier":
+      if (typeof node.name === "string") names.add(node.name);
+      return;
+    case "ObjectPattern":
+      addPatternNames(node.properties, names);
+      return;
+    case "Property":
+      addPatternNames(node.value, names);
+      return;
+    case "ArrayPattern":
+      addPatternNames(node.elements, names);
+      return;
+    case "AssignmentPattern":
+      addPatternNames(node.left, names);
+      return;
+    case "RestElement":
+      addPatternNames(node.argument, names);
+      return;
+    case "TSParameterProperty":
+      addPatternNames(node.parameter, names);
+      return;
+  }
+}
+
+/** Every name the file declares anywhere: variables, parameters, functions, classes and imports. */
+function declaredNames(program: Program): Set<string> {
+  const names = new Set<string>();
+  const handlers: Record<string, (node: unknown) => void> = {};
+  for (const [type, keys] of Object.entries(BINDING_HOLDERS)) {
+    handlers[type] = (node) => {
+      const record = node as Record<string, unknown>;
+      for (const key of keys) addPatternNames(record[key], names);
+    };
+  }
+  walkAst(program, handlers as AstHandlers);
+  return names;
 }
 
 /**
- * Source ranges the Next.js browser build drops: branches of `if`, `?:`, `&&` and `||` whose
- * test is a constant there. Webpack skips those branches before it resolves their imports.
+ * Source ranges the Next.js browser build drops: branches of `if` and `?:` whose test is a
+ * constant there. Next.js 15.5.8 webpack, Next.js 16.5.1 webpack and Next.js 16.5.1 Turbopack
+ * all drop these branches before they resolve their imports. Turbopack keeps the right side of
+ * `&&` and `||`, so those are not dropped here.
  */
-function rangesDroppedFromBrowserBuild(program: Program): Array<[number, number]> {
+function rangesDroppedFromBrowserBuild(
+  program: Program,
+  constants: BrowserBuildConstants,
+): Array<[number, number]> {
+  const declared = declaredNames(program);
+  const fileConstants: BrowserBuildConstants = {
+    typeofWindow: constants.typeofWindow && !declared.has("window"),
+    nextRuntime: constants.nextRuntime && !declared.has("process"),
+  };
+  if (!fileConstants.typeofWindow && !fileConstants.nextRuntime) return [];
   const ranges: Array<[number, number]> = [];
   const addRange = (branch: unknown) => {
     const span = branch as { start?: number; end?: number } | null | undefined;
@@ -368,19 +460,13 @@ function rangesDroppedFromBrowserBuild(program: Program): Array<[number, number]
     }
   };
   const addDeadBranch = (node: { test: unknown; consequent: unknown; alternate?: unknown }) => {
-    const test = browserBuildValue(node.test);
+    const test = browserBuildValue(node.test, fileConstants);
     if (!test.known) return;
     addRange(test.value ? node.alternate : node.consequent);
   };
   walkAst(program, {
     IfStatement: addDeadBranch,
     ConditionalExpression: addDeadBranch,
-    LogicalExpression(node) {
-      if (node.operator === "??") return;
-      const left = browserBuildValue(node.left);
-      if (!left.known) return;
-      if (node.operator === "&&" ? !left.value : Boolean(left.value)) addRange(node.right);
-    },
   });
   return ranges;
 }
@@ -582,6 +668,7 @@ export function extractModuleInfo(
   filePath: string,
   sourceText: string,
   emitOptions: TypeScriptEmitOptions = DEFAULT_EMIT_OPTIONS,
+  browserBuild: BrowserBuildConstants = { typeofWindow: true, nextRuntime: true },
 ): ParsedModule {
   const lineStarts = buildLineStarts(sourceText);
   const loc = sourceText.length === 0 ? 0 : lineStarts.length;
@@ -674,12 +761,17 @@ export function extractModuleInfo(
 
   // Extract dynamic imports with static string literal specifiers
   const dynamicImports: ParsedDynamicImport[] = [];
-  const droppedRanges = mod.dynamicImports.length > 0 ? rangesDroppedFromBrowserBuild(program) : [];
+  const droppedRanges =
+    mod.dynamicImports.length > 0 || sourceText.includes("require(")
+      ? rangesDroppedFromBrowserBuild(program, browserBuild)
+      : [];
+  const isDroppedFromBrowserBuild = (node: { start: number; end: number }) =>
+    droppedRanges.some(([start, end]) => node.start >= start && node.end <= end);
   for (const dyn of mod.dynamicImports) {
     const rawReq = sourceText.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
     const specifier = unquoteStaticLiteral(rawReq);
     if (specifier) {
-      const dropped = droppedRanges.some(([start, end]) => dyn.start >= start && dyn.end <= end);
+      const dropped = isDroppedFromBrowserBuild(dyn);
       dynamicImports.push({
         specifier,
         line: offsetToLine(lineStarts, dyn.start),
@@ -867,6 +959,7 @@ export function extractModuleInfo(
               isSideEffect: true,
               isTypeOnly: false,
               line: offsetToLine(lineStarts, call.start),
+              ...(isDroppedFromBrowserBuild(call) ? { droppedFromBrowserBuild: true } : {}),
             });
           }
         }
@@ -973,7 +1066,7 @@ export function extractModuleInfo(
 
   for (const imp of imports) {
     for (const binding of imp.bindings) {
-      const members = binding.importedName === "default" && membersByObject.get(binding.localName);
+      const members = membersByObject.get(binding.localName);
       if (members && members.size > 0) binding.accessedMembers = [...members].sort();
     }
     const namespaceMembers = imp.namespaceLocalName && membersByObject.get(imp.namespaceLocalName);

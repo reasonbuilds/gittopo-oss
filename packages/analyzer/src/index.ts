@@ -26,7 +26,7 @@ export {
   detectActionDefaultBranch,
   detectRepoMetadata,
 } from "./git-meta.js";
-export { extractModuleInfo } from "./oxc-extractor.js";
+export { type BrowserBuildConstants, extractModuleInfo } from "./oxc-extractor.js";
 export {
   type PrismaExtractionResult,
   extractPrismaSchema,

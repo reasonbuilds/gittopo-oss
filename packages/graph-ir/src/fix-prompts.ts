@@ -17,6 +17,7 @@ import {
   findServerCodeNodeIds,
   findTanglesWithLinkKinds,
   formatNodeRef,
+  leakCallsDatabase,
   scoreRepoHealth,
 } from "./health-score.js";
 import { GITTOPO_CLI_COMMAND, GITTOPO_SETUP_HINT } from "./install-command.js";
@@ -124,6 +125,7 @@ function buildBoundaryLeakPrompt(
   const targetRef = leak?.targetRef ?? issue.affectedFiles[1] ?? "server module";
   const lineText = formatLineSuffix(leak?.line);
   const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
+  const callsDatabase = leak ? leakCallsDatabase(leak) : false;
   const howText = describeImportForPrompt(leak, targetRef);
 
   const riskReasons: string[] = [];
@@ -144,9 +146,11 @@ function buildBoundaryLeakPrompt(
     riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
   }
   riskReasons.push(
-    tableName
+    tableName && callsDatabase
       ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
-      : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
+      : tableName
+        ? `Importing table object \`${tableName}\` into \`"use client"\` file \`${sourceRef}\` puts \`${targetRef}\` and the modules it imports into the browser bundle.`
+        : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
   );
 
   const serverCallers = leak
@@ -194,7 +198,7 @@ function buildBoundaryLeakPrompt(
     bridgeSuggestions.length > 0
       ? `Route the client call through ${bridgeSuggestions.join(" or ")} (or add a dedicated Server Action / API handler) passing only JSON-serializable arguments.`
       : tableName
-        ? `Move the database call into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
+        ? `Move the ${callsDatabase ? "database call" : `code that uses table \`${tableName}\``} into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
         : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
 
   const tableUsers = [
@@ -205,13 +209,14 @@ function buildBoundaryLeakPrompt(
     ]),
   ]
     .filter((ref) => ref !== sourceRef)
-    .sort(compareLex)
-    .slice(0, 6);
+    .sort(compareLex);
+  const shownTableUsers = tableUsers.slice(0, 6).map((c) => `\`${c}\``);
+  if (tableUsers.length > 6) shownTableUsers.push(`${tableUsers.length - 6} more`);
 
   const watchOutLines = tableName
     ? tableUsers.length > 0
       ? [
-          `- Table \`${tableName}\` is also used by ${tableUsers.map((c) => `\`${c}\``).join(", ")}. Keep those server-side uses working.`,
+          `- Table \`${tableName}\` is also used by ${shownTableUsers.join(", ")}. Keep those server-side uses working.`,
         ]
       : [`- Keep the server-side uses of table \`${tableName}\` working.`]
     : uniqueSharedCallers.length > 0
@@ -222,10 +227,14 @@ function buildBoundaryLeakPrompt(
 
   const refactorSteps = tableName
     ? [
-        `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`,
+        callsDatabase
+          ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
+          : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
-        `4. Confirm no \`"use client"\` file calls the database itself.`,
+        callsDatabase
+          ? `4. Confirm no \`"use client"\` file calls the database itself.`
+          : `4. Confirm no \`"use client"\` file imports a database table object.`,
       ]
     : [
         `1. Remove the direct runtime import of \`${targetRef}\` from \`${sourceRef}\`.`,
@@ -257,7 +266,7 @@ function buildBoundaryLeakPrompt(
     severity: issue.severity,
     category: issue.category,
     title: tableName
-      ? `Remove database call from client file ${sourceRef}`
+      ? `Remove ${callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
       : `Remove server import from client file ${sourceRef}`,
     estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
     affectedFiles: issue.affectedFiles,

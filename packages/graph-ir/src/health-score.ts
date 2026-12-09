@@ -884,13 +884,17 @@ export function describeServerCodeProof(
 ): string[] {
   const capped = (items: string[], max: number | undefined) =>
     max === undefined ? items : items.slice(0, max);
+  const cappedWithCount = (items: string[], max: number | undefined) =>
+    max === undefined || items.length <= max
+      ? items
+      : [...items.slice(0, max), `${items.length - max} more`];
   const proof: string[] = [];
   if (leak.targetTables.length > 0) {
     proof.push(`queries ${joinList(capped(leak.targetTables, limits.tables))}`);
   }
   if (leak.targetServerClients.length > 0) {
     proof.push(
-      `uses the server client ${joinList(capped(leak.targetServerClients, limits.clients))}`,
+      `uses the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`,
     );
   }
   if (leak.targetServerOnlyMark) {
@@ -913,9 +917,14 @@ export function describeHowImported(leak: ClientToServerLeakDetail): string {
   return joinList(ways);
 }
 
+/** The client file calls the database itself, such as `prisma.user.count()`, rather than importing a table object. */
+export function leakCallsDatabase(leak: ClientToServerLeakDetail): boolean {
+  return leak.reason === "db_table" && leak.symbols.some((s) => s.includes("."));
+}
+
 export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string {
   const table = leak.targetTables[0] ?? leak.targetRef;
-  if (leak.symbols.some((s) => s.includes("."))) {
+  if (leakCallsDatabase(leak)) {
     return `calls the database itself on table ${table} (defined in ${leak.targetRef})`;
   }
   return `imports the database table ${table} (defined in ${leak.targetRef})`;

@@ -810,6 +810,455 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     );
   });
 
+  it("treats a guarded import() as dropped only when Next.js 15 webpack, Next.js 16 webpack and Next.js 16 Turbopack all drop it", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-guard-forms-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    // Each form, and whether any of the three production builds keeps its import (third check, guard-table.txt;
+    // babel_rt_nodejs is an extra form whose webpack builds fail with a Babel config).
+    const forms: Record<string, { keptByABuild: boolean; babel?: boolean; source: string }> = {
+      babel_rt_nodejs: {
+        keptByABuild: true,
+        babel: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_if_undef: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_if_undef_rev: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if ("undefined" === typeof window) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_if_undef_loose: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window == "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_not_ne: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (!(typeof window !== "undefined")) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_double_not: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (!!(typeof window === "undefined")) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_ne_object: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "object") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_eq_function: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "function") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_eq_object_else: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "object") { return 1; } else { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_ne_undef_else: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "undefined") { return 1; } else { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_nested_outer: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { if (Math.random() > 0.5) { const fs = await import("fs"); return fs.existsSync("/x"); } }\n  return null;\n}\n',
+      },
+      gg_nested_inner: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (Math.random() > 0.5) { if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); } }\n  return null;\n}\n',
+      },
+      gg_elseif: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (Math.random() > 0.5) { return 1; } else if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_and_expr: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  const r = typeof window === "undefined" && (await import("fs")); return r;\n  return null;\n}\n',
+      },
+      gg_or_expr: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  const r = typeof window !== "undefined" || (await import("fs")); return r;\n  return null;\n}\n',
+      },
+      gg_and_both: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined" && Math.random() > 0.5) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_ternary: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  const m = typeof window === "undefined" ? await import("fs") : null; return m;\n  return null;\n}\n',
+      },
+      gg_ternary_else: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  const m = typeof window !== "undefined" ? null : await import("fs"); return m;\n  return null;\n}\n',
+      },
+      gg_node_prefix: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("node:fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_rt_nodejs: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_rt_edge: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "edge") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_rt_truthy: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_rt_not_else: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (!process.env.NEXT_RUNTIME) { return 1; } else { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_rt_ne_empty: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME !== "") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gg_arrow_return: {
+        keptByABuild: false,
+        source:
+          'export const load = async (): Promise<unknown> => (typeof window === "undefined" ? (await import("fs")).existsSync("/x") : null);\n',
+      },
+      gg_iife: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  typeof window === "undefined" && (async () => { const fs = await import("fs"); console.log(fs); })();\n  return null;\n}\n',
+      },
+      gk_ne_function: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "function") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_eq_object: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "object") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_else_kept: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { return 1; } else { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_eq_undefined_ident: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window == undefined) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_helper_fn: {
+        keptByABuild: true,
+        source:
+          'const isServer = () => typeof window === "undefined";\nexport async function load(): Promise<unknown> {\n  if (isServer()) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_helper_const: {
+        keptByABuild: true,
+        source:
+          'const isServer = typeof window === "undefined";\nexport async function load(): Promise<unknown> {\n  if (isServer) { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_similar_name: {
+        keptByABuild: true,
+        source:
+          'declare const windows: unknown;\nexport async function load(): Promise<unknown> {\n  if (typeof windows === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_typeof_self: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof self === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_typeof_document: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof document === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_globalthis_window: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof globalThis.window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_optional_window: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window?.document === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_rt_optional: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env?.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_rt_computed: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env["NEXT_RUNTIME"] === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_after_if_return: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "undefined") return null;\n  const fs = await import("fs"); return fs.existsSync("/x");\n  return null;\n}\n',
+      },
+      gk_after_if_throw: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "undefined") { throw new Error("server only"); }\n  const fs = await import("fs"); return fs.existsSync("/x");\n  return null;\n}\n',
+      },
+      gk_rt_after_if: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME !== "nodejs") return null;\n  const fs = await import("fs"); return fs.existsSync("/x");\n  return null;\n}\n',
+      },
+      gk_switch: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  switch (typeof window) { case "undefined": { const fs = await import("fs"); return fs.existsSync("/x"); } }\n  return null;\n}\n',
+      },
+      gk_or_left_unknown: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (Math.random() > 0.5 || typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_shadow_param: {
+        keptByABuild: true,
+        source:
+          'export async function load(window?: unknown): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_shadow_const: {
+        keptByABuild: true,
+        source:
+          'const window = undefined;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_shadow_process: {
+        keptByABuild: true,
+        source:
+          'const process = { env: { NEXT_RUNTIME: "nodejs" } };\nexport async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gk_unguarded: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  const fs = await import("fs"); return fs.existsSync("/x");\n  return null;\n}\n',
+      },
+      gr_require_guarded: {
+        keptByABuild: false,
+        source:
+          'declare const require: (s: string) => any;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = require("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      gb_babelrc_guard: {
+        keptByABuild: true,
+        babel: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+    };
+    for (const [name, form] of Object.entries(forms)) {
+      const base = form.babel ? "babel-app/" : "";
+      await mkdir(path.join(dir, base, "lib"), { recursive: true });
+      await mkdir(path.join(dir, base, "components"), { recursive: true });
+      await writeFile(path.join(dir, base, "lib", `${name}.ts`), form.source, "utf8");
+      await writeFile(
+        path.join(dir, base, "components", `use-${name}.tsx`),
+        `"use client";\nimport { load } from "../lib/${name}";\nexport function Use() { return <button onClick={() => load()}>go</button>; }\n`,
+        "utf8",
+      );
+      if (form.babel) {
+        await writeFile(
+          path.join(dir, base, ".babelrc"),
+          JSON.stringify({ presets: ["next/babel"] }),
+          "utf8",
+        );
+      }
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "guard-forms",
+      commitSha: "abababa",
+    });
+
+    const leakTargets = new Set(detectClientToServerLeaks(ir).map((l) => l.targetRef));
+    const marked = new Set(ir.nodes.filter((n) => n.serverOnly === true).map((n) => n.filePath));
+    const wrong: string[] = [];
+    for (const [name, form] of Object.entries(forms)) {
+      const file = `${form.babel ? "babel-app/" : ""}lib/${name}.ts`;
+      if (leakTargets.has(file) !== form.keptByABuild || marked.has(file) !== form.keptByABuild) {
+        wrong.push(name);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(24);
+  });
+
+  it("reports a client that uses a database client through every kind of local re-export, and not one that takes only an enum or a type", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-reexport-forms-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    const use = (imports: string, call: string) =>
+      `"use client";\n${imports}\nexport function Use() { return <button onClick={async () => { ${call} }}>go</button>; }\n`;
+    // Third check probes re_*: the local file, the client, and whether the client uses a database client at run time.
+    const forms: Record<
+      string,
+      { files: Record<string, string>; client: string; reported: boolean }
+    > = {
+      re_named: {
+        files: { "prisma.ts": 'export { PrismaClient } from "@prisma/client";\n' },
+        client: use(
+          'import { PrismaClient } from "../lib/re_named/prisma";',
+          "await new PrismaClient().$connect();",
+        ),
+        reported: true,
+      },
+      re_renamed: {
+        files: { "prisma.ts": 'export { PrismaClient as Db } from "@prisma/client";\n' },
+        client: use('import { Db } from "../lib/re_renamed/prisma";', "await new Db().$connect();"),
+        reported: true,
+      },
+      re_chain: {
+        files: {
+          "a.ts": 'export { PrismaClient } from "./b";\n',
+          "b.ts": 'export { PrismaClient } from "@prisma/client";\n',
+        },
+        client: use(
+          'import { PrismaClient } from "../lib/re_chain/a";',
+          "await new PrismaClient().$connect();",
+        ),
+        reported: true,
+      },
+      re_star: {
+        files: { "prisma.ts": 'export * from "@prisma/client";\n' },
+        client: use(
+          'import { PrismaClient } from "../lib/re_star/prisma";',
+          "await new PrismaClient().$connect();",
+        ),
+        reported: true,
+      },
+      re_star_ns: {
+        files: { "prisma.ts": 'export * as P from "@prisma/client";\n' },
+        client: use(
+          'import { P } from "../lib/re_star_ns/prisma";',
+          "await new P.PrismaClient().$connect();",
+        ),
+        reported: true,
+      },
+      re_default_prisma: {
+        files: { "prisma.ts": 'export { default } from "@prisma/client";\n' },
+        client: use(
+          'import P from "../lib/re_default_prisma/prisma";',
+          "await new P.PrismaClient().$connect();",
+        ),
+        reported: true,
+      },
+      re_default_as_prisma: {
+        files: { "prisma.ts": 'export { default as P } from "@prisma/client";\n' },
+        client: use(
+          'import { P } from "../lib/re_default_as_prisma/prisma";',
+          "await new P.PrismaClient().$connect();",
+        ),
+        reported: true,
+      },
+      re_named_pg: {
+        files: { "db.ts": 'export { Pool } from "pg";\n' },
+        client: use(
+          'import { Pool } from "../lib/re_named_pg/db";',
+          'await new Pool().query("select 1");',
+        ),
+        reported: true,
+      },
+      re_default_pg: {
+        files: { "db.ts": 'export { default } from "pg";\n' },
+        client: use(
+          'import pg from "../lib/re_default_pg/db";',
+          'await new pg.Pool().query("select 1");',
+        ),
+        reported: true,
+      },
+      re_star_pg: {
+        files: { "db.ts": 'export * from "pg";\n' },
+        client: use(
+          'import { Pool } from "../lib/re_star_pg/db";',
+          'await new Pool().query("select 1");',
+        ),
+        reported: true,
+      },
+      re_enum_only: {
+        files: { "prisma.ts": 'export { PrismaClient, Role } from "@prisma/client";\n' },
+        client: use(
+          'import { Role } from "../lib/re_enum_only/prisma";',
+          "console.log(Role.ADMIN);",
+        ),
+        reported: false,
+      },
+      re_type: {
+        files: { "prisma.ts": 'export type { PrismaClient } from "@prisma/client";\n' },
+        client: use(
+          'import type { PrismaClient } from "../lib/re_type/prisma";',
+          "const c: PrismaClient | null = null; console.log(c);",
+        ),
+        reported: false,
+      },
+      re_type_pg: {
+        files: { "db.ts": 'export type { Pool } from "pg";\n' },
+        client: use(
+          'import type { Pool } from "../lib/re_type_pg/db";',
+          "const p: Pool | null = null; console.log(p);",
+        ),
+        reported: false,
+      },
+      re_type_noword: {
+        files: { "prisma.ts": 'export { PrismaClient } from "@prisma/client";\n' },
+        client: use(
+          'import { PrismaClient } from "../lib/re_type_noword/prisma";',
+          "const c: PrismaClient | null = null; console.log(c);",
+        ),
+        reported: false,
+      },
+    };
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    for (const [name, form] of Object.entries(forms)) {
+      await mkdir(path.join(dir, "lib", name), { recursive: true });
+      for (const [file, content] of Object.entries(form.files)) {
+        await writeFile(path.join(dir, "lib", name, file), content, "utf8");
+      }
+      await writeFile(path.join(dir, "components", `${name}.tsx`), form.client, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "reexport-forms",
+      commitSha: "bcbcbcb",
+    });
+
+    const reportedClients = new Set(detectClientToServerLeaks(ir).map((l) => l.sourceRef));
+    const wrong = Object.entries(forms)
+      .filter(([name, form]) => reportedClients.has(`components/${name}.tsx`) !== form.reported)
+      .map(([name]) => name);
+    expect(wrong).toEqual([]);
+    expect(
+      ir.edges.filter((e) => e.source.startsWith("file:lib/") && e.kind === "sdk_call"),
+    ).toEqual([]);
+  });
+
   it("does not count a dynamic import() that the browser build drops as proof, and counts Node sub-paths, console, and a re-exported Prisma client", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-guards-"));
     tempDirs.push(dir);
@@ -825,7 +1274,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       "guard-window-else": `if (typeof window !== "undefined") { return false; } else { ${read} }`,
       "guard-window-ternary":
         'return typeof window === "undefined" ? (await import("fs")).existsSync("/x") : false;',
-      "guard-window-and":
+      "and-expression":
         'return typeof window === "undefined" && (await import("fs")).existsSync("/x");',
       "guard-runtime": `if (process.env.NEXT_RUNTIME === "nodejs") { ${read} } return false;`,
       "guard-runtime-and": `if (process.env.NEXT_RUNTIME === "nodejs" && Date.now() > 0) { ${read} } return false;`,
@@ -889,6 +1338,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       .sort();
     expect(marked).toEqual(
       [
+        "lib/and-expression.ts",
         "lib/early-return.ts",
         "lib/variable-guard.ts",
         "lib/unguarded.ts",
@@ -902,17 +1352,16 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     for (const name of Object.keys(helpers).filter((n) => n.startsWith("guard-"))) {
       expect(leakPairs).not.toContain(`components/use-${name}.tsx -> lib/${name}.ts`);
     }
-    expect(leakPairs).toContain("components/new-client.tsx -> lib/prisma-reexport.ts");
-    expect(leakPairs).toContain("components/use-prisma-reexport.tsx -> lib/prisma-reexport.ts");
-    expect(leakPairs).not.toContain("components/use-prisma-types.tsx -> lib/prisma-types.ts");
-    expect(
-      leaks.find((l) => l.targetRef === "lib/prisma-reexport.ts")?.targetServerClients,
-    ).toEqual(["Prisma"]);
+    expect(leakPairs).toContain("components/new-client.tsx -> Prisma");
+    expect(leaks.find((l) => l.sourceRef === "components/new-client.tsx")?.reason).toBe(
+      "server_sdk",
+    );
+    expect(leakPairs.filter((p) => p.startsWith("components/use-prisma-"))).toEqual([]);
     expect(
       ir.edges
-        .filter((e) => e.source === "file:lib/prisma-types.ts" && e.target === "sdk:prisma")
+        .filter((e) => e.source === "file:components/new-client.tsx" && e.target === "sdk:prisma")
         .map((e) => e.symbols),
-    ).toEqual([["Prisma"]]);
+    ).toEqual([["PrismaClient"]]);
   });
 
   it("detects runtime imports of newly added AI SDKs and scores next-saas-demo end-to-end", async () => {

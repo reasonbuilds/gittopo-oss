@@ -1586,7 +1586,7 @@ describe("client-to-server leaks need proof of server code", () => {
       (i) => i.category === "boundary_leak",
     )?.summary;
     expect(summary).toContain(
-      "it queries accounts, invoices, and plans and uses the server client Kafka and PostgreSQL.",
+      "it queries accounts, invoices, and plans and uses the server client Kafka, PostgreSQL, and 1 more.",
     );
   });
 });
@@ -1740,6 +1740,81 @@ describe("the rule that decides what proves server code", () => {
     ]);
     expect(generateFixPrompts(oldMap).map((p) => p.affectedFiles[0])).toContain(
       "components/stats.tsx",
+    );
+  });
+
+  it("does not tell a client that only imports a table object that it calls the database", () => {
+    const graph = graphWith(
+      [
+        codeNode("components/users.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        {
+          id: "table:users",
+          label: "users",
+          kind: "db_table",
+          lane: "data",
+          filePath: "lib/db/schema.ts",
+          exportedSymbols: [],
+        },
+      ],
+      [edge("file:components/users.tsx", "table:users", "db_query", ["users"])],
+    );
+
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/users.tsx",
+    );
+    expect(prompt?.title).toBe(
+      "Remove database table import from client file components/users.tsx",
+    );
+    const lines = prompt?.prompt.split("\n") ?? [];
+    expect(lines[0]).toBe(
+      'Fix the client-to-server boundary leak where `components/users.tsx` (`"use client"`) imports the database table users (defined in lib/db/schema.ts) (line 3).',
+    );
+    expect(lines).toContain(
+      '- Importing table object `users` into `"use client"` file `components/users.tsx` puts `lib/db/schema.ts` and the modules it imports into the browser bundle.',
+    );
+    expect(lines.filter((l) => /^\d\. /.test(l))).toEqual([
+      "1. Remove the import of table object `users` from `components/users.tsx`.",
+      '2. Move the code that uses table `users` into a dedicated API route handler or `"use server"` Server Action, and call that from `components/users.tsx` with plain JSON-serializable arguments.',
+      "3. Give `components/users.tsx` the data it needs as props or as the return value of that server call.",
+      '4. Confirm no `"use client"` file imports a database table object.',
+    ]);
+    expect(prompt?.prompt).not.toMatch(/calls? the database|database call|database client/);
+  });
+
+  it("says how many files it leaves out of the list of other users of a table", () => {
+    const users = Array.from({ length: 8 }, (_, i) => `lib/q${i}.ts`);
+    const graph = graphWith(
+      [
+        codeNode("components/stats.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        ...users.map((u) => codeNode(u)),
+        {
+          id: "table:User",
+          label: "User",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      [
+        edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+        ...users.map((u) => edge(`file:${u}`, "table:User", "db_query", ["user.findMany"])),
+      ],
+    );
+
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/stats.tsx",
+    );
+    expect(prompt?.prompt.split("\n")).toContain(
+      "- Table `User` is also used by `lib/q0.ts`, `lib/q1.ts`, `lib/q2.ts`, `lib/q3.ts`, `lib/q4.ts`, `lib/q5.ts`, 2 more. Keep those server-side uses working.",
     );
   });
 

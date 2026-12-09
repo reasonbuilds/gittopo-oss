@@ -31,6 +31,8 @@ export interface ParsedImport {
   isSideEffect: boolean;
   isTypeOnly: boolean;
   line: number;
+  /** A require() call in a branch that the Next.js browser build drops before it resolves imports. */
+  droppedFromBrowserBuild?: boolean;
 }
 
 export interface ParsedDynamicImport {

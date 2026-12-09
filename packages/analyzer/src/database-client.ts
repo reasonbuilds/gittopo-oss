@@ -43,6 +43,7 @@ type Value = (
       conditional?: true;
     }
   | { kind: "namespace"; file: string; specifier: string; conditional?: true }
+  | { kind: "merge"; parts: DatabaseRef[]; file: string; params: Params; conditional?: true }
 ) & { pending?: true };
 
 export class DatabaseOrigins {
@@ -165,6 +166,7 @@ export class DatabaseOrigins {
       !value.pending &&
       value.kind !== "closure" &&
       value.kind !== "namespace" &&
+      value.kind !== "merge" &&
       (!accept || accept(value));
     this.sawCut = false;
     const found = () => this.evaluate(file, ref, this.empty, this.emptySeen).find(acceptOrigin);
@@ -190,6 +192,9 @@ export class DatabaseOrigins {
     if (value.kind === "closure")
       return `c${flags}\0${this.id(value.ref)}\0${value.file}\0${this.paramsIdentity(value.params)}`;
     if (value.kind === "namespace") return `n${flags}\0${value.file}\0${value.specifier}`;
+    if (value.kind === "merge") {
+      return `m${flags}\0${value.file}\0${this.paramsIdentity(value.params)}\0${value.parts.map((part) => this.id(part)).join("\0")}`;
+    }
     return `o${flags}\0${value.kind}\0${value.source}\0${value.name}\0${value.steps.join("\0")}`;
   }
 
@@ -268,6 +273,8 @@ export class DatabaseOrigins {
       case "function":
       case "record":
         return [{ kind: "closure", ref, file, params }];
+      case "merge":
+        return [{ kind: "merge", parts: ref.parts, file, params }];
       case "parameter": {
         const argument = params.get(ref.id);
         if (argument) return this.evaluate(argument.file, argument.ref, argument.params, seen);
@@ -310,7 +317,9 @@ export class DatabaseOrigins {
         return bases.flatMap((base) => {
           if (base.pending) return [];
           let results: Value[];
-          if (base.kind === "namespace") {
+          if (base.kind === "merge") {
+            results = ref.kind === "member" ? this.lookupMerge(base, ref.name, seen) : [];
+          } else if (base.kind === "namespace") {
             results =
               ref.kind === "member" ? this.import(base.file, base.specifier, ref.name, seen) : [];
           } else if (base.kind !== "closure") {
@@ -379,6 +388,66 @@ export class DatabaseOrigins {
       if (table) return root.conditional ? { ...table, conditional: true } : table;
     }
     return undefined;
+  }
+
+  /**
+   * The value of `key` in a spread schema object. Later parts override earlier ones, which is
+   * how `{ ...schema1, ...schema2 }` works. A part we cannot see makes an earlier table likely.
+   */
+  private lookupMerge(
+    merge: Extract<Value, { kind: "merge" }>,
+    name: string,
+    seen: Set<string | DatabaseRef>,
+  ): Value[] {
+    let laterUnknown = false;
+    for (let index = merge.parts.length - 1; index >= 0; index -= 1) {
+      const part = merge.parts[index];
+      if (!part) continue;
+      const values = this.evaluate(merge.file, part, merge.params, seen);
+      if (values.length === 0) {
+        laterUnknown = true;
+        continue;
+      }
+      const hits: Value[] = [];
+      let present = false;
+      let unknown = false;
+      for (const value of values) {
+        if (value.pending) {
+          unknown = true;
+          continue;
+        }
+        if (value.kind === "namespace") {
+          const found = this.import(value.file, value.specifier, name, seen);
+          if (found.length === 0) continue;
+          const tables = found.filter(
+            (item): item is Origin => !item.pending && item.kind === "table" && !item.steps.length,
+          );
+          if (tables.length === found.length) hits.push(...tables);
+          else present = true;
+        } else if (value.kind === "merge") {
+          const found = this.lookupMerge(value, name, seen);
+          if (found.length) hits.push(...found);
+          else unknown = true;
+        } else if (value.kind === "closure" && value.ref.kind === "record") {
+          if (!value.ref.fields.has(name)) continue;
+          const field = value.ref.fields.get(name);
+          const found = field ? this.evaluate(value.file, field, value.params, seen) : [];
+          const tables = found.filter(
+            (item): item is Origin => !item.pending && item.kind === "table" && !item.steps.length,
+          );
+          if (tables.length) hits.push(...tables);
+          else present = true;
+        } else unknown = true;
+      }
+      if (hits.length) {
+        return laterUnknown || unknown
+          ? hits.map((item) => ({ ...item, conditional: true as const }))
+          : hits;
+      }
+      if (present) return [];
+      if (unknown) laterUnknown = true;
+    }
+    return [];
   }
 
   private callback(

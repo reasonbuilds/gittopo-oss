@@ -192,24 +192,43 @@ export function extractPrismaSchema(filePath: string, sourceText: string): Prism
 }
 
 /**
+ * The nearest `prisma` folder that contains the file. Prisma's default schema location is a
+ * `prisma` directory (https://www.prisma.io/docs/orm/prisma-schema/overview/location), and a
+ * multi-file schema is that one directory. Another application's `prisma` folder is a different
+ * schema.
+ */
+function schemaRoot(filePath: string): string | undefined {
+  const parts = filePath.split("/");
+  const index = parts.lastIndexOf("prisma");
+  if (index < 0) return undefined;
+  return parts.slice(0, index + 1).join("/");
+}
+
+/**
  * The table of the model `name` as seen from `filePath`: the model in the same file, else the one
- * model of that name in the nearest folder above the file that defines it. A schema split into
- * files keeps them in one folder (https://www.prisma.io/docs/orm/prisma-schema/overview/location#multi-file-prisma-schema),
+ * model of that name in the nearest folder above the file that defines it, and never outside the
+ * file's `prisma` folder. A schema split into files keeps them in one folder
+ * (https://www.prisma.io/docs/orm/prisma-schema/overview/location#multi-file-prisma-schema),
  * so a folder with two different tables of that name gives no answer.
  */
 function resolveModel(
   definitions: { filePath: string; tableId: string }[],
   filePath: string,
 ): string | undefined {
-  const own = definitions.find((d) => d.filePath === filePath);
+  const root = schemaRoot(filePath);
+  const visible = root
+    ? definitions.filter((d) => d.filePath === root || d.filePath.startsWith(`${root}/`))
+    : definitions;
+  const own = visible.find((d) => d.filePath === filePath);
   if (own) return own.tableId;
   let dir = path.posix.dirname(filePath);
   while (true) {
     const prefix = dir.endsWith("/") ? dir : `${dir}/`;
     const ids = new Set(
-      definitions.filter((d) => dir === "." || d.filePath.startsWith(prefix)).map((d) => d.tableId),
+      visible.filter((d) => dir === "." || d.filePath.startsWith(prefix)).map((d) => d.tableId),
     );
     if (ids.size) return ids.size === 1 ? [...ids][0] : undefined;
+    if (root && dir === root) return undefined;
     const parent = path.posix.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;

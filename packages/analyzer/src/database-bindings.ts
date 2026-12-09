@@ -623,18 +623,47 @@ export class DatabaseBindings {
         const fields = new Map<string, DatabaseRef>();
         const mutated = this.mutatedFields.get(`node:${value.start}`);
         if (mutated?.has(undefined)) return undefined;
+        const spread = value.properties.some((prop) => prop.type === "SpreadElement");
+        if (!spread) {
+          for (const prop of value.properties) {
+            const name = prop.type === "Property" ? propertyName(prop) : undefined;
+            if (name === undefined || prop.type !== "Property") {
+              fields.clear();
+              continue;
+            }
+            const field =
+              prop.kind === "init" && !mutated?.has(name) && this.trace(prop.value, visited);
+            if (field) fields.set(name, field);
+            else fields.delete(name);
+          }
+          return fields.size ? { kind: "record", fields } : undefined;
+        }
+        // `{ ...schema1, ...schema2 }` is the documented way to pass schema files to drizzle()
+        // (https://github.com/drizzle-team/drizzle-orm/blob/main/changelogs/drizzle-orm/0.26.0.md).
+        // Later keys override earlier ones, so the parts stay in source order.
+        const parts: DatabaseRef[] = [];
+        const flush = () => {
+          if (fields.size) parts.push({ kind: "record", fields: new Map(fields) });
+          fields.clear();
+        };
         for (const prop of value.properties) {
+          if (prop.type === "SpreadElement") {
+            flush();
+            parts.push(this.trace(prop.argument, visited) ?? { kind: "choice", values: [] });
+            continue;
+          }
           const name = prop.type === "Property" ? propertyName(prop) : undefined;
           if (name === undefined || prop.type !== "Property") {
-            fields.clear();
+            flush();
+            parts.push({ kind: "choice", values: [] });
             continue;
           }
           const field =
             prop.kind === "init" && !mutated?.has(name) && this.trace(prop.value, visited);
-          if (field) fields.set(name, field);
-          else fields.delete(name);
+          fields.set(name, field || { kind: "choice", values: [] });
         }
-        return fields.size ? { kind: "record", fields } : undefined;
+        flush();
+        return parts.length === 1 ? parts[0] : parts.length ? { kind: "merge", parts } : undefined;
       }
       case "LogicalExpression": {
         if (value.operator !== "??" && value.operator !== "||") return undefined;

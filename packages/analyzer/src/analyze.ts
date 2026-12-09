@@ -44,6 +44,27 @@ import type {
 
 export const ANALYZER_VERSION = manifest.version;
 
+function leadingVersion(segment: string): bigint | undefined {
+  const match = /^(\d+)/.exec(segment);
+  return match?.[1] ? BigInt(match[1]) : undefined;
+}
+
+/** Version order within a path. Equal-width timestamps keep path order. Unnumbered names stay in path order. */
+function compareSqlMigrationOrder(a: string, b: string): number {
+  const left = a.split("/");
+  const right = b.split("/");
+  const count = Math.max(left.length, right.length);
+  for (let i = 0; i < count; i += 1) {
+    const x = left[i] ?? "";
+    const y = right[i] ?? "";
+    const xn = leadingVersion(x);
+    const yn = leadingVersion(y);
+    if (xn !== undefined && yn !== undefined && xn !== yn) return xn < yn ? -1 : 1;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 const LIVE_SECRET_GUARD =
   /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
@@ -338,6 +359,10 @@ export async function analyzeRepositoryWithCoverage(
     if (content === undefined) continue;
     sqlSources.push({ filePath: sqlRel, sourceText: content });
   }
+  // A leading number is the migration version, applied in numeric order, not dictionary order.
+  // golang-migrate: https://github.com/golang-migrate/migrate/blob/master/MIGRATIONS.md
+  // dbmate records "all leading numeric characters" as the version: https://github.com/amacneil/dbmate#creating-migrations
+  sqlSources.sort((a, b) => compareSqlMigrationOrder(a.filePath, b.filePath));
   const sqlResult = extractSqlSchemas(sqlSources);
   for (const table of sqlResult.tables) {
     if (!allTables.has(table.id)) {

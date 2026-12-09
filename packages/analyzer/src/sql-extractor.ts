@@ -6,78 +6,6 @@ export interface SqlExtractionResult {
   foreignKeys: ExtractedForeignKey[];
 }
 
-function stripSqlComments(sql: string): string {
-  // Replace comments with spaces/newlines preserving line count
-  let out = "";
-  let i = 0;
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
-
-  while (i < sql.length) {
-    const ch = sql[i] ?? "";
-    const next = sql[i + 1] ?? "";
-
-    if (!inDoubleQuote && ch === "'" && !inSingleQuote) {
-      inSingleQuote = true;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (inSingleQuote) {
-      out += ch;
-      if (ch === "'" && next === "'") {
-        out += next;
-        i += 2;
-        continue;
-      }
-      if (ch === "'") {
-        inSingleQuote = false;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (!inSingleQuote && ch === '"' && !inDoubleQuote) {
-      inDoubleQuote = true;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (inDoubleQuote) {
-      out += ch;
-      if (ch === '"') {
-        inDoubleQuote = false;
-      }
-      i += 1;
-      continue;
-    }
-
-    // Line comment --
-    if (ch === "-" && next === "-") {
-      while (i < sql.length && sql[i] !== "\n") {
-        i += 1;
-      }
-      continue;
-    }
-
-    // Block comment /* ... */
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) {
-        if (sql[i] === "\n") out += "\n";
-        i += 1;
-      }
-      i += 2;
-      continue;
-    }
-
-    out += ch;
-    i += 1;
-  }
-
-  return out;
-}
-
 type SqlName = { schema?: string | undefined; name: string; qualified: boolean };
 
 /**
@@ -111,24 +39,108 @@ function cleanSqlIdentifier(raw: string): string {
   return tableName(sqlName(raw));
 }
 
-/** Replaces the text inside single-quoted string literals with spaces, keeping every offset. */
-function maskStringLiterals(sql: string): string {
+function isDownMigrationFile(filePath: string): boolean {
+  const base = filePath.slice(filePath.lastIndexOf("/") + 1);
+  return base === "down.sql" || base.endsWith(".down.sql");
+}
+
+/** `$tag$` or `$$`. The tag follows an identifier and cannot contain `$` (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-DOLLAR-QUOTING). */
+function dollarOpen(sql: string, index: number): { tag: string; end: number } | undefined {
+  if (sql[index] !== "$") return undefined;
+  if (index > 0 && /[A-Za-z0-9_]/.test(sql[index - 1] ?? "")) return undefined;
+  if (sql[index + 1] === "$") return { tag: "$$", end: index + 2 };
+  let end = index + 1;
+  if (!/[A-Za-z_]/.test(sql[end] ?? "")) return undefined;
+  end += 1;
+  while (/[A-Za-z0-9_]/.test(sql[end] ?? "")) end += 1;
+  if (sql[end] !== "$") return undefined;
+  return { tag: sql.slice(index, end + 1), end: end + 1 };
+}
+
+/**
+ * SQL with comments, string literals, and down-migration sections blanked, offsets kept.
+ * A backslash quote is an escaped quote in MySQL strings and PostgreSQL escape strings
+ * (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
+ * https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS).
+ * Dollar quotes copy their body literally, including apostrophes.
+ * `-- migrate:down` (https://github.com/amacneil/dbmate#creating-migrations) and
+ * `-- +goose Down` (https://pressly.github.io/goose/blog/2022/overview-sql-file/) start a
+ * down section, which a forward map does not apply. `-- migrate:up` and `-- +goose Up`
+ * resume the forward section.
+ */
+function sqlForStatements(sql: string): string {
   let out = "";
-  let inString = false;
-  for (let i = 0; i < sql.length; i++) {
+  let i = 0;
+  let forward = true;
+  const write = (text: string, keep: boolean) => {
+    for (const ch of text) out += keep && forward ? ch : ch === "\n" ? "\n" : " ";
+  };
+  const blankTo = (end: number) => {
+    write(sql.slice(i, end), false);
+    i = end;
+  };
+  while (i < sql.length) {
     const ch = sql[i] ?? "";
-    if (!inString) {
-      out += ch;
-      if (ch === "'") inString = true;
+    const next = sql[i + 1] ?? "";
+    if (ch === "-" && next === "-") {
+      const nl = sql.indexOf("\n", i);
+      const end = nl === -1 ? sql.length : nl;
+      const marker = /^--\s*(?:migrate:(up|down)|\+goose\s+(up|down))\b/i.exec(sql.slice(i, end));
+      if (marker) forward = (marker[1] ?? marker[2] ?? "").toLowerCase() !== "down";
+      blankTo(end);
       continue;
     }
-    if (ch === "'" && sql[i + 1] === "'") {
-      out += "  ";
-      i += 1;
-    } else if (ch === "'") {
-      out += ch;
-      inString = false;
-    } else out += ch === "\n" ? ch : " ";
+    if (ch === "/" && next === "*") {
+      const close = sql.indexOf("*/", i + 2);
+      blankTo(close === -1 ? sql.length : close + 2);
+      continue;
+    }
+    const dollar = dollarOpen(sql, i);
+    if (dollar) {
+      const close = sql.indexOf(dollar.tag, dollar.end);
+      blankTo(close === -1 ? sql.length : close + dollar.tag.length);
+      continue;
+    }
+    if (ch === "'") {
+      let end = i + 1;
+      while (end < sql.length) {
+        if (sql[end] === "'" && sql[end + 1] === "'") {
+          end += 2;
+          continue;
+        }
+        if (sql[end] === "\\" && end + 1 < sql.length) {
+          end += 2;
+          continue;
+        }
+        if (sql[end] === "'") {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      blankTo(end);
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      const quote = ch;
+      let end = i + 1;
+      while (end < sql.length) {
+        if (sql[end] === quote && sql[end + 1] === quote) {
+          end += 2;
+          continue;
+        }
+        if (sql[end] === quote) {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      write(sql.slice(i, end), true);
+      i = end;
+      continue;
+    }
+    write(ch, true);
+    i += 1;
   }
   return out;
 }
@@ -228,6 +240,7 @@ export function extractSqlSchemas(
   const schemas = new Map<string, string | undefined>();
   let foreignKeys: ExtractedForeignKey[] = [];
   for (const { filePath, sourceText } of files) {
+    if (isDownMigrationFile(filePath)) continue;
     for (const statement of sqlStatements(sourceText)) {
       switch (statement.kind) {
         case "create": {
@@ -297,7 +310,7 @@ export function extractSqlSchemas(
 
 /** The table statements of one file, in the order they appear. */
 function sqlStatements(sourceText: string): SqlStatement[] {
-  const cleaned = maskStringLiterals(stripSqlComments(sourceText));
+  const cleaned = sqlForStatements(sourceText);
   const found: { index: number; statement: SqlStatement }[] = [];
 
   const createTableRegex = new RegExp(

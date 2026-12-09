@@ -84,6 +84,15 @@ it("stops looking for a missing Prisma model at the top of an absolute path", ()
   expect(result.foreignKeys).toEqual([]);
 });
 
+it("does not link a model that exists only in another application's schema", async () => {
+  const result = await analyze({
+    "apps/a/prisma/schema.prisma":
+      "model Post {\n id String @id\n orgId String\n org Org @relation(fields: [orgId], references: [id])\n}\n",
+    "apps/b/prisma/schema.prisma": "model Org {\n id String @id\n}\n",
+  });
+  expect(result.relations).toEqual([]);
+});
+
 describe("Drizzle relational queries", () => {
   const table = `import { pgTable, text } from "drizzle-orm/pg-core";
     export const users = pgTable("users", { id: text("id").primaryKey() });
@@ -137,6 +146,44 @@ describe("Drizzle relational queries", () => {
         export const all = () => db.query.users.findMany();`,
     });
     expect(result.queries).toEqual(["file:lib/users.ts -> table:users inferred users.findMany"]);
+  });
+
+  it("links a key in a schema built by spreading two schema modules", async () => {
+    const result = await analyze({
+      "db/auth.ts": table,
+      "db/app.ts": `import { pgTable, text } from "drizzle-orm/pg-core";
+        export const posts = pgTable("posts", { id: text("id").primaryKey() });`,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as authSchema from "./auth";
+        import * as appSchema from "./app";
+        export const db = drizzle(process.env.DATABASE_URL!, { schema: { ...authSchema, ...appSchema } });`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+      "lib/posts.ts": `import { db } from "../db";
+        export const all = () => db.query.posts.findMany();`,
+    });
+    expect(result.queries).toEqual([
+      "file:lib/posts.ts -> table:posts deterministic posts.findMany",
+      "file:lib/users.ts -> table:users deterministic users.findMany",
+    ]);
+  });
+
+  it("links the same spread when the schema object is kept in a variable", async () => {
+    const result = await analyze({
+      "db/auth.ts": table,
+      "db/app.ts": `import { pgTable, text } from "drizzle-orm/pg-core";
+        export const posts = pgTable("posts", { id: text("id").primaryKey() });`,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as authSchema from "./auth";
+        import * as appSchema from "./app";
+        const schema = { ...authSchema, ...appSchema };
+        export const db = drizzle(process.env.DATABASE_URL!, { schema });`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+    });
+    expect(result.queries).toEqual([
+      "file:lib/users.ts -> table:users deterministic users.findMany",
+    ]);
   });
 
   it("gives no link when drizzle() receives no schema", async () => {
@@ -194,6 +241,63 @@ describe("SQL migrations applied in file order", () => {
       ["table:payment", "Payment"],
     ]);
     expect(result.relations).toEqual([]);
+  });
+
+  it("leaves later tables intact when a string holds a backslash quote, an escaped string, or a dollar quote", () => {
+    const mysql = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE `authors` (id int);\nINSERT INTO `authors` VALUES (1, 'O\\'Brien');\nCREATE TABLE `books` (id int);\nCREATE TABLE `shelves` (id int);\n",
+    );
+    const escaped = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE a (id int);\nCOMMENT ON TABLE a IS E'it\\'s a table';\nCREATE TABLE b (id int);\nCREATE TABLE c (id int);\n",
+    );
+    const dollar = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE a (id int);\nCOMMENT ON TABLE a IS $$the user's table$$;\nCREATE TABLE b (id int);\n",
+    );
+    expect(mysql.tables.map((t) => t.id)).toEqual([
+      "table:authors",
+      "table:books",
+      "table:shelves",
+    ]);
+    expect(escaped.tables.map((t) => t.id)).toEqual(["table:a", "table:b", "table:c"]);
+    expect(dollar.tables.map((t) => t.id)).toEqual(["table:a", "table:b"]);
+  });
+
+  it("does not apply a down migration beside an up migration", async () => {
+    const result = await analyze({
+      "migrations/001_a.up.sql": "CREATE TABLE a (id int);\n",
+      "migrations/001_a.down.sql": "DROP TABLE a;\n",
+      "migrations/002_x.down.sql": "DROP TABLE a;\n",
+      "migrations/002_x.up.sql": "CREATE TABLE z (id int);\n",
+    });
+    expect(result.tables).toEqual([
+      ["table:a", "a"],
+      ["table:z", "z"],
+    ]);
+  });
+
+  it("does not apply the down section of a one-file migration", () => {
+    const dbmate = extractSqlSchema(
+      "db/migrations/20240101000000_init.sql",
+      "-- migrate:up\nCREATE TABLE users (id int);\n\n-- migrate:down\nDROP TABLE users;\n",
+    );
+    const goose = extractSqlSchema(
+      "migrations/00001_init.sql",
+      "-- +goose Up\nCREATE TABLE users (id int);\n-- +goose Down\nDROP TABLE users;\n",
+    );
+    expect(dbmate.tables.map((t) => t.id)).toEqual(["table:users"]);
+    expect(goose.tables.map((t) => t.id)).toEqual(["table:users"]);
+  });
+
+  it("applies plain numbered migrations in version order, not dictionary order", async () => {
+    const result = await analyze({
+      "migrations/1_init.sql": "CREATE TABLE a (id int);\n",
+      "migrations/2_drop.sql": "DROP TABLE a;\n",
+      "migrations/10_create.sql": "CREATE TABLE a (id int);\n",
+    });
+    expect(result.tables).toEqual([["table:a", "a"]]);
   });
 
   it("does not take a column rename for a table rename", async () => {

@@ -1,5 +1,17 @@
 # Building the GitHub Action
 
+For pull request analysis, give GitTopo the history it needs to compare the proposed changes with their common ancestor:
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
+  - uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA
+```
+
+Use this with `pull_request`. If history is missing, `risk-level` is `unknown` and the step warns rather than guessing. The [repository README](../README.md) explains each risk level.
+
 GitHub starts the file named in `action.yml` without installing packages. Commit the generated JavaScript and the parser and import resolver for each GitHub runner platform together.
 
 To rebuild from the repository root:

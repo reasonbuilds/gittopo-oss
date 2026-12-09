@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readResponseJson } from "./response.js";
 import { ACTION_USER_AGENT } from "./user-agent.js";
 
 export interface GitHubOidcTokenOptions {
@@ -58,7 +59,7 @@ export async function requestGitHubOidcToken(options: GitHubOidcTokenOptions): P
     throw new OidcTokenError(`GitHub OIDC token request failed with HTTP ${response.status}.`);
   }
 
-  const json: unknown = await response.json().catch(() => null);
+  const json = await readResponseJson(response, options.signal).catch(() => null);
   const parsed = GitHubOidcResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new OidcTokenError("GitHub OIDC token endpoint returned an unexpected payload.");

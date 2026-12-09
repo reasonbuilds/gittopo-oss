@@ -36,6 +36,7 @@ export {
 } from "./sdk-registry.js";
 export {
   type ScannedRepository,
+  mapInputKind,
   isSupportedCodeFile,
   scanRepositoryFiles,
 } from "./scanner.js";

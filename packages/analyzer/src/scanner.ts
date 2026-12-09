@@ -50,6 +50,19 @@ export function isSupportedCodeFile(relPath: string): boolean {
   return CODE_EXTENSIONS.has(ext);
 }
 
+export function mapInputKind(relPath: string): "code" | "sql" | "prisma" | undefined {
+  if (
+    relPath
+      .split("/")
+      .slice(0, -1)
+      .some((dir) => IGNORED_DIRS.has(dir))
+  )
+    return undefined;
+  if (relPath.endsWith(".sql")) return "sql";
+  if (relPath.endsWith(".prisma")) return "prisma";
+  return isSupportedCodeFile(relPath) ? "code" : undefined;
+}
+
 export async function scanRepositoryFiles(
   rootDir: string,
   maxFiles = 5000,
@@ -83,13 +96,14 @@ export async function scanRepositoryFiles(
       }
 
       const rel = toPosixPath(path.relative(resolvedRoot, fullPath));
+      const kind = mapInputKind(rel);
       if (entry.name === "package.json") {
         packageJsonFiles.push(rel);
-      } else if (entry.name.endsWith(".prisma")) {
+      } else if (kind === "prisma") {
         prismaFiles.push(rel);
-      } else if (entry.name.endsWith(".sql")) {
+      } else if (kind === "sql") {
         sqlFiles.push(rel);
-      } else if (isSupportedCodeFile(rel)) {
+      } else if (kind === "code") {
         codeFiles.push(rel);
       }
     }

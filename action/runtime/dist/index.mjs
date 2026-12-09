@@ -5,15 +5,14 @@ var __export = (target, all) => {
 };
 
 // src/main.ts
-import { execFileSync } from "node:child_process";
-import { readFile as readFile3 } from "node:fs/promises";
-import path7 from "node:path";
+import path8 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
-// src/runner.ts
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+// src/pr-risk.ts
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
+import os from "node:os";
 import path6 from "node:path";
-import { gzipSync } from "node:zlib";
 
 // ../packages/graph-ir/dist/cycles.js
 function compareLex(a, b) {
@@ -741,8 +740,8 @@ function getErrorMap() {
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path8, errorMaps, issueData } = params;
-  const fullPath = [...path8, ...issueData.path || []];
+  const { data, path: path9, errorMaps, issueData } = params;
+  const fullPath = [...path9, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -858,11 +857,11 @@ var errorUtil;
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path8, key) {
+  constructor(parent, value, path9, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path8;
+    this._path = path9;
     this._key = key;
   }
   get path() {
@@ -4510,30 +4509,30 @@ var GraphIRValidationError = class extends Error {
     this.name = "GraphIRValidationError";
   }
 };
-function assertZeroSourceCodeEgress(payload, path8 = "$") {
+function assertZeroSourceCodeEgress(payload, path9 = "$") {
   if (payload === null || payload === void 0) {
     return;
   }
   if (typeof payload === "string") {
     for (const pattern of SECRET_VALUE_PATTERNS) {
       if (pattern.regex.test(payload)) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path8}: detected secret pattern (${pattern.name})`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path9}: detected secret pattern (${pattern.name})`);
       }
     }
     return;
   }
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
-      assertZeroSourceCodeEgress(payload[i], `${path8}[${i}]`);
+      assertZeroSourceCodeEgress(payload[i], `${path9}[${i}]`);
     }
     return;
   }
   if (typeof payload === "object") {
     for (const [key, value] of Object.entries(payload)) {
       if (FORBIDDEN_EGRESS_KEYS.has(key.toLowerCase())) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path8}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path9}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
       }
-      assertZeroSourceCodeEgress(value, `${path8}.${key}`);
+      assertZeroSourceCodeEgress(value, `${path9}.${key}`);
     }
   }
 }
@@ -6976,6 +6975,15 @@ function isSupportedCodeFile(relPath) {
   const ext = path4.extname(lower);
   return CODE_EXTENSIONS.has(ext);
 }
+function mapInputKind(relPath) {
+  if (relPath.split("/").slice(0, -1).some((dir) => IGNORED_DIRS.has(dir)))
+    return void 0;
+  if (relPath.endsWith(".sql"))
+    return "sql";
+  if (relPath.endsWith(".prisma"))
+    return "prisma";
+  return isSupportedCodeFile(relPath) ? "code" : void 0;
+}
 async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
   const resolvedRoot = path4.resolve(rootDir);
   const codeFiles = [];
@@ -7001,13 +7009,14 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
         continue;
       }
       const rel = toPosixPath2(path4.relative(resolvedRoot, fullPath));
+      const kind = mapInputKind(rel);
       if (entry.name === "package.json") {
         packageJsonFiles.push(rel);
-      } else if (entry.name.endsWith(".prisma")) {
+      } else if (kind === "prisma") {
         prismaFiles.push(rel);
-      } else if (entry.name.endsWith(".sql")) {
+      } else if (kind === "sql") {
         sqlFiles.push(rel);
-      } else if (isSupportedCodeFile(rel)) {
+      } else if (kind === "code") {
         codeFiles.push(rel);
       }
     }
@@ -7608,6 +7617,132 @@ async function analyzeRepository(options) {
   return parseGraphIR(ir);
 }
 
+// src/pr-risk.ts
+function changedFileRisk(ir, changedFiles) {
+  const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
+  const changedNodeIds = ir.nodes.filter(
+    (n) => paths.has(n.id) || n.filePath !== void 0 && paths.has(n.filePath.replace(/^\/+/, ""))
+  ).map((n) => n.id);
+  return computeBlastRadius(ir, { changedNodeIds }).riskLevel;
+}
+function git(cwd, args, env) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: Number.POSITIVE_INFINITY,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_ALLOW_PROTOCOL: "",
+      GIT_LFS_SKIP_SMUDGE: "1",
+      ...env
+    }
+  });
+}
+function changes(cwd, base, head) {
+  const fields = git(cwd, [
+    "diff",
+    "--raw",
+    "-z",
+    "--no-renames",
+    "--relative",
+    base,
+    head,
+    "--",
+    "."
+  ]).split("\0");
+  const files = [];
+  const removed = [];
+  const deletedPaths = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const meta = fields[i];
+    const file = fields[i + 1];
+    if (!meta || !file) continue;
+    if (meta.endsWith(" D")) {
+      deletedPaths.push(file);
+      if (meta.startsWith(":100") && mapInputKind(file)) removed.push(file);
+    } else {
+      files.push(file);
+    }
+  }
+  return { files, removed, deletedPaths };
+}
+async function scoreRemoved(options, base, removed) {
+  const cwd = options.workingDirectory;
+  const root = git(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
+  const prefix = git(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
+  const tmp = await mkdtemp(path6.join(os.tmpdir(), "gittopo-base-"));
+  const snapshot = path6.join(tmp, "snapshot");
+  const env = { GIT_INDEX_FILE: path6.join(tmp, "index") };
+  try {
+    await mkdir(snapshot);
+    git(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
+    git(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path6.sep, "/")}/`], env);
+    const graph = await analyzeRepository({
+      rootDir: snapshot,
+      owner: options.owner,
+      name: options.name,
+      commitSha: base,
+      ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
+    });
+    const mapped = new Set(graph.nodes.map((node) => node.filePath));
+    return {
+      removedRisk: changedFileRisk(graph, removed),
+      unmappedRemoved: removed.filter((p) => !mapped.has(p))
+    };
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+async function readPullRequestChanges(eventPath, options) {
+  const { pull_request: pr } = JSON.parse(await readFile3(eventPath, "utf8"));
+  const base = pr?.base?.sha;
+  const head = pr?.head?.sha;
+  if (![base, head].every((value) => typeof value === "string" && /^[a-f\d]{40}$/i.test(value))) {
+    throw new Error("The pull request event is missing its base or head commit.");
+  }
+  const cwd = options.workingDirectory;
+  let ancestor;
+  try {
+    ancestor = git(cwd, ["merge-base", base, head]).trim();
+  } catch {
+    let detail;
+    try {
+      const { deletedPaths } = changes(cwd, base, head);
+      detail = deletedPaths.length ? `Possible deleted files, not scored: ${deletedPaths.map((f) => JSON.stringify(f)).join(", ")}.` : "The two available commits show no candidate deletions to score.";
+    } catch {
+      detail = "The checkout lacks the commit trees, so GitTopo cannot list the deleted files.";
+    }
+    return {
+      warning: `Pull request risk is unknown because the common ancestor is unavailable. ${detail} Set fetch-depth: 0 on the checkout step.`
+    };
+  }
+  const [checkout, , mergedHead] = git(cwd, ["rev-list", "--parents", "-1", "HEAD"]).trim().split(" ");
+  if (checkout !== head && mergedHead !== head) {
+    throw new Error(
+      "The checkout does not contain the pull request head or its test merge. Use the default pull_request checkout."
+    );
+  }
+  const { files, removed } = changes(cwd, ancestor, head);
+  return {
+    files,
+    ...removed.length ? await scoreRemoved(options, ancestor, removed) : { removedRisk: "low", unmappedRemoved: [] }
+  };
+}
+
+// src/runner.ts
+import { appendFile, mkdir as mkdir2, writeFile } from "node:fs/promises";
+import path7 from "node:path";
+import { gzipSync } from "node:zlib";
+
+// src/response.ts
+async function readResponseJson(response, signal) {
+  if (!signal || !response.body) return response.json();
+  const body = response.body.pipeThrough(new TransformStream(), { signal });
+  return new Response(body).json();
+}
+
 // package.json
 var package_default2 = {
   name: "@gittopo/action",
@@ -7696,7 +7831,7 @@ async function requestGitHubOidcToken(options) {
     await response.body?.cancel();
     throw new OidcTokenError(`GitHub OIDC token request failed with HTTP ${response.status}.`);
   }
-  const json = await response.json().catch(() => null);
+  const json = await readResponseJson(response, options.signal).catch(() => null);
   const parsed = GitHubOidcResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new OidcTokenError("GitHub OIDC token endpoint returned an unexpected payload.");
@@ -7748,14 +7883,16 @@ function prepareUploadPayload(payload) {
     gzipped
   };
 }
-function computeActionRiskLevel(ir, cycleReport, changedFiles) {
-  if (changedFiles !== void 0) {
-    const normalized = new Set(changedFiles.map((f) => f.replace(/^\.\//, "").replace(/^\/+/, "")));
-    const matchedIds = ir.nodes.filter(
-      (n) => normalized.has(n.id) || n.filePath !== void 0 && normalized.has(n.filePath.replace(/^\/+/, ""))
-    ).map((n) => n.id);
-    return computeBlastRadius(ir, { changedNodeIds: matchedIds }).riskLevel;
+function computeActionRiskLevel(ir, cycleReport, options) {
+  if (options.pullRequest) {
+    if ("warning" in options.pullRequest) return "unknown";
+    const levels = [
+      options.pullRequest.removedRisk,
+      changedFileRisk(ir, options.pullRequest.files)
+    ];
+    return levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : "low";
   }
+  if (options.changedFiles) return changedFileRisk(ir, options.changedFiles);
   return cycleReport.hasCycles ? "high" : "low";
 }
 function renderActionStepSummary(params) {
@@ -7768,6 +7905,9 @@ function renderActionStepSummary(params) {
     `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\` @ \`${ir.repo.commitSha.slice(0, 12)}\``,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
+    ...params.riskNote ? [
+      `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
+    ] : [],
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : [],
@@ -7837,7 +7977,7 @@ async function uploadMap(options, prepared, apiUrl, webUrl) {
         await response.body?.cancel();
         throw new ActionUploadError("GitTopo did not confirm the upload.");
       }
-      const parsed = UploadResponseSchema.safeParse(await response.json());
+      const parsed = UploadResponseSchema.safeParse(await readResponseJson(response, signal));
       if (!parsed.success) throw new ActionUploadError("GitTopo did not confirm the upload.");
       return typeof parsed.data.mapUrl === "string" ? safeMapUrl(parsed.data.mapUrl, webUrl) : void 0;
     } catch (err) {
@@ -7856,7 +7996,7 @@ async function runZeroTrustAction(options) {
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
   const analyzed = await analyzeRepository({
-    rootDir: path6.resolve(options.workingDirectory),
+    rootDir: path7.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
     commitSha: options.commitSha,
@@ -7868,11 +8008,12 @@ async function runZeroTrustAction(options) {
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
-  const riskLevel = computeActionRiskLevel(analyzed, cycles, options.changedFiles);
+  const riskLevel = computeActionRiskLevel(analyzed, cycles, options);
+  const riskWarning = options.pullRequest && "warning" in options.pullRequest ? options.pullRequest.warning : void 0;
   let writtenOutFile;
   if (options.outFile && options.outFile.trim().length > 0) {
-    const resolvedOut = path6.resolve(options.outFile.trim());
-    await mkdir(path6.dirname(resolvedOut), { recursive: true });
+    const resolvedOut = path7.resolve(options.outFile.trim());
+    await mkdir2(path7.dirname(resolvedOut), { recursive: true });
     if (resolvedOut.endsWith(".gz")) {
       await writeFile(resolvedOut, prepared.gzipped);
     } else {
@@ -7913,6 +8054,8 @@ async function runZeroTrustAction(options) {
 `, "utf8");
   }
   const failedCycleGate = failOnCycles && cycles.hasCycles;
+  const unmapped = options.pullRequest && "unmappedRemoved" in options.pullRequest ? options.pullRequest.unmappedRemoved : [];
+  const riskNote = riskWarning ?? unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`).join("\n");
   const stepSummary = renderActionStepSummary({
     ir: prepared.ir,
     outputs,
@@ -7921,7 +8064,8 @@ async function runZeroTrustAction(options) {
     dryRun,
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
-    failedCycleGate
+    failedCycleGate,
+    ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
     await appendFile(options.stepSummaryPath, stepSummary, "utf8");
@@ -7931,7 +8075,10 @@ async function runZeroTrustAction(options) {
     ok: !failureReason,
     exitCode: failureReason ? 1 : 0,
     ...failureReason ? { failureReason } : {},
-    ...uploadFailure && options.failOnUploadError === false ? { warning: uploadFailure } : {},
+    warnings: [
+      ...riskWarning ? [riskWarning] : [],
+      ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
+    ],
     uploaded,
     dryRun,
     redacted: prepared.ir.redacted,
@@ -7973,7 +8120,7 @@ function readActionOptionsFromEnv(env) {
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
-  const name = slugName?.trim() || path7.basename(path7.resolve(workingDirectory)) || "repo";
+  const name = slugName?.trim() || path8.basename(path8.resolve(workingDirectory)) || "repo";
   const rawSha = env.GITHUB_SHA?.trim() ?? "";
   const commitSha = rawSha.length >= 7 ? rawSha : "0000000";
   const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
@@ -8005,45 +8152,32 @@ function readActionOptionsFromEnv(env) {
 }
 async function runMain(env = process.env, fetchImpl) {
   const options = readActionOptionsFromEnv(env);
-  if (env.GITHUB_EVENT_NAME === "pull_request" || env.GITHUB_EVENT_NAME === "pull_request_target") {
+  if (env.GITHUB_EVENT_NAME === "pull_request_target") {
+    throw new Error(
+      "Use the pull_request event for GitTopo. pull_request_target runs against the base branch, not the proposed changes."
+    );
+  }
+  if (env.GITHUB_EVENT_NAME === "pull_request") {
     if (!env.GITHUB_EVENT_PATH) throw new Error("Missing pull request event file.");
-    const event = JSON.parse(await readFile3(env.GITHUB_EVENT_PATH, "utf8"));
-    const base = event?.pull_request?.base?.sha;
-    const head = event?.pull_request?.head?.sha;
-    if (![base, head].every((sha) => typeof sha === "string" && /^[a-f\d]{40}$/i.test(sha))) {
-      throw new Error("The pull request event is missing its base or head commit.");
-    }
-    try {
-      options.changedFiles = execFileSync(
-        "git",
-        ["diff", "--name-only", "-z", "--no-renames", "--relative", `${base}...${head}`, "--", "."],
-        {
-          cwd: options.workingDirectory,
-          encoding: "utf8",
-          maxBuffer: Number.POSITIVE_INFINITY,
-          stdio: ["ignore", "pipe", "pipe"]
-        }
-      ).split("\0").filter(Boolean);
-    } catch {
-      throw new Error(
-        "Cannot read the pull request changes. Set fetch-depth: 0 on the checkout step."
-      );
-    }
+    options.pullRequest = await readPullRequestChanges(env.GITHUB_EVENT_PATH, options);
   }
   return runZeroTrustAction({
     ...options,
     ...fetchImpl ? { fetchImpl } : {}
   });
 }
-var isEntrypoint = process.argv[1] !== void 0 && path7.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var isEntrypoint = process.argv[1] !== void 0 && path8.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (isEntrypoint) {
   runMain().then((result) => {
     process.stdout.write(
       `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}
 `
     );
-    if (result.warning) process.stderr.write(`::warning::${result.warning}
+    for (const warning of result.warnings) {
+      const escaped = warning.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+      process.stderr.write(`::warning::${escaped}
 `);
+    }
     if (!result.ok) {
       process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}
 `);

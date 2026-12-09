@@ -1,7 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readPullRequestChanges } from "./pr-risk.js";
 import {
   DEFAULT_API_URL,
   DEFAULT_WEB_URL,
@@ -79,32 +78,14 @@ export async function runMain(
   fetchImpl?: typeof fetch,
 ): Promise<ZeroTrustActionResult> {
   const options = readActionOptionsFromEnv(env);
-  if (env.GITHUB_EVENT_NAME === "pull_request" || env.GITHUB_EVENT_NAME === "pull_request_target") {
+  if (env.GITHUB_EVENT_NAME === "pull_request_target") {
+    throw new Error(
+      "Use the pull_request event for GitTopo. pull_request_target runs against the base branch, not the proposed changes.",
+    );
+  }
+  if (env.GITHUB_EVENT_NAME === "pull_request") {
     if (!env.GITHUB_EVENT_PATH) throw new Error("Missing pull request event file.");
-    const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
-    const base = event?.pull_request?.base?.sha;
-    const head = event?.pull_request?.head?.sha;
-    if (![base, head].every((sha) => typeof sha === "string" && /^[a-f\d]{40}$/i.test(sha))) {
-      throw new Error("The pull request event is missing its base or head commit.");
-    }
-    try {
-      options.changedFiles = execFileSync(
-        "git",
-        ["diff", "--name-only", "-z", "--no-renames", "--relative", `${base}...${head}`, "--", "."],
-        {
-          cwd: options.workingDirectory,
-          encoding: "utf8",
-          maxBuffer: Number.POSITIVE_INFINITY,
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      )
-        .split("\0")
-        .filter(Boolean);
-    } catch {
-      throw new Error(
-        "Cannot read the pull request changes. Set fetch-depth: 0 on the checkout step.",
-      );
-    }
+    options.pullRequest = await readPullRequestChanges(env.GITHUB_EVENT_PATH, options);
   }
   return runZeroTrustAction({
     ...options,
@@ -121,7 +102,13 @@ if (isEntrypoint) {
       process.stdout.write(
         `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}\n`,
       );
-      if (result.warning) process.stderr.write(`::warning::${result.warning}\n`);
+      for (const warning of result.warnings) {
+        const escaped = warning
+          .replaceAll("%", "%25")
+          .replaceAll("\r", "%0D")
+          .replaceAll("\n", "%0A");
+        process.stderr.write(`::warning::${escaped}\n`);
+      }
       if (!result.ok) {
         process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}\n`);
         process.exitCode = result.exitCode;

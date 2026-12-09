@@ -159,7 +159,14 @@ jobs:
 
 **Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
 
-On pull requests, `risk-level` measures the files changed inside `working-directory`.
+On `pull_request`, `risk-level` measures the files changed inside `working-directory`. For a deleted file it includes the code that used the file before deletion. Use `pull_request`, not `pull_request_target`, which checks out the base branch.
+
+* `high` means the change reaches a sensitive file or table, or spans several areas or routes.
+* `medium` means the change reaches a route or external service, or crosses two areas.
+* `low` means the mapped change reaches none of those.
+* `unknown` means GitTopo could not score the change because the checkout lacks the common ancestor. Set `fetch-depth: 0` on `actions/checkout`. GitTopo never fetches missing commits.
+
+Outside a pull request, `risk-level` is `high` if the map has a circular dependency and `low` otherwise.
 The four local results are available even if the upload fails. A failed upload does not produce a map link.
 
 ---

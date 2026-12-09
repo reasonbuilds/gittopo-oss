@@ -51,7 +51,7 @@ outputs:
   cycle-count:
     description: "Number of circular dependency SCCs detected."
   risk-level:
-    description: "Computed architecture risk level (low, medium, high)."
+    description: "Risk level (low, medium, high, or unknown if pull request history is missing)."
   map-url:
     description: "Clickable GitTopo interactive map URL for this repository commit."
 

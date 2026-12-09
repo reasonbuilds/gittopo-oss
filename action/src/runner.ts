@@ -8,12 +8,13 @@ import {
   type RiskLevel,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
-  computeBlastRadius,
   detectCycles,
   parseGraphIR,
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 import { requestGitHubOidcToken } from "./oidc.js";
+import { type PullRequestChanges, changedFileRisk } from "./pr-risk.js";
+import { readResponseJson } from "./response.js";
 import { ACTION_USER_AGENT } from "./user-agent.js";
 
 export const DEFAULT_API_URL = "https://gittopo.com";
@@ -39,6 +40,7 @@ export interface ZeroTrustActionOptions {
   oidcRequestToken?: string;
   maxFiles?: number;
   changedFiles?: string[];
+  pullRequest?: PullRequestChanges;
   stepSummaryPath?: string;
   githubOutputPath?: string;
   fetchImpl?: typeof fetch;
@@ -48,7 +50,7 @@ export interface ZeroTrustActionOutputs {
   nodeCount: number;
   edgeCount: number;
   cycleCount: number;
-  riskLevel: RiskLevel;
+  riskLevel: RiskLevel | "unknown";
   mapUrl: string;
 }
 
@@ -56,7 +58,7 @@ export interface ZeroTrustActionResult {
   ok: boolean;
   exitCode: 0 | 1;
   failureReason?: string;
-  warning?: string;
+  warnings: string[];
   uploaded: boolean;
   dryRun: boolean;
   redacted: boolean;
@@ -139,20 +141,17 @@ export function prepareUploadPayload(payload: unknown): PreparedUploadPayload {
 function computeActionRiskLevel(
   ir: GraphIR,
   cycleReport: CycleReport,
-  changedFiles?: string[],
-): RiskLevel {
-  if (changedFiles !== undefined) {
-    const normalized = new Set(changedFiles.map((f) => f.replace(/^\.\//, "").replace(/^\/+/, "")));
-    const matchedIds = ir.nodes
-      .filter(
-        (n) =>
-          normalized.has(n.id) ||
-          (n.filePath !== undefined && normalized.has(n.filePath.replace(/^\/+/, ""))),
-      )
-      .map((n) => n.id);
-    return computeBlastRadius(ir, { changedNodeIds: matchedIds }).riskLevel;
+  options: ZeroTrustActionOptions,
+): ZeroTrustActionOutputs["riskLevel"] {
+  if (options.pullRequest) {
+    if ("warning" in options.pullRequest) return "unknown";
+    const levels = [
+      options.pullRequest.removedRisk,
+      changedFileRisk(ir, options.pullRequest.files),
+    ];
+    return levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : "low";
   }
-
+  if (options.changedFiles) return changedFileRisk(ir, options.changedFiles);
   return cycleReport.hasCycles ? "high" : "low";
 }
 
@@ -165,6 +164,7 @@ export function renderActionStepSummary(params: {
   rawBytes: number;
   gzipBytes: number;
   failedCycleGate: boolean;
+  riskNote?: string;
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -182,6 +182,11 @@ export function renderActionStepSummary(params: {
     `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\` @ \`${ir.repo.commitSha.slice(0, 12)}\``,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
+    ...(params.riskNote
+      ? [
+          `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`,
+        ]
+      : []),
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...(outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : []),
@@ -260,7 +265,7 @@ async function uploadMap(
         await response.body?.cancel();
         throw new ActionUploadError("GitTopo did not confirm the upload.");
       }
-      const parsed = UploadResponseSchema.safeParse(await response.json());
+      const parsed = UploadResponseSchema.safeParse(await readResponseJson(response, signal));
       if (!parsed.success) throw new ActionUploadError("GitTopo did not confirm the upload.");
       return typeof parsed.data.mapUrl === "string"
         ? safeMapUrl(parsed.data.mapUrl, webUrl)
@@ -298,7 +303,11 @@ export async function runZeroTrustAction(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed,
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
-  const riskLevel = computeActionRiskLevel(analyzed, cycles, options.changedFiles);
+  const riskLevel = computeActionRiskLevel(analyzed, cycles, options);
+  const riskWarning =
+    options.pullRequest && "warning" in options.pullRequest
+      ? options.pullRequest.warning
+      : undefined;
 
   let writtenOutFile: string | undefined;
   if (options.outFile && options.outFile.trim().length > 0) {
@@ -344,6 +353,13 @@ export async function runZeroTrustAction(
   }
 
   const failedCycleGate = failOnCycles && cycles.hasCycles;
+  const unmapped =
+    options.pullRequest && "unmappedRemoved" in options.pullRequest
+      ? options.pullRequest.unmappedRemoved
+      : [];
+  const riskNote =
+    riskWarning ??
+    unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`).join("\n");
   const stepSummary = renderActionStepSummary({
     ir: prepared.ir,
     outputs,
@@ -353,6 +369,7 @@ export async function runZeroTrustAction(
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
+    ...(riskNote ? { riskNote } : {}),
   });
 
   if (options.stepSummaryPath) {
@@ -369,7 +386,10 @@ export async function runZeroTrustAction(
     ok: !failureReason,
     exitCode: failureReason ? 1 : 0,
     ...(failureReason ? { failureReason } : {}),
-    ...(uploadFailure && options.failOnUploadError === false ? { warning: uploadFailure } : {}),
+    warnings: [
+      ...(riskWarning ? [riskWarning] : []),
+      ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),
+    ],
     uploaded,
     dryRun,
     redacted: prepared.ir.redacted,

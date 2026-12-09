@@ -15,6 +15,7 @@ import {
 
 const NOTICES = [
   "Folders not read (listed in .gitignore, or tool folders such as node_modules): 1.",
+  "  Folders not read because .gitignore lists them: generated",
   "Code files with a syntax error, read only in part: 1.",
   "Outside packages that match no known service and get no link: 1.",
 ];
@@ -87,11 +88,28 @@ describe("what a run did not read, in every tool answer", () => {
       { changed_files: ["lib/billing.ts"], base_ir: base },
     );
     expect(answer).toMatchObject({
-      coverageNotices: NOTICES,
+      coverageNotices: [NOTICES[0], NOTICES[2], NOTICES[3]],
       baseCoverageNotices: [
         "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files: 4.",
       ],
     });
+  });
+
+  it("says a saved map did not record the counts, on blast and on the health check", async () => {
+    const { totalFiles, totalNodes, totalEdges, truncated } = ir.stats;
+    const client = await connect({
+      ir: { ...ir, stats: { totalFiles, totalNodes, totalEdges, truncated } },
+    });
+    for (const name of ["get_blast_radius", "check_boundary_health"]) {
+      const result = await client.callTool({
+        name,
+        arguments: name === "get_blast_radius" ? { targets: ["lib/billing.ts"] } : {},
+      });
+      const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(text).coverageNotices, name).toEqual([
+        "This map does not record what the run skipped or could not read.",
+      ]);
+    }
   });
 
   it("keeps the counts when an answer is cut to fit", () => {

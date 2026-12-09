@@ -160,12 +160,35 @@ export async function analyzeRepositoryWithCoverage(
     scanned.codeFiles,
     scanned.packageJsonFiles,
   );
+  await moduleResolver.collectUnreadableTsconfigs();
+  const unreadableFiles: string[] = [];
 
   // Step 1: Parse all TS/JS code files via Oxc
   const modules = new Map<string, ParsedModule>();
   const usesBabel = scanned.babelConfigFiles.length > 0 || (await babelConfigAboveRoot(rootDir));
+  const readSource = async (relPath: string): Promise<string | undefined> => {
+    try {
+      return await readFile(path.join(rootDir, relPath), "utf8");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        code === "EACCES" ||
+        code === "EPERM" ||
+        code === "EISDIR" ||
+        code === "ELOOP" ||
+        code === "ENOTDIR" ||
+        code === "ENOENT" ||
+        code === "EIO"
+      ) {
+        unreadableFiles.push(relPath);
+        return undefined;
+      }
+      throw err;
+    }
+  };
   const parseFile = async (relPath: string, resolveDialect = tableDialect) => {
-    const sourceText = await readFile(path.join(rootDir, relPath), "utf8");
+    const sourceText = await readSource(relPath);
+    if (sourceText === undefined) return undefined;
     return extractModuleInfo(
       relPath,
       sourceText,
@@ -175,7 +198,8 @@ export async function analyzeRepositoryWithCoverage(
     );
   };
   for (const relPath of scanned.codeFiles) {
-    modules.set(relPath, await parseFile(relPath));
+    const parsed = await parseFile(relPath);
+    if (parsed) modules.set(relPath, parsed);
   }
 
   // Step 2: Parse Prisma schemas and SQL migrations
@@ -185,7 +209,8 @@ export async function analyzeRepositoryWithCoverage(
   const generatedEntries = new Set<string>();
 
   for (const prismaRel of scanned.prismaFiles) {
-    const content = await readFile(path.join(rootDir, prismaRel), "utf8");
+    const content = await readSource(prismaRel);
+    if (content === undefined) continue;
     const prismaResult = extractPrismaSchema(prismaRel, content);
     for (const entry of prismaResult.clientEntries) generatedEntries.add(entry);
     for (const table of prismaResult.tables) {
@@ -292,7 +317,8 @@ export async function analyzeRepositoryWithCoverage(
       if (origin?.kind === "package") return tableDialect({ ...origin, specifier: origin.source });
     };
     if (mod.schemaFactoryRefs.some((ref) => resolveDialect(ref) !== tableDialect(ref))) {
-      modules.set(file, await parseFile(file, resolveDialect));
+      const parsed = await parseFile(file, resolveDialect);
+      if (parsed) modules.set(file, parsed);
     }
   }
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
@@ -305,7 +331,8 @@ export async function analyzeRepositoryWithCoverage(
 
   // Step 5: Extract Raw SQL schemas & FKs
   for (const sqlRel of scanned.sqlFiles) {
-    const content = await readFile(path.join(rootDir, sqlRel), "utf8");
+    const content = await readSource(sqlRel);
+    if (content === undefined) continue;
     const sqlResult = extractSqlSchema(sqlRel, content);
     for (const table of sqlResult.tables) {
       if (!allTables.has(table.id)) {
@@ -835,9 +862,11 @@ export async function analyzeRepositoryWithCoverage(
     unparsedFiles: [...modules.values()]
       .filter((mod) => mod.parseErrors !== undefined)
       .map((mod) => mod.filePath),
+    unreadableFiles: [...new Set(unreadableFiles)].sort(),
     unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
     unmatchedPackages: [...unmatchedPackages].sort(),
     stoppedChains: barrelResolver.stoppedChainCount(),
+    ignoredFolders: scanned.ignoredFolders,
   };
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });

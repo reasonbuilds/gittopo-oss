@@ -113,7 +113,9 @@ async function scoreAncestor(
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
-    const ancestorCoverageNotices = runCoverageNotices(graph, coverage);
+    const ancestorCoverageNotices = runCoverageNotices(graph, coverage, {
+      hideNames: options.redact === true,
+    });
     return {
       ...(impact && { ancestorRisk: impact.riskLevel }),
       ...(impact?.tableQueryEvidence && {

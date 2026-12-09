@@ -242,6 +242,7 @@ describe("file limit notice over the protocol", () => {
     expect(result.isError).toBe(true);
     expect(JSON.parse(textOf(result))).toEqual({
       fileLimitNotice: LIVE_NOTICE,
+      coverageNotices: ["This map does not record what the run skipped or could not read."],
       error: "map is unreadable",
     });
   });

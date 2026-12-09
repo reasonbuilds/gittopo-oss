@@ -136,6 +136,7 @@ export const GraphStatsSchema = z
     skippedLinks: z.number().int().positive().safe().optional(),
     otherTypeFiles: z.number().int().positive().safe().optional(),
     unparsedFiles: z.number().int().positive().safe().optional(),
+    unreadableFiles: z.number().int().positive().safe().optional(),
     unreadableTsconfigs: z.number().int().positive().safe().optional(),
     unmatchedPackages: z.number().int().positive().safe().optional(),
     stoppedChains: z.number().int().positive().safe().optional(),
@@ -178,15 +179,33 @@ export interface RunCoverage {
   otherTypeFiles: number;
   /** Code files with a syntax error, read only as far as the parser could recover. */
   unparsedFiles: string[];
+  /** Source files the run could not open. */
+  unreadableFiles: string[];
   /** tsconfig.json files that could not be read; imports there were found by plain file lookup. */
   unreadableTsconfigs: string[];
   /** Outside packages imported at run time that match no known service, so they get no link. */
   unmatchedPackages: string[];
   /** Chains of index files that the 25-step guard stopped. */
   stoppedChains: number;
+  /**
+   * Folders the repository's own .gitignore skipped. They are already counted in skippedFolders.
+   * Tool folders skipped by name are not listed here. This list is not a map statistic.
+   */
+  ignoredFolders: string[];
 }
 
-export type RunCoverageCounts = { [K in keyof RunCoverage]: number };
+/** Counts a map can record. Name lists stay out of the map. */
+export type RunCoverageCounts = {
+  skippedFolders: number;
+  ignoredFiles: number;
+  skippedLinks: number;
+  otherTypeFiles: number;
+  unparsedFiles: number;
+  unreadableFiles: number;
+  unreadableTsconfigs: number;
+  unmatchedPackages: number;
+  stoppedChains: number;
+};
 
 export function runCoverageCounts(coverage: RunCoverage): RunCoverageCounts {
   return {
@@ -195,13 +214,26 @@ export function runCoverageCounts(coverage: RunCoverage): RunCoverageCounts {
     skippedLinks: coverage.skippedLinks,
     otherTypeFiles: coverage.otherTypeFiles,
     unparsedFiles: coverage.unparsedFiles.length,
+    unreadableFiles: coverage.unreadableFiles.length,
     unreadableTsconfigs: coverage.unreadableTsconfigs.length,
     unmatchedPackages: coverage.unmatchedPackages.length,
     stoppedChains: coverage.stoppedChains,
   };
 }
 
-const COVERAGE_NOTICES: Array<[keyof RunCoverage, string]> = [
+const COVERAGE_STAT_KEYS = [
+  "skippedFolders",
+  "ignoredFiles",
+  "skippedLinks",
+  "otherTypeFiles",
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableTsconfigs",
+  "unmatchedPackages",
+  "stoppedChains",
+] as const satisfies ReadonlyArray<keyof RunCoverageCounts>;
+
+const COVERAGE_NOTICES: Array<[(typeof COVERAGE_STAT_KEYS)[number], string]> = [
   [
     "skippedFolders",
     "Folders not read (listed in .gitignore, or tool folders such as node_modules)",
@@ -213,6 +245,7 @@ const COVERAGE_NOTICES: Array<[keyof RunCoverage, string]> = [
     "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files",
   ],
   ["unparsedFiles", "Code files with a syntax error, read only in part"],
+  ["unreadableFiles", "Files that could not be read"],
   [
     "unreadableTsconfigs",
     "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases)",
@@ -221,18 +254,46 @@ const COVERAGE_NOTICES: Array<[keyof RunCoverage, string]> = [
   ["stoppedChains", "Chains of index files stopped after 25 steps"],
 ];
 
+export const UNRECORDED_COVERAGE_NOTICE =
+  "This map does not record what the run skipped or could not read.";
+
+function mapRecordsCoverage(ir: GraphIR): boolean {
+  return COVERAGE_STAT_KEYS.some((key) => ir.stats[key] !== undefined);
+}
+
+export interface RunCoverageNoticeOptions {
+  /** When set, folder and file names are left out. Counts stay. */
+  hideNames?: boolean;
+}
+
 /**
  * One line for each count above zero. The counts come from the run when it is given, otherwise
- * from the map, which records them from the run that made it.
+ * from the map, which records them from the run that made it. A saved map that holds none of
+ * the counts says so, because silence would look the same as a run that skipped nothing.
  */
-export function runCoverageNotices(ir: GraphIR, coverage?: RunCoverage): string[] {
-  const counts: { [K in keyof RunCoverage]?: number | undefined } = coverage
+export function runCoverageNotices(
+  ir: GraphIR,
+  coverage?: RunCoverage,
+  options?: RunCoverageNoticeOptions,
+): string[] {
+  if (!coverage && !mapRecordsCoverage(ir)) return [UNRECORDED_COVERAGE_NOTICE];
+  const counts: { [K in keyof RunCoverageCounts]?: number | undefined } = coverage
     ? runCoverageCounts(coverage)
     : ir.stats;
+  const hideNames = options?.hideNames === true || ir.redacted;
   const lines: string[] = [];
   for (const [key, label] of COVERAGE_NOTICES) {
     const count = counts[key] ?? 0;
     if (count > 0) lines.push(`${label}: ${count}.`);
+    if (!coverage || hideNames || count === 0) continue;
+    if (key === "skippedFolders" && coverage.ignoredFolders.length > 0) {
+      lines.push(
+        `  Folders not read because .gitignore lists them: ${coverage.ignoredFolders.join(", ")}`,
+      );
+    }
+    if (key === "unreadableFiles" && coverage.unreadableFiles.length > 0) {
+      lines.push(`  Files that could not be read: ${coverage.unreadableFiles.join(", ")}`);
+    }
   }
   return lines;
 }

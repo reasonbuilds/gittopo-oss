@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { ResolverFactory } from "oxc-resolver";
 import { isSupportedCodeFile } from "./scanner.js";
-import { extractPackageName } from "./sdk-registry.js";
+import { extractPackageName, isOutsidePackageSpecifier } from "./sdk-registry.js";
 import type { TypeScriptEmitOptions } from "./types.js";
 
 const AUTOMATIC_JSX_MODES = new Set(["react-jsx", "react-jsxdev"]);
@@ -120,6 +121,51 @@ export class ModuleResolver {
   /** tsconfig.json files that could not be read, relative to the scanned root, in name order. */
   unreadableTsconfigFiles(): string[] {
     return [...this.unreadableTsconfigs].sort();
+  }
+
+  /**
+   * Records every tsconfig.json above a scanned file that this process cannot open.
+   * A mode of 000 is unreadable for a normal user. A symlink loop is unreadable for every user,
+   * including root, and uses the same path.
+   */
+  async collectUnreadableTsconfigs(extraDirs: string[] = []): Promise<void> {
+    const dirs = new Set<string>([this.rootDir, ...extraDirs.map((dir) => path.resolve(dir))]);
+    for (const rel of this.codeFileSet) {
+      let dir = path.join(this.rootDir, path.dirname(rel));
+      while (dir.startsWith(this.rootDir)) {
+        dirs.add(dir);
+        if (dir === this.rootDir) break;
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+    for (const dir of dirs) {
+      if (!dir.startsWith(this.rootDir)) continue;
+      const file = path.join(dir, "tsconfig.json");
+      try {
+        await readFile(file);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        this.unreadableTsconfigs.add(toPosixPath(path.relative(this.rootDir, file)));
+      }
+    }
+  }
+
+  /** The nearest tsconfig.json cannot be opened, so resolution must not depend on it. */
+  private nearestTsconfigUnreadable(absFile: string): boolean {
+    let dir = path.dirname(absFile);
+    while (dir.startsWith(this.rootDir)) {
+      const rel = toPosixPath(path.relative(this.rootDir, path.join(dir, "tsconfig.json")));
+      if (this.unreadableTsconfigs.has(rel)) return true;
+      if (existsSync(path.join(dir, "tsconfig.json"))) return false;
+      if (dir === this.rootDir) break;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    return false;
   }
 
   /** Records the tsconfig.json named in a resolver error, and returns true when there is one. */
@@ -263,8 +309,10 @@ export class ModuleResolver {
     }
 
     const absFromFile = path.join(this.rootDir, fromRelPath);
-    let result = this.resolver.resolveFileSync(absFromFile, specifier);
-    if (this.noteTsconfigError(result.error)) {
+    let result = this.nearestTsconfigUnreadable(absFromFile)
+      ? this.plainResolver.resolveFileSync(absFromFile, specifier)
+      : this.resolver.resolveFileSync(absFromFile, specifier);
+    if (!this.nearestTsconfigUnreadable(absFromFile) && this.noteTsconfigError(result.error)) {
       result = this.plainResolver.resolveFileSync(absFromFile, specifier);
     }
 
@@ -287,7 +335,7 @@ export class ModuleResolver {
     }
 
     const pkgName = extractPackageName(specifier);
-    if (pkgName) {
+    if (pkgName && isOutsidePackageSpecifier(specifier)) {
       return {
         kind: "external",
         packageName: pkgName,

@@ -76,6 +76,7 @@ export {
   type RunCoverageCounts,
   runCoverageCounts,
   runCoverageNotices,
+  UNRECORDED_COVERAGE_NOTICE,
   type HttpMethod,
   HttpMethodSchema,
   type ImpactDirection,

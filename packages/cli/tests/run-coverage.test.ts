@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseGraphIR } from "@gittopo/graph-ir";
@@ -26,6 +26,7 @@ const SOURCES: Record<string, string> = {
 
 const NOTICES = [
   "Folders not read (listed in .gitignore, or tool folders such as node_modules): 2.",
+  "  Folders not read because .gitignore lists them: generated",
   "Files not read because .gitignore lists them: 1.",
   "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files: 1.",
   "Code files with a syntax error, read only in part: 1.",
@@ -137,7 +138,7 @@ describe("what a run did not read, in every command", () => {
     expect(await readFile(outFile, "utf8")).not.toContain("Folders not read");
   });
 
-  it("`blast` prints the counts a saved map records, and nothing for a map without them", async () => {
+  it("`blast` prints the counts a saved map records, and says when a map did not record them", async () => {
     const dir = await makeTempDir();
     const outFile = path.join(dir, "graph.json");
     expect(await runCli(["analyze", repo, ...ANALYZE_META, "--out", outFile], capture().io)).toBe(
@@ -147,23 +148,71 @@ describe("what a run did not read, in every command", () => {
 
     const without = capture();
     expect(await runCli(["blast", outFile, "--changed", "src/helper.ts"], without.io)).toBe(0);
-    expect(without.stdout.join("\n")).not.toContain("not read");
+    expect(without.stdout.join("\n")).toContain(
+      "This map does not record what the run skipped or could not read.",
+    );
+    expect(without.stdout.join("\n")).not.toContain("Folders not read");
 
     const recorded = path.join(dir, "recorded.json");
     const stats = { ...map.stats, skippedFolders: 2, unparsedFiles: 1, unmatchedPackages: 1 };
     await writeFile(recorded, JSON.stringify({ ...map, stats }));
     const text = capture();
     expect(await runCli(["blast", recorded, "--changed", "src/helper.ts"], text.io)).toBe(0);
-    expect(text.stdout).toEqual(expect.arrayContaining([NOTICES[0], NOTICES[3], NOTICES[5]]));
+    expect(text.stdout).toEqual(expect.arrayContaining([NOTICES[0], NOTICES[4], NOTICES[6]]));
     const json = capture();
     expect(await runCli(["blast", recorded, "--changed", "src/helper.ts", "--json"], json.io)).toBe(
       0,
     );
     expect(JSON.parse(json.stdout.join("\n")).coverageNotices).toEqual([
       NOTICES[0],
-      NOTICES[3],
-      NOTICES[5],
+      NOTICES[4],
+      NOTICES[6],
     ]);
+  });
+
+  it("names a folder the repository's ignore file skips, and hides that name when redacting", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, ".gitignore"), "private-src/\n");
+    await mkdir(path.join(dir, "private-src"), { recursive: true });
+    await writeFile(path.join(dir, "private-src", "money.ts"), "export const money = 1;\n");
+    await writeFile(path.join(dir, "main.ts"), "export const main = 1;\n");
+    const shown = capture();
+    expect(await runCli(["check", dir], shown.io)).toBe(0);
+    const shownText = shown.stdout.join("\n");
+    expect(shownText).toContain("Folders not read");
+    expect(shownText).toContain("private-src");
+    const hidden = capture();
+    expect(
+      await runCli(["analyze", dir, ...ANALYZE_META, "--redact", "--dry-run"], hidden.io),
+    ).toBe(0);
+    expect(hidden.stdout.join("\n")).toContain("Folders not read");
+    expect(hidden.stdout.join("\n")).not.toContain("private-src");
+  });
+
+  it("names a source file the command cannot read, and finishes the check", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "src"), { recursive: true });
+    await writeFile(path.join(dir, "src", "main.ts"), "export const main = 1;\n");
+    const secret = path.join(dir, "src", "secret.ts");
+    await writeFile(secret, "export const secret = 1;\n");
+    await chmod(secret, 0o000);
+    let blocked = false;
+    try {
+      await readFile(secret);
+    } catch (err) {
+      blocked = (err as NodeJS.ErrnoException).code === "EACCES";
+    }
+    try {
+      expect(blocked).toBe(true);
+      const cap = capture();
+      expect(await runCli(["check", dir], cap.io)).toBe(0);
+      const text = [...cap.stdout, ...cap.stderr].join("\n");
+      expect(text).toContain("Files that could not be read: 1.");
+      expect(text).toContain("src/secret.ts");
+      expect(text).not.toMatch(/EACCES|at async|node:internal/);
+    } finally {
+      await chmod(secret, 0o644);
+    }
   });
 
   it("prints no count line when a run read everything", async () => {

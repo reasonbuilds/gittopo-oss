@@ -484,7 +484,7 @@ export async function runZeroTrustAction(
   const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
   const redactedIds = new Map<string, string>();
   const coverageNotices = [
-    ...runCoverageNotices(analyzed, coverage),
+    ...runCoverageNotices(analyzed, coverage, { hideNames: redact }),
     ...(options.pullRequest && "files" in options.pullRequest
       ? (options.pullRequest.ancestorCoverageNotices ?? []).map(
           (notice) => `${BASE_PREFIX}${notice}`,

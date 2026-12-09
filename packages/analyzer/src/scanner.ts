@@ -66,6 +66,8 @@ export interface ScannedRepository {
   droppedCodeFiles: number;
   /** Folders not read: listed in a .gitignore file, or a tool folder (the .git folder is not counted). */
   skippedFolders: number;
+  /** Folders skipped because a .gitignore file lists them, not because of a fixed tool-folder name. */
+  ignoredFolders: string[];
   /** Files and symbolic links listed in a .gitignore file. */
   ignoredFiles: number;
   /** Symbolic links, which are not followed because a link can lead back into its own folder without end. */
@@ -126,6 +128,7 @@ export async function scanRepositoryFiles(
   const babelConfigFiles: string[] = [];
 
   let skippedFolders = 0;
+  const ignoredFolders: string[] = [];
   let ignoredFiles = 0;
   let skippedLinks = 0;
   let otherTypeFiles = 0;
@@ -150,8 +153,11 @@ export async function scanRepositoryFiles(
 
       if (entry.isDirectory()) {
         if (entry.name === ".git") continue;
-        if (isIgnoredDirName(entry.name, relDir === "") || isIgnored(rules, rel, true)) {
+        const fixedName = isIgnoredDirName(entry.name, relDir === "");
+        const ignoredByFile = isIgnored(rules, rel, true);
+        if (fixedName || ignoredByFile) {
           skippedFolders++;
+          if (ignoredByFile) ignoredFolders.push(rel);
           continue;
         }
         await walk(fullPath, rules);
@@ -211,6 +217,7 @@ export async function scanRepositoryFiles(
     truncated: droppedCodeFiles > 0,
     droppedCodeFiles,
     skippedFolders,
+    ignoredFolders: ignoredFolders.sort(compareLex),
     ignoredFiles,
     skippedLinks,
     otherTypeFiles,

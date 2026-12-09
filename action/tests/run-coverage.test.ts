@@ -15,6 +15,7 @@ afterEach(async () => {
 
 const NOTICES = [
   "Folders not read (listed in .gitignore, or tool folders such as node_modules): 1.",
+  "  Folders not read because .gitignore lists them: generated",
   "Code files with a syntax error, read only in part: 1.",
   "Outside packages that match no known service and get no link: 1.",
 ];
@@ -90,9 +91,10 @@ it("adds the counts of the pull request base when the base is analyzed for delet
   });
   expect(result.coverageNotices).toEqual([
     NOTICES[0],
-    NOTICES[2],
-    `Pull request base: ${NOTICES[1]}`,
+    NOTICES[1],
+    NOTICES[3],
     `Pull request base: ${NOTICES[2]}`,
+    `Pull request base: ${NOTICES[3]}`,
   ]);
 });
 

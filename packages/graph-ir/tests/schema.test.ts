@@ -98,6 +98,7 @@ describe("GraphIR boundary validation and zero-trust guard", () => {
       skippedLinks: 1,
       otherTypeFiles: 40,
       unparsedFiles: 1,
+      unreadableFiles: 1,
       unreadableTsconfigs: 1,
       unmatchedPackages: 12,
       stoppedChains: 1,
@@ -110,11 +111,14 @@ describe("GraphIR boundary validation and zero-trust guard", () => {
       "Symbolic links not followed: 1.",
       "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files: 40.",
       "Code files with a syntax error, read only in part: 1.",
+      "Files that could not be read: 1.",
       "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases): 1.",
       "Outside packages that match no known service and get no link: 12.",
       "Chains of index files stopped after 25 steps: 1.",
     ]);
-    expect(runCoverageNotices(full)).toEqual([]);
+    expect(runCoverageNotices(full)).toEqual([
+      "This map does not record what the run skipped or could not read.",
+    ]);
     for (const key of Object.keys(counts)) {
       for (const invalid of [-1, 0, 1.5, "2"]) {
         expect(() => parseGraphIR({ ...full, stats: { ...full.stats, [key]: invalid } })).toThrow();

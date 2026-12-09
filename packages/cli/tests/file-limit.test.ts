@@ -183,14 +183,26 @@ describe("file limit notice in every command", () => {
     const text = createCaptureIO();
     expect(await runCli(["blast", outFile, "--changed", String(changed)], text.io)).toBe(0);
     expect(text.stdout).toContain(UNKNOWN_COUNT_NOTICE);
+    expect(text.stdout).toContain(
+      "This map does not record what the run skipped or could not read.",
+    );
 
     const json = createCaptureIO();
     expect(await runCli(["blast", outFile, "--changed", String(changed), "--json"], json.io)).toBe(
       0,
     );
-    const parsed = JSON.parse(json.stdout.join("\n")) as { notice: string };
+    const parsed = JSON.parse(json.stdout.join("\n")) as {
+      notice: string;
+      coverageNotices: string[];
+    };
     expect(parsed.notice).toBe(UNKNOWN_COUNT_NOTICE);
-    expect(json.stderr).toEqual([UNKNOWN_COUNT_NOTICE]);
+    expect(parsed.coverageNotices).toEqual([
+      "This map does not record what the run skipped or could not read.",
+    ]);
+    expect(json.stderr).toEqual([
+      UNKNOWN_COUNT_NOTICE,
+      "This map does not record what the run skipped or could not read.",
+    ]);
   });
 
   it("stays silent when no file was dropped", async () => {

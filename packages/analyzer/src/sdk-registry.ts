@@ -594,6 +594,29 @@ for (const def of EXTERNAL_SDK_REGISTRY) {
   }
 }
 
+function isPackageNamePart(part: string | undefined): boolean {
+  return (
+    !!part && !part.startsWith(".") && !part.startsWith("_") && /^[a-zA-Z0-9._~-]+$/.test(part)
+  );
+}
+
+/**
+ * True when the specifier names an outside package. Path aliases such as `$app`, `~` and `@/`
+ * are not package names, even when they do not resolve to a file.
+ */
+export function isOutsidePackageSpecifier(specifier: string): boolean {
+  if (specifier.startsWith("$") || specifier.startsWith("~") || specifier.startsWith("@/")) {
+    return false;
+  }
+  const name = extractPackageName(specifier);
+  if (!name) return false;
+  if (name.startsWith("@")) {
+    const slash = name.indexOf("/");
+    return isPackageNamePart(name.slice(1, slash)) && isPackageNamePart(name.slice(slash + 1));
+  }
+  return isPackageNamePart(name);
+}
+
 export function extractPackageName(specifier: string): string | null {
   if (
     !specifier ||

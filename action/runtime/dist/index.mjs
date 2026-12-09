@@ -5002,6 +5002,7 @@ var GraphStatsSchema = external_exports.object({
   skippedLinks: external_exports.number().int().positive().safe().optional(),
   otherTypeFiles: external_exports.number().int().positive().safe().optional(),
   unparsedFiles: external_exports.number().int().positive().safe().optional(),
+  unreadableFiles: external_exports.number().int().positive().safe().optional(),
   unreadableTsconfigs: external_exports.number().int().positive().safe().optional(),
   unmatchedPackages: external_exports.number().int().positive().safe().optional(),
   stoppedChains: external_exports.number().int().positive().safe().optional()
@@ -5031,11 +5032,23 @@ function runCoverageCounts(coverage) {
     skippedLinks: coverage.skippedLinks,
     otherTypeFiles: coverage.otherTypeFiles,
     unparsedFiles: coverage.unparsedFiles.length,
+    unreadableFiles: coverage.unreadableFiles.length,
     unreadableTsconfigs: coverage.unreadableTsconfigs.length,
     unmatchedPackages: coverage.unmatchedPackages.length,
     stoppedChains: coverage.stoppedChains
   };
 }
+var COVERAGE_STAT_KEYS = [
+  "skippedFolders",
+  "ignoredFiles",
+  "skippedLinks",
+  "otherTypeFiles",
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableTsconfigs",
+  "unmatchedPackages",
+  "stoppedChains"
+];
 var COVERAGE_NOTICES = [
   [
     "skippedFolders",
@@ -5048,6 +5061,7 @@ var COVERAGE_NOTICES = [
     "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files"
   ],
   ["unparsedFiles", "Code files with a syntax error, read only in part"],
+  ["unreadableFiles", "Files that could not be read"],
   [
     "unreadableTsconfigs",
     "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases)"
@@ -5055,13 +5069,28 @@ var COVERAGE_NOTICES = [
   ["unmatchedPackages", "Outside packages that match no known service and get no link"],
   ["stoppedChains", "Chains of index files stopped after 25 steps"]
 ];
-function runCoverageNotices(ir, coverage) {
+var UNRECORDED_COVERAGE_NOTICE = "This map does not record what the run skipped or could not read.";
+function mapRecordsCoverage(ir) {
+  return COVERAGE_STAT_KEYS.some((key) => ir.stats[key] !== void 0);
+}
+function runCoverageNotices(ir, coverage, options) {
+  if (!coverage && !mapRecordsCoverage(ir))
+    return [UNRECORDED_COVERAGE_NOTICE];
   const counts = coverage ? runCoverageCounts(coverage) : ir.stats;
+  const hideNames = options?.hideNames === true || ir.redacted;
   const lines = [];
   for (const [key, label] of COVERAGE_NOTICES) {
     const count = counts[key] ?? 0;
     if (count > 0)
       lines.push(`${label}: ${count}.`);
+    if (!coverage || hideNames || count === 0)
+      continue;
+    if (key === "skippedFolders" && coverage.ignoredFolders.length > 0) {
+      lines.push(`  Folders not read because .gitignore lists them: ${coverage.ignoredFolders.join(", ")}`);
+    }
+    if (key === "unreadableFiles" && coverage.unreadableFiles.length > 0) {
+      lines.push(`  Files that could not be read: ${coverage.unreadableFiles.join(", ")}`);
+    }
   }
   return lines;
 }
@@ -8215,6 +8244,7 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
 }
 
 // ../packages/analyzer/dist/resolver.js
+import { existsSync } from "node:fs";
 import { readFile as readFile2, realpath } from "node:fs/promises";
 import path5 from "node:path";
 
@@ -8487,6 +8517,7 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
   const packageJsonFiles = [];
   const babelConfigFiles = [];
   let skippedFolders = 0;
+  const ignoredFolders = [];
   let ignoredFiles = 0;
   let skippedLinks = 0;
   let otherTypeFiles = 0;
@@ -8506,8 +8537,12 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
       if (entry.isDirectory()) {
         if (entry.name === ".git")
           continue;
-        if (isIgnoredDirName(entry.name, relDir === "") || isIgnored(rules, rel, true)) {
+        const fixedName = isIgnoredDirName(entry.name, relDir === "");
+        const ignoredByFile = isIgnored(rules, rel, true);
+        if (fixedName || ignoredByFile) {
           skippedFolders++;
+          if (ignoredByFile)
+            ignoredFolders.push(rel);
           continue;
         }
         await walk(fullPath, rules);
@@ -8561,6 +8596,7 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
     truncated: droppedCodeFiles > 0,
     droppedCodeFiles,
     skippedFolders,
+    ignoredFolders: ignoredFolders.sort(compareLex5),
     ignoredFiles,
     skippedLinks,
     otherTypeFiles
@@ -9151,6 +9187,22 @@ for (const def of EXTERNAL_SDK_REGISTRY) {
     }
   }
 }
+function isPackageNamePart(part) {
+  return !!part && !part.startsWith(".") && !part.startsWith("_") && /^[a-zA-Z0-9._~-]+$/.test(part);
+}
+function isOutsidePackageSpecifier(specifier) {
+  if (specifier.startsWith("$") || specifier.startsWith("~") || specifier.startsWith("@/")) {
+    return false;
+  }
+  const name = extractPackageName(specifier);
+  if (!name)
+    return false;
+  if (name.startsWith("@")) {
+    const slash = name.indexOf("/");
+    return isPackageNamePart(name.slice(1, slash)) && isPackageNamePart(name.slice(slash + 1));
+  }
+  return isPackageNamePart(name);
+}
 function extractPackageName(specifier) {
   if (!specifier || specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("#") || specifier.startsWith("node:") || specifier.startsWith("http://") || specifier.startsWith("https://")) {
     return null;
@@ -9261,6 +9313,57 @@ var ModuleResolver = class _ModuleResolver {
   /** tsconfig.json files that could not be read, relative to the scanned root, in name order. */
   unreadableTsconfigFiles() {
     return [...this.unreadableTsconfigs].sort();
+  }
+  /**
+   * Records every tsconfig.json above a scanned file that this process cannot open.
+   * A mode of 000 is unreadable for a normal user. A symlink loop is unreadable for every user,
+   * including root, and uses the same path.
+   */
+  async collectUnreadableTsconfigs(extraDirs = []) {
+    const dirs = /* @__PURE__ */ new Set([this.rootDir, ...extraDirs.map((dir) => path5.resolve(dir))]);
+    for (const rel of this.codeFileSet) {
+      let dir = path5.join(this.rootDir, path5.dirname(rel));
+      while (dir.startsWith(this.rootDir)) {
+        dirs.add(dir);
+        if (dir === this.rootDir)
+          break;
+        const parent = path5.dirname(dir);
+        if (parent === dir)
+          break;
+        dir = parent;
+      }
+    }
+    for (const dir of dirs) {
+      if (!dir.startsWith(this.rootDir))
+        continue;
+      const file = path5.join(dir, "tsconfig.json");
+      try {
+        await readFile2(file);
+      } catch (err) {
+        const code = err.code;
+        if (code === "ENOENT")
+          continue;
+        this.unreadableTsconfigs.add(toPosixPath2(path5.relative(this.rootDir, file)));
+      }
+    }
+  }
+  /** The nearest tsconfig.json cannot be opened, so resolution must not depend on it. */
+  nearestTsconfigUnreadable(absFile) {
+    let dir = path5.dirname(absFile);
+    while (dir.startsWith(this.rootDir)) {
+      const rel = toPosixPath2(path5.relative(this.rootDir, path5.join(dir, "tsconfig.json")));
+      if (this.unreadableTsconfigs.has(rel))
+        return true;
+      if (existsSync(path5.join(dir, "tsconfig.json")))
+        return false;
+      if (dir === this.rootDir)
+        break;
+      const parent = path5.dirname(dir);
+      if (parent === dir)
+        break;
+      dir = parent;
+    }
+    return false;
   }
   /** Records the tsconfig.json named in a resolver error, and returns true when there is one. */
   noteTsconfigError(message) {
@@ -9380,8 +9483,8 @@ var ModuleResolver = class _ModuleResolver {
       return { kind: "internal", filePath: workspaceFile };
     }
     const absFromFile = path5.join(this.rootDir, fromRelPath);
-    let result = this.resolver.resolveFileSync(absFromFile, specifier);
-    if (this.noteTsconfigError(result.error)) {
+    let result = this.nearestTsconfigUnreadable(absFromFile) ? this.plainResolver.resolveFileSync(absFromFile, specifier) : this.resolver.resolveFileSync(absFromFile, specifier);
+    if (!this.nearestTsconfigUnreadable(absFromFile) && this.noteTsconfigError(result.error)) {
       result = this.plainResolver.resolveFileSync(absFromFile, specifier);
     }
     if (result.builtin) {
@@ -9397,7 +9500,7 @@ var ModuleResolver = class _ModuleResolver {
       inRepository = !rel.startsWith("..") && !path5.isAbsolute(rel) && !rel.startsWith("node_modules/") && !rel.includes("/node_modules/");
     }
     const pkgName = extractPackageName(specifier);
-    if (pkgName) {
+    if (pkgName && isOutsidePackageSpecifier(specifier)) {
       return {
         kind: "external",
         packageName: pkgName,
@@ -9743,21 +9846,41 @@ async function analyzeRepositoryWithCoverage(options) {
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
   const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
+  await moduleResolver.collectUnreadableTsconfigs();
+  const unreadableFiles = [];
   const modules = /* @__PURE__ */ new Map();
   const usesBabel = scanned.babelConfigFiles.length > 0 || await babelConfigAboveRoot(rootDir);
+  const readSource = async (relPath) => {
+    try {
+      return await readFile3(path6.join(rootDir, relPath), "utf8");
+    } catch (err) {
+      const code = err.code;
+      if (code === "EACCES" || code === "EPERM" || code === "EISDIR" || code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT" || code === "EIO") {
+        unreadableFiles.push(relPath);
+        return void 0;
+      }
+      throw err;
+    }
+  };
   const parseFile = async (relPath, resolveDialect = tableDialect) => {
-    const sourceText = await readFile3(path6.join(rootDir, relPath), "utf8");
+    const sourceText = await readSource(relPath);
+    if (sourceText === void 0)
+      return void 0;
     return extractModuleInfo(relPath, sourceText, moduleResolver.typeScriptEmitOptions(relPath), { typeofWindow: !usesBabel, nextRuntime: !usesBabel }, resolveDialect);
   };
   for (const relPath of scanned.codeFiles) {
-    modules.set(relPath, await parseFile(relPath));
+    const parsed = await parseFile(relPath);
+    if (parsed)
+      modules.set(relPath, parsed);
   }
   const allTables = /* @__PURE__ */ new Map();
   const allForeignKeys = [];
   const prismaDelegateToTableId = /* @__PURE__ */ new Map();
   const generatedEntries = /* @__PURE__ */ new Set();
   for (const prismaRel of scanned.prismaFiles) {
-    const content = await readFile3(path6.join(rootDir, prismaRel), "utf8");
+    const content = await readSource(prismaRel);
+    if (content === void 0)
+      continue;
     const prismaResult = extractPrismaSchema(prismaRel, content);
     for (const entry of prismaResult.clientEntries)
       generatedEntries.add(entry);
@@ -9840,7 +9963,9 @@ async function analyzeRepositoryWithCoverage(options) {
         return tableDialect({ ...origin, specifier: origin.source });
     };
     if (mod.schemaFactoryRefs.some((ref) => resolveDialect(ref) !== tableDialect(ref))) {
-      modules.set(file, await parseFile(file, resolveDialect));
+      const parsed = await parseFile(file, resolveDialect);
+      if (parsed)
+        modules.set(file, parsed);
     }
   }
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
@@ -9851,7 +9976,9 @@ async function analyzeRepositoryWithCoverage(options) {
   }
   allForeignKeys.push(...drizzleResult.foreignKeys);
   for (const sqlRel of scanned.sqlFiles) {
-    const content = await readFile3(path6.join(rootDir, sqlRel), "utf8");
+    const content = await readSource(sqlRel);
+    if (content === void 0)
+      continue;
     const sqlResult = extractSqlSchema(sqlRel, content);
     for (const table of sqlResult.tables) {
       if (!allTables.has(table.id)) {
@@ -10258,9 +10385,11 @@ async function analyzeRepositoryWithCoverage(options) {
     skippedLinks: scanned.skippedLinks,
     otherTypeFiles: scanned.otherTypeFiles,
     unparsedFiles: [...modules.values()].filter((mod) => mod.parseErrors !== void 0).map((mod) => mod.filePath),
+    unreadableFiles: [...new Set(unreadableFiles)].sort(),
     unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
     unmatchedPackages: [...unmatchedPackages].sort(),
-    stoppedChains: barrelResolver.stoppedChainCount()
+    stoppedChains: barrelResolver.stoppedChainCount(),
+    ignoredFolders: scanned.ignoredFolders
   };
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });
@@ -10401,7 +10530,9 @@ async function scoreAncestor(options, base, removed, files) {
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
-    const ancestorCoverageNotices = runCoverageNotices(graph, coverage);
+    const ancestorCoverageNotices = runCoverageNotices(graph, coverage, {
+      hideNames: options.redact === true
+    });
     return {
       ...impact && { ancestorRisk: impact.riskLevel },
       ...impact?.tableQueryEvidence && {
@@ -10917,7 +11048,7 @@ async function runZeroTrustAction(options) {
   const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
   const redactedIds = /* @__PURE__ */ new Map();
   const coverageNotices = [
-    ...runCoverageNotices(analyzed, coverage),
+    ...runCoverageNotices(analyzed, coverage, { hideNames: redact }),
     ...options.pullRequest && "files" in options.pullRequest ? (options.pullRequest.ancestorCoverageNotices ?? []).map(
       (notice) => `${BASE_PREFIX}${notice}`
     ) : []

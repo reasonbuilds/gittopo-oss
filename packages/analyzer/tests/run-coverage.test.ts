@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -248,6 +248,88 @@ describe("files and settings a run cannot read in full", () => {
     });
     const { coverage } = await analyze(dir);
     expect(coverage.unmatchedPackages).toEqual(["lettuce-http", "star-kit"]);
+  });
+
+  it("names a folder the repository's own ignore file skips", async () => {
+    const dir = await makeRepo({
+      ".gitignore": "lib/\n",
+      "lib/money.ts": "export const money = 1;\n",
+      "src/main.ts": "export const main = 1;\n",
+    });
+    const { coverage } = await analyze(dir);
+    expect(coverage.skippedFolders).toBe(1);
+    expect(coverage.ignoredFolders).toEqual(["lib"]);
+  });
+
+  it("does not list a path alias as an outside package when it does not resolve", async () => {
+    const dir = await makeRepo({
+      "src/a.ts": [
+        "import { page } from '$app';",
+        "import { home } from '~/home';",
+        "import { index } from '@/.search-index';",
+        "import { source } from '@/.source';",
+        "import { request } from 'lettuce-http';",
+        "export const a = [page, home, index, source, request];",
+        "",
+      ].join("\n"),
+    });
+    const { ir, coverage } = await analyze(dir);
+    expect(coverage.unmatchedPackages).toEqual(["lettuce-http"]);
+    expect(ir.edges.some((edge) => edge.kind === "sdk_call")).toBe(false);
+  });
+
+  it("reports a tsconfig.json that cannot be opened, and still links a relative import", async () => {
+    const dir = await makeRepo({
+      "src/a.ts": "import { b } from './b';\nexport const a = b;\n",
+      "src/b.ts": "export const b = 1;\n",
+    });
+    const file = path.join(dir, "tsconfig.json");
+    await writeFile(file, JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }));
+    await chmod(file, 0o000);
+    let opened = false;
+    try {
+      await readFile(file);
+      opened = true;
+    } catch {
+      opened = false;
+    }
+    if (opened) {
+      await chmod(file, 0o644);
+      await rm(file);
+      await symlink("tsconfig.json", file);
+    }
+    try {
+      const { ir, coverage } = await analyze(dir);
+      expect(coverage.unreadableTsconfigs).toEqual(["tsconfig.json"]);
+      expect(ir.edges.map((edge) => `${edge.source} -> ${edge.target}`)).toEqual([
+        "file:src/a.ts -> file:src/b.ts",
+      ]);
+    } finally {
+      if (!opened) await chmod(file, 0o644);
+    }
+  });
+
+  it("counts and names a source file that cannot be opened, and does not throw", async () => {
+    const dir = await makeRepo({
+      "src/main.ts": "export const main = 1;\n",
+      "src/secret.ts": "export const secret = 1;\n",
+    });
+    const secret = path.join(dir, "src", "secret.ts");
+    await chmod(secret, 0o000);
+    let opened = false;
+    try {
+      await readFile(secret);
+      opened = true;
+    } catch {
+      opened = false;
+    }
+    try {
+      expect(opened).toBe(false);
+      const { coverage } = await analyze(dir);
+      expect(coverage.unreadableFiles).toEqual(["src/secret.ts"]);
+    } finally {
+      await chmod(secret, 0o644);
+    }
   });
 
   it("does not count a path alias that leads to a file of the repository as an outside package", async () => {

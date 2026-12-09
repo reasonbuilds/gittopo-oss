@@ -667,6 +667,12 @@ export function extractModuleInfo(
   const envKeySet = new Set<string>();
   const prismaCalls: ParsedPrismaCall[] = [];
   const drizzleTables: ParsedDrizzleTable[] = [];
+  const membersByObject = new Map<string, Set<string>>();
+  const addMember = (objectName: string, member: string) => {
+    const set = membersByObject.get(objectName) ?? new Set<string>();
+    set.add(member);
+    membersByObject.set(objectName, set);
+  };
 
   walkAst(program, {
     JSXElement() {
@@ -690,6 +696,13 @@ export function extractModuleInfo(
       }
     },
     MemberExpression(node) {
+      if (
+        !node.computed &&
+        node.object.type === "Identifier" &&
+        node.property.type === "Identifier"
+      ) {
+        addMember(node.object.name, node.property.name);
+      }
       // Extract process.env.KEY or process.env["KEY"] (key names ONLY, never values)
       if (
         node.object.type === "MemberExpression" &&
@@ -774,6 +787,16 @@ export function extractModuleInfo(
       }
     },
     VariableDeclarator(decl) {
+      if (decl.id.type === "ObjectPattern" && decl.init) {
+        const source = unwrapExpression(decl.init);
+        if (source.type === "Identifier") {
+          for (const prop of decl.id.properties) {
+            if (prop.type === "Property" && !prop.computed && prop.key.type === "Identifier") {
+              addMember(source.name, prop.key.name);
+            }
+          }
+        }
+      }
       if (decl.id.type !== "Identifier" || !decl.init) {
         return;
       }
@@ -839,6 +862,17 @@ export function extractModuleInfo(
       });
     },
   });
+
+  for (const imp of imports) {
+    for (const binding of imp.bindings) {
+      const members = binding.importedName === "default" && membersByObject.get(binding.localName);
+      if (members && members.size > 0) binding.accessedMembers = [...members].sort();
+    }
+    const namespaceMembers = imp.namespaceLocalName && membersByObject.get(imp.namespaceLocalName);
+    if (namespaceMembers && namespaceMembers.size > 0) {
+      imp.namespaceAccessedMembers = [...namespaceMembers].sort();
+    }
+  }
 
   return {
     filePath,

@@ -16,6 +16,8 @@ export interface ImportBinding {
   localName: string;
   isType: boolean;
   usedOnlyAsType?: boolean;
+  /** Members read from a default import, as `local.Name` or `const { Name } = local`. */
+  accessedMembers?: string[];
 }
 
 export interface ParsedImport {
@@ -24,6 +26,8 @@ export interface ParsedImport {
   isNamespace: boolean;
   namespaceLocalName?: string;
   namespaceUsedOnlyAsType?: boolean;
+  /** Members read from the namespace import, as `ns.Name` or `const { Name } = ns`. */
+  namespaceAccessedMembers?: string[];
   isSideEffect: boolean;
   isTypeOnly: boolean;
   line: number;

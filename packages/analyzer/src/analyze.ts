@@ -9,7 +9,9 @@ import {
   type GraphNode,
   applyUtilityScoring,
   canonicalizeGraphIR,
+  isNodeModuleWithoutBrowserBuild,
   parseGraphIR,
+  serverClientExports,
 } from "@gittopo/graph-ir";
 import manifest from "../package.json" with { type: "json" };
 import { BarrelSymbolResolver } from "./barrel-resolver.js";
@@ -26,6 +28,7 @@ import type {
   AnalyzeRepositoryOptions,
   ExtractedForeignKey,
   ExtractedTable,
+  ParsedImport,
   ParsedModule,
 } from "./types.js";
 
@@ -82,6 +85,21 @@ function addEdge(
       typeOnly: params.typeOnly === true,
     });
   }
+}
+
+/** True when the import keeps code at run time: it is not declared or used only as a type. */
+function isRuntimeImport(imp: ParsedImport): boolean {
+  if (imp.isTypeOnly) return false;
+  if (imp.isSideEffect) return true;
+  if (imp.isNamespace && imp.namespaceUsedOnlyAsType !== true) return true;
+  return imp.bindings.some((b) => !b.isType && b.usedOnlyAsType !== true);
+}
+
+/** Server client exports (such as PrismaClient) read from a default or namespace import. */
+function serverClientMembers(sdkId: string, members: string[] | undefined): string[] {
+  const exports = serverClientExports(sdkId);
+  if (!exports || !members) return [];
+  return members.filter((m) => exports.includes(m));
 }
 
 function buildEnvSummary(envKeys: string[]): string | undefined {
@@ -184,9 +202,12 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     const classification = classifyCodeFile(mod, isPureBarrel);
     const nodeId = `file:${filePath}`;
     const envSummary = buildEnvSummary(mod.envKeys);
-    const hasServerOnlyMark = mod.imports.some(
-      (imp) => imp.specifier === "server-only" && imp.isSideEffect,
-    );
+    const hasServerOnlyMark =
+      mod.imports.some(
+        (imp) =>
+          (imp.specifier === "server-only" && imp.isSideEffect) ||
+          (isNodeModuleWithoutBrowserBuild(imp.specifier) && isRuntimeImport(imp)),
+      ) || mod.dynamicImports.some((dyn) => isNodeModuleWithoutBrowserBuild(dyn.specifier));
 
     if (classification.kind === "server_action") {
       serverActionFileSet.add(filePath);
@@ -346,15 +367,25 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         if (sdk) {
           const symbols =
             runtimeBindings.length > 0
-              ? runtimeBindings.map((b) => ({
-                  name: b.importedName === "default" ? b.localName : b.importedName,
-                  typeOnly: b.usedOnlyAsType === true,
-                }))
+              ? runtimeBindings.flatMap((b) => [
+                  {
+                    name: b.importedName === "default" ? b.localName : b.importedName,
+                    typeOnly: b.usedOnlyAsType === true,
+                  },
+                  ...serverClientMembers(sdk.id, b.accessedMembers).map((name) => ({
+                    name,
+                    typeOnly: b.usedOnlyAsType === true,
+                  })),
+                ])
               : [
                   {
                     name: imp.namespaceLocalName ?? resolved.packageName,
                     typeOnly: imp.namespaceUsedOnlyAsType === true,
                   },
+                  ...serverClientMembers(sdk.id, imp.namespaceAccessedMembers).map((name) => ({
+                    name,
+                    typeOnly: imp.namespaceUsedOnlyAsType === true,
+                  })),
                 ];
 
           // Skip type/enum-only `@prisma/client` imports (e.g. `import { User, Role, Prisma } from "@prisma/client"`

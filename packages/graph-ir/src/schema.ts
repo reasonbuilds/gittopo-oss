@@ -71,6 +71,10 @@ export const GraphNodeSchema = z
     directive: DirectiveSchema.optional(),
     httpMethods: z.array(HttpMethodSchema).optional(),
     isUtility: z.boolean().optional(),
+    /**
+     * True when the file can run only on the server: it imports "server-only", or at run time it
+     * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
+     */
     serverOnly: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
@@ -88,6 +92,7 @@ export const GraphEdgeSchema = z
     confidence: EdgeConfidenceSchema,
     symbols: z.array(z.string().min(1)),
     line: z.number().int().positive().optional(),
+    /** True when every name behind this link is used only as a type, so TypeScript removes it. */
     typeOnly: z.boolean().optional(),
   })
   .strict();

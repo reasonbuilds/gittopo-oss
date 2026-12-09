@@ -1,6 +1,7 @@
 import { computeBlastRadius } from "./blast-radius.js";
 import { detectCycles, isSourceImport } from "./cycles.js";
 import type { BlastRadiusResult, EdgeKind, GraphEdge, GraphIR, GraphNode } from "./schema.js";
+import { findServerClientRule, isServerClientUse } from "./server-code-rule.js";
 
 export type HealthGrade = "A+" | "A" | "B" | "C" | "D" | "F";
 
@@ -40,6 +41,11 @@ export interface RepoHealthScore {
   summary: string;
   metrics: RepoHealthMetrics;
   issues: RepoHealthIssue[];
+  /**
+   * Possible client-to-server leaks that cannot be confirmed because the map was made before
+   * GitTopo marked type-only links (format 1.0.0). They cost no points and are not issues.
+   */
+  unconfirmedClientToServerLeaks: number;
 }
 
 export type BoundaryLeakReason = "db_table" | "api_route" | "server_module" | "server_sdk";
@@ -56,8 +62,6 @@ export interface ClientToServerLeakDetail {
   targetTables: string[];
   targetServerClients: string[];
   targetServerOnlyMark: boolean;
-  /** False when the map was written before links were marked type-only (format 1.0.0). */
-  runtimeUseConfirmed: boolean;
 }
 
 export interface HighBlastRadiusDetail {
@@ -433,35 +437,12 @@ export function detectAiSdks(graph: GraphIR): string[] {
   return [...labels].sort(compareLex);
 }
 
-const SERVER_CLIENT_SDK_IDS: ReadonlySet<string> = new Set([
-  "sdk:postgres",
-  "sdk:mysql",
-  "sdk:mongodb",
-  "sdk:neon",
-  "sdk:planetscale",
-  "sdk:turso",
-  "sdk:typeorm",
-  "sdk:redis",
-  "sdk:bullmq",
-  "sdk:nodemailer",
-  "sdk:knex",
-  "sdk:sqlite",
-  "sdk:mssql",
-  "sdk:oracle",
-  "sdk:sequelize",
-]);
-
-const SERVER_CLIENT_EXPORTS: Readonly<Record<string, ReadonlySet<string>>> = {
-  "sdk:prisma": new Set(["PrismaClient"]),
-  "sdk:drizzle": new Set(["drizzle"]),
-  "sdk:kysely": new Set(["Kysely"]),
-};
-
-function isServerClientUse(edge: GraphEdge): boolean {
-  if (edge.kind !== "sdk_call" || edge.typeOnly === true) return false;
-  if (SERVER_CLIENT_SDK_IDS.has(edge.target)) return true;
-  const clientExports = SERVER_CLIENT_EXPORTS[edge.target];
-  return clientExports !== undefined && edge.symbols.some((s) => clientExports.has(s));
+function isRuntimeServerClientUse(edge: GraphEdge): boolean {
+  return (
+    edge.kind === "sdk_call" &&
+    edge.typeOnly !== true &&
+    isServerClientUse(edge.target, edge.symbols)
+  );
 }
 
 interface ServerCodeEvidence {
@@ -482,7 +463,7 @@ function collectServerCodeEvidence(
       const set = tablesBySource.get(edge.source) ?? new Set<string>();
       set.add(tableLabel);
       tablesBySource.set(edge.source, set);
-    } else if (isServerClientUse(edge)) {
+    } else if (isRuntimeServerClientUse(edge)) {
       const set = serverClientsBySource.get(edge.source) ?? new Set<string>();
       set.add(nodeMap.get(edge.target)?.label ?? edge.target);
       serverClientsBySource.set(edge.source, set);
@@ -520,8 +501,24 @@ export function marksTypeOnlyLinks(graph: GraphIR): boolean {
   return graph.schemaVersion !== "1.0.0";
 }
 
+/** Client-to-server leaks proven by a map that marks type-only links. */
 export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
-  const runtimeUseConfirmed = marksTypeOnlyLinks(graph);
+  return marksTypeOnlyLinks(graph) ? collectClientToServerLeaks(graph) : [];
+}
+
+/**
+ * Possible leaks in a map made before type-only links were marked (format 1.0.0). Each may be a
+ * type-only import that TypeScript removes, so none of them is a confirmed leak.
+ */
+export function detectUnconfirmedClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
+  return marksTypeOnlyLinks(graph) ? [] : collectClientToServerLeaks(graph);
+}
+
+export function describeUnconfirmedClientToServerLeaks(count: number): string {
+  return `${pluralize(count, "possible client-to-server leak")} could not be confirmed, because this map was made by an older GitTopo version that did not mark imports used only as types. Analyse the repository again to know.`;
+}
+
+function collectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
 
@@ -541,7 +538,7 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
 
     let reason: BoundaryLeakReason | null = null;
     if (edge.kind === "sdk_call") {
-      if (isServerClientUse(edge)) {
+      if (isRuntimeServerClientUse(edge)) {
         reason = "server_sdk";
       }
     } else if (tgt.kind === "db_table") {
@@ -585,7 +582,6 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
       targetTables,
       targetServerClients,
       targetServerOnlyMark: tgt.serverOnly === true,
-      runtimeUseConfirmed,
     });
   }
 
@@ -851,43 +847,69 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
   return { crossDomainEdgeCount, tangles };
 }
 
-export function describeServerCodeProof(leak: ClientToServerLeakDetail): string[] {
+export function describeServerCodeProof(
+  leak: ClientToServerLeakDetail,
+  limits: { tables?: number; clients?: number } = {},
+): string[] {
+  const capped = (items: string[], max: number | undefined) =>
+    max === undefined ? items : items.slice(0, max);
   const proof: string[] = [];
   if (leak.targetTables.length > 0) {
-    proof.push(`queries database tables (${leak.targetTables.join(", ")})`);
+    proof.push(`queries ${joinList(capped(leak.targetTables, limits.tables))}`);
   }
   if (leak.targetServerClients.length > 0) {
-    proof.push(`uses the database, queue, or mail client ${joinList(leak.targetServerClients)}`);
+    proof.push(
+      `uses the server client ${joinList(capped(leak.targetServerClients, limits.clients))}`,
+    );
   }
   if (leak.targetServerOnlyMark) {
-    proof.push(`imports "server-only"`);
+    proof.push(
+      `can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide)`,
+    );
   }
   return proof;
 }
 
-export function describeUnconfirmedRuntimeUse(leak: ClientToServerLeakDetail): string {
-  const names = leak.symbols.length > 0 ? leak.symbols.join(", ") : "these names";
-  return `This map was made before GitTopo marked imports used only as types. If ${leak.sourceRef} uses ${names} only as types, TypeScript removes the import and this is not a leak. Analyse the repository again to confirm.`;
+/** How the client file loads the target: by name, with a dynamic import(), or for its side effects. */
+export function describeHowImported(leak: ClientToServerLeakDetail): string {
+  const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
+  const ways: string[] = [];
+  if (names.length > 0) ways.push(`imports ${leak.targetRef}`);
+  if (leak.symbols.includes("import()"))
+    ways.push(`loads ${leak.targetRef} with a dynamic import()`);
+  if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef} for its side effects`);
+  if (ways.length === 0) ways.push(`imports ${leak.targetRef}`);
+  return joinList(ways);
+}
+
+export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string {
+  const table = leak.targetTables[0] ?? leak.targetRef;
+  if (leak.symbols.some((s) => s.includes("."))) {
+    return `calls the database itself on table ${table} (defined in ${leak.targetRef})`;
+  }
+  return `imports the database table ${table} (defined in ${leak.targetRef})`;
 }
 
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
-  const summary = describeConfirmedLeak(leak);
-  return leak.runtimeUseConfirmed ? summary : `${summary} ${describeUnconfirmedRuntimeUse(leak)}`;
-}
-
-function describeConfirmedLeak(leak: ClientToServerLeakDetail): string {
-  const imported = leak.symbols.length > 0 ? leak.symbols.join(", ") : "code";
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} directly references database table ${leak.targetRef} (${imported}), which cannot run safely in a browser bundle.`;
+    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}. Database tables can be used only from server code.`;
   }
   if (leak.reason === "api_route") {
     return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.`;
   }
   if (leak.reason === "server_sdk") {
-    return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} (${imported}), a database, queue, or mail client that needs server credentials and cannot run safely in a browser bundle.`;
+    const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
+    return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} at run time. ${reason}`.trim();
   }
-  const proof = describeServerCodeProof(leak);
-  return `"use client" file ${leak.sourceRef} imports ${imported} from ${leak.targetRef}, which is server code: it ${joinList(proof)}. Importing it at run time puts that server code in the browser bundle.`;
+  const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
+  return `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}, which is server code: it ${joinList(proof)}. Loading it at run time puts that server code in the browser bundle.`;
+}
+
+function buildBoundaryLeakTitle(leak: ClientToServerLeakDetail): string {
+  if (leak.reason === "db_table") {
+    return `Client file uses a database table: ${leak.sourceRef} -> ${leak.targetTables[0] ?? leak.targetRef}`;
+  }
+  return `Client file imports server code: ${leak.sourceRef} -> ${leak.targetRef}`;
 }
 
 function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
@@ -937,6 +959,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
 
   const leaks = detectClientToServerLeaks(graph);
+  const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
   const hotspots = findHighBlastRadiusHotspots(graph);
   const { crossDomainEdgeCount, tangles } = findTanglesWithLinkKinds(
@@ -999,11 +1022,9 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
 
     issues.push({
       id: `boundary_leak:${leak.sourceRef}->${leak.targetRef}`,
-      severity: leak.runtimeUseConfirmed ? "critical" : "high",
+      severity: "critical",
       category: "boundary_leak",
-      title: leak.runtimeUseConfirmed
-        ? `Client file imports server code: ${leak.sourceRef} -> ${leak.targetRef}`
-        : `Client file may import server code: ${leak.sourceRef} -> ${leak.targetRef}`,
+      title: buildBoundaryLeakTitle(leak),
       summary: buildBoundaryLeakSummary(leak),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
       impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,
@@ -1154,6 +1175,9 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   ) {
     summary = `Found ${pluralize(tangles.length, "cross-feature coupling issue")} across ${pluralize(metrics.totalFiles, "file")}.`;
   }
+  if (unconfirmedLeakCount > 0) {
+    summary = `${summary} ${describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount)}`;
+  }
 
   return {
     score,
@@ -1161,5 +1185,6 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     summary,
     metrics,
     issues,
+    unconfirmedClientToServerLeaks: unconfirmedLeakCount,
   };
 }

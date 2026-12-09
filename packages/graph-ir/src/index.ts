@@ -27,6 +27,9 @@ export {
   computeHealthGrade,
   detectAiSdks,
   detectClientToServerLeaks,
+  describeUnconfirmedClientToServerLeaks,
+  detectUnconfirmedClientToServerLeaks,
+  marksTypeOnlyLinks,
   detectCrossDomainTangles,
   extractServerEnvKeys,
   findHighBlastRadiusHotspots,
@@ -95,3 +98,13 @@ export {
   canonicalizeGraphIR,
   parseGraphIR,
 } from "./validate.js";
+export {
+  NODE_MODULES_WITHOUT_BROWSER_BUILD,
+  SERVER_CLIENT_RULES,
+  type ServerClientKind,
+  type ServerClientRule,
+  findServerClientRule,
+  isNodeModuleWithoutBrowserBuild,
+  isServerClientUse,
+  serverClientExports,
+} from "./server-code-rule.js";

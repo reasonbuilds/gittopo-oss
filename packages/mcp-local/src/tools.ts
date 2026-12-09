@@ -12,8 +12,10 @@ import {
   type RiskLevel,
   computeBlastRadius,
   computePrArchitectureDiff,
+  describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
   detectCycles,
+  detectUnconfirmedClientToServerLeaks,
   parseGraphIR,
   projectSemanticZoom,
 } from "@gittopo/graph-ir";
@@ -191,7 +193,6 @@ export interface ClientToServerLeak {
   reason: BoundaryLeakReason;
   symbols: string[];
   line?: number;
-  runtimeUseConfirmed: boolean;
 }
 
 export interface CoupledNodeMetric {
@@ -212,6 +213,9 @@ export interface BoundaryHealthResult {
   cycles: Array<{ nodes: string[]; size: number }>;
   clientToServerLeakCount: number;
   clientToServerLeaks: ClientToServerLeak[];
+  /** Possible leaks in a map made before type-only links were marked; they do not make the status unhealthy. */
+  unconfirmedClientToServerLeakCount: number;
+  unconfirmedClientToServerLeakNote?: string;
   topCoupledNodes: CoupledNodeMetric[];
   canvasUrl?: string;
 }
@@ -845,7 +849,6 @@ export function checkBoundaryHealth(
       reason: leak.reason,
       symbols: leak.symbols.slice(0, 6),
       ...(leak.line !== undefined ? { line: leak.line } : {}),
-      runtimeUseConfirmed: leak.runtimeUseConfirmed,
     }),
   );
 
@@ -893,6 +896,7 @@ export function checkBoundaryHealth(
     size: scc.length,
   }));
 
+  const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(ctx.ir).length;
   const status =
     cycleReport.cycles.length > 0 || clientToServerLeaks.length > 0 ? "unhealthy" : "healthy";
 
@@ -908,6 +912,13 @@ export function checkBoundaryHealth(
     cycles,
     clientToServerLeakCount: clientToServerLeaks.length,
     clientToServerLeaks: clientToServerLeaks.slice(0, 20),
+    unconfirmedClientToServerLeakCount: unconfirmedLeakCount,
+    ...(unconfirmedLeakCount > 0
+      ? {
+          unconfirmedClientToServerLeakNote:
+            describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount),
+        }
+      : {}),
     topCoupledNodes,
     ...mapLinks(ctx, "?view=health"),
   };

@@ -5,6 +5,7 @@ import {
   GITTOPO_CLI_COMMAND,
   assertZeroSourceCodeEgress,
   computeBlastRadius,
+  detectClientToServerLeaks,
   detectCycles,
   generateCompactAgentContext,
   generateFixPrompts,
@@ -668,6 +669,145 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       ["components/billing-badge.tsx", "lib/billing-client.ts"],
       ["components/raw-query.tsx", "PostgreSQL"],
     ]);
+  });
+
+  it("reports clients that reach Node-only modules, Prisma 7 adapters, a default-imported Prisma client, and queue, mail, and search clients", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-node-only-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+
+    const servers: Record<string, string> = {
+      "lib/files.ts": `
+        import { readFileSync } from "node:fs";
+        export function readNotes() { return readFileSync("notes.txt", "utf8"); }
+      `,
+      "lib/lazy-files.ts": `
+        export async function readLater() { const fs = await import("fs"); return fs.readFileSync("x"); }
+      `,
+      "lib/prisma7.ts": `
+        import { PrismaPg } from "@prisma/adapter-pg";
+        import { PrismaClient } from "@/generated/prisma/client";
+        export const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: "" }) });
+      `,
+      "lib/prisma-default.ts": `
+        import pkg from "@prisma/client";
+        const { PrismaClient } = pkg;
+        export const prisma = new PrismaClient();
+      `,
+      "lib/kafka.ts": `
+        import { Kafka } from "kafkajs";
+        export const kafka = new Kafka({ brokers: [] });
+      `,
+      "lib/queue.ts": `
+        import amqp from "amqplib";
+        export const connect = () => amqp.connect("amqp://localhost");
+      `,
+      "lib/analytics.ts": `
+        import { createClient } from "@clickhouse/client";
+        export const clickhouse = createClient();
+      `,
+      "lib/admin.ts": `
+        import admin from "firebase-admin";
+        export const app = admin.initializeApp();
+      `,
+      "lib/search.ts": `
+        import { Client } from "@elastic/elasticsearch";
+        export const search = new Client({ node: "http://localhost:9200" });
+      `,
+      "lib/sms.ts": `
+        import twilio from "twilio";
+        export const sms = twilio("sid", "token");
+      `,
+      "lib/sendgrid.ts": `
+        import sgMail from "@sendgrid/mail";
+        export const send = (to: string) => sgMail.send({ to, from: "a@b.c", subject: "x" });
+      `,
+      "lib/resend.ts": `
+        import { Resend } from "resend";
+        export const resend = new Resend("key");
+      `,
+      "lib/cache.ts": `
+        import { Redis } from "@upstash/redis";
+        export const redis = new Redis({ url: "", token: "" });
+      `,
+      "lib/tls-types.ts": `
+        import type * as tls from "node:tls";
+        import { createHash } from "node:crypto";
+        import path from "node:path";
+        export type Options = tls.ConnectionOptions;
+        export const hash = (s: string) => createHash("sha1").update(path.basename(s)).digest("hex");
+      `,
+      "lib/payments.ts": `
+        import Stripe from "stripe";
+        export const stripe = new Stripe("key");
+      `,
+      "lib/browser-firebase.ts": `
+        import { initializeApp } from "firebase/app";
+        export const app = initializeApp({});
+      `,
+    };
+    const files: Record<string, string> = { ...servers };
+    const names = Object.keys(servers).map((file) =>
+      file.replace(/^lib\//, "").replace(/\.ts$/, ""),
+    );
+    for (const name of names) {
+      files[`components/use-${name}.tsx`] = `
+        "use client";
+        import * as server from "../lib/${name}";
+        export function Use() { return <p>{String(Object.keys(server))}</p>; }
+      `;
+    }
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-node-only",
+      commitSha: "cdcdcdc",
+    });
+
+    expect(
+      ir.nodes
+        .filter((n) => n.serverOnly === true)
+        .map((n) => n.filePath)
+        .sort(),
+    ).toEqual(["lib/files.ts", "lib/lazy-files.ts"]);
+    expect(
+      ir.edges
+        .filter((e) => e.source === "file:lib/prisma-default.ts" && e.target === "sdk:prisma")
+        .map((e) => e.symbols),
+    ).toEqual([["PrismaClient", "pkg"]]);
+    expect(ir.nodes.find((n) => n.id === "sdk:firebase-admin")?.label).toBe("Firebase Admin");
+
+    const leaks = scoreRepoHealth(ir)
+      .issues.filter((issue) => issue.category === "boundary_leak")
+      .map((issue) => issue.affectedFiles[1]);
+    expect(detectClientToServerLeaks(ir).map((l) => l.targetRef)).toEqual([
+      "lib/admin.ts",
+      "lib/analytics.ts",
+      "lib/cache.ts",
+      "lib/files.ts",
+      "lib/kafka.ts",
+      "lib/lazy-files.ts",
+      "lib/prisma-default.ts",
+      "lib/prisma7.ts",
+      "lib/queue.ts",
+      "lib/resend.ts",
+      "lib/search.ts",
+      "lib/sendgrid.ts",
+      "lib/sms.ts",
+    ]);
+    expect(leaks).not.toContain("lib/payments.ts");
+    expect(leaks).not.toContain("lib/browser-firebase.ts");
+    expect(leaks).not.toContain("lib/tls-types.ts");
+
+    expect(generateCompactAgentContext(ir)).toContain(
+      'Server-only modules (do not import from `"use client"`): `lib/admin.ts`, `lib/analytics.ts`, `lib/cache.ts`, `lib/files.ts`, `lib/kafka.ts`, `lib/lazy-files.ts` (+7 more)',
+    );
   });
 
   it("detects runtime imports of newly added AI SDKs and scores next-saas-demo end-to-end", async () => {

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   GRAPH_IR_SCHEMA_VERSION,
   type GraphIR,
+  GraphIRSchema,
+  GraphIRValidationError,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
   parseGraphIR,
@@ -163,12 +165,37 @@ describe("type-only and server-only markers in the map format", () => {
     expect(parsed.edges[0]?.typeOnly).toBeUndefined();
     expect(parsed.nodes.some((n) => n.serverOnly !== undefined)).toBe(false);
 
-    const badEdge = makeMarkedIR("1.1.0");
+    const issuesOf = (input: unknown) => {
+      const result = GraphIRSchema.safeParse(input);
+      expect(result.success).toBe(false);
+      return result.error?.issues.map((issue) => ({
+        code: issue.code,
+        path: issue.path.join("."),
+        ...("expected" in issue ? { expected: issue.expected } : {}),
+        ...("options" in issue ? { options: issue.options } : {}),
+      }));
+    };
+
+    const badEdge = makeMarkedIR("1.0.0");
     (badEdge.edges[0] as unknown as Record<string, unknown>).typeOnly = "yes";
-    expect(() => parseGraphIR(badEdge)).toThrow(/typeOnly/);
+    expect(issuesOf(badEdge)).toEqual([
+      { code: "invalid_type", path: "edges.0.typeOnly", expected: "boolean" },
+    ]);
+    expect(() => parseGraphIR(badEdge)).toThrow(GraphIRValidationError);
+
+    const badNode = makeMarkedIR("1.0.0");
+    const serverIndex = badNode.nodes.findIndex((n) => n.serverOnly === true);
+    (badNode.nodes[serverIndex] as unknown as Record<string, unknown>).serverOnly = "yes";
+    expect(issuesOf(badNode)).toEqual([
+      { code: "invalid_type", path: `nodes.${serverIndex}.serverOnly`, expected: "boolean" },
+    ]);
+    expect(() => parseGraphIR(badNode)).toThrow(GraphIRValidationError);
 
     const badVersion = { ...makeValidIR(), schemaVersion: "2.0.0" };
-    expect(() => parseGraphIR(badVersion)).toThrow(/schemaVersion/);
+    expect(issuesOf(badVersion)).toEqual([
+      { code: "invalid_enum_value", path: "schemaVersion", options: ["1.0.0", "1.1.0"] },
+    ]);
+    expect(() => parseGraphIR(badVersion)).toThrow(GraphIRValidationError);
   });
 
   it("documents that the reader at commit 2837ba6 rejects the markers and format 1.1.0", () => {

@@ -785,7 +785,7 @@ describe("@gittopo/cli", () => {
     expect(cap.stdout.join("\n")).toContain("app/pay/page.tsx");
   });
 
-  it("does not count a stored helper mark alone in the analysis summary", async () => {
+  it("does not count or store a helper-named file with no importers", async () => {
     const dir = await makeTempDir();
     await mkdir(path.join(dir, "lib"));
     await writeFile(path.join(dir, "lib", "utils.ts"), "export const id = 1;\n");
@@ -795,9 +795,9 @@ describe("@gittopo/cli", () => {
     const nodesLine = cap.stdout.find((line) => line.includes("utilities)"));
     expect(nodesLine).toMatch(/\b0 utilities\)/);
     const ir = parseGraphIR(JSON.parse(await readFile(outFile, "utf8")));
-    expect(ir.nodes.some((node) => node.filePath?.endsWith("utils.ts") && node.isUtility)).toBe(
-      true,
-    );
+    const utils = ir.nodes.find((node) => node.filePath?.endsWith("utils.ts"));
+    expect(utils).toBeDefined();
+    expect(utils?.isUtility).toBeUndefined();
   });
 
   it("executes the built CLI binary directly via Node subprocess (including bare `gittopo` default scorecard)", async () => {

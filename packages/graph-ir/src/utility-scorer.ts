@@ -1,7 +1,6 @@
 import {
   HELPER_IMPORTER_RATIO,
   HELPER_MIN_IMPORTERS,
-  HELPER_NAME_PATTERNS,
   codeNodeCount,
   importerCounts,
   matchesHelperName,
@@ -67,26 +66,6 @@ function helperIdsAtThreshold(
   return ids;
 }
 
-/**
- * Marks stored on a map stay as they are today. A stored helper mark is kept, and a
- * named file with enough links is marked. Reading a map uses the stricter rule.
- */
-function utilityIdsWrittenToMap(ir: GraphIR, options: UtilityScoreOptions = {}): Set<string> {
-  const minInDegree = options.minInDegree ?? HELPER_MIN_IMPORTERS;
-  const fanInRatio = options.fanInRatio ?? HELPER_IMPORTER_RATIO;
-  const counts = importerCounts(ir);
-  const threshold = Math.max(minInDegree, Math.ceil(codeNodeCount(ir.nodes) * fanInRatio));
-  const ids = new Set<string>();
-  for (const node of ir.nodes) {
-    if (PROTECTED_KINDS.has(node.kind)) continue;
-    const stored = node.isUtility === true || node.kind === "utility";
-    const named =
-      stored || HELPER_NAME_PATTERNS.some((pattern) => pattern.test(node.filePath ?? node.label));
-    if (stored || ((counts.get(node.id) ?? 0) >= threshold && named)) ids.add(node.id);
-  }
-  return ids;
-}
-
 function dock(
   ir: GraphIR,
   utilityNodeIds: Set<string>,
@@ -102,18 +81,17 @@ function dock(
 }
 
 export function applyUtilityScoring(ir: GraphIR, options: UtilityScoreOptions = {}): GraphIR {
-  const counts = importerCounts(ir);
-  const inDegreeByNodeId: Record<string, number> = {};
-  for (const [id, count] of counts) inDegreeByNodeId[id] = count;
-  const utilityNodeIds = utilityIdsWrittenToMap(ir, options);
+  const { utilityNodeIds } = scoreUtilities(ir, options);
 
   return {
     ...ir,
     nodes: ir.nodes.map((node) => {
       if (utilityNodeIds.has(node.id)) {
-        return { ...node, isUtility: true };
+        return { ...node, kind: "utility", isUtility: true };
       }
-      return { ...node };
+      if (node.isUtility !== true) return node;
+      const { isUtility: _ignored, ...rest } = node;
+      return rest;
     }),
   };
 }

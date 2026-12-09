@@ -5160,35 +5160,53 @@ var PROTECTED_KINDS2 = /* @__PURE__ */ new Set([
   "db_table",
   "external_sdk"
 ]);
-function utilityIdsWrittenToMap(ir, options = {}) {
-  const minInDegree = options.minInDegree ?? HELPER_MIN_IMPORTERS;
-  const fanInRatio = options.fanInRatio ?? HELPER_IMPORTER_RATIO;
-  const counts = importerCounts(ir);
-  const threshold = Math.max(minInDegree, Math.ceil(codeNodeCount(ir.nodes) * fanInRatio));
-  const ids = /* @__PURE__ */ new Set();
-  for (const node of ir.nodes) {
-    if (PROTECTED_KINDS2.has(node.kind))
-      continue;
-    const stored = node.isUtility === true || node.kind === "utility";
-    const named = stored || HELPER_NAME_PATTERNS.some((pattern) => pattern.test(node.filePath ?? node.label));
-    if (stored || (counts.get(node.id) ?? 0) >= threshold && named)
-      ids.add(node.id);
-  }
-  return ids;
-}
-function applyUtilityScoring(ir, options = {}) {
+function scoreUtilities(ir, options = {}) {
   const counts = importerCounts(ir);
   const inDegreeByNodeId = {};
   for (const [id, count] of counts)
     inDegreeByNodeId[id] = count;
-  const utilityNodeIds = utilityIdsWrittenToMap(ir, options);
+  const utilityNodeIds = usesDefaultThreshold(options) ? sharedHelperIds(ir) : helperIdsAtThreshold(ir, counts, options);
+  const utilityDock = dock(ir, utilityNodeIds, inDegreeByNodeId);
+  return { utilityNodeIds, utilityDock, inDegreeByNodeId };
+}
+function usesDefaultThreshold(options) {
+  return (options.minInDegree === void 0 || options.minInDegree === HELPER_MIN_IMPORTERS) && (options.fanInRatio === void 0 || options.fanInRatio === HELPER_IMPORTER_RATIO);
+}
+function helperIdsAtThreshold(ir, counts, options) {
+  const threshold = Math.max(options.minInDegree ?? HELPER_MIN_IMPORTERS, Math.ceil(codeNodeCount(ir.nodes) * (options.fanInRatio ?? HELPER_IMPORTER_RATIO)));
+  const ids = /* @__PURE__ */ new Set();
+  for (const node of ir.nodes) {
+    if (PROTECTED_KINDS2.has(node.kind))
+      continue;
+    if (!matchesHelperName(node.filePath ?? node.label))
+      continue;
+    if ((counts.get(node.id) ?? 0) >= threshold)
+      ids.add(node.id);
+  }
+  return ids;
+}
+function dock(ir, utilityNodeIds, inDegreeByNodeId) {
+  const utilityDock = ir.nodes.filter((node) => utilityNodeIds.has(node.id));
+  utilityDock.sort((a, b) => {
+    const degDiff = (inDegreeByNodeId[b.id] ?? 0) - (inDegreeByNodeId[a.id] ?? 0);
+    if (degDiff !== 0)
+      return degDiff;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return utilityDock;
+}
+function applyUtilityScoring(ir, options = {}) {
+  const { utilityNodeIds } = scoreUtilities(ir, options);
   return {
     ...ir,
     nodes: ir.nodes.map((node) => {
       if (utilityNodeIds.has(node.id)) {
-        return { ...node, isUtility: true };
+        return { ...node, kind: "utility", isUtility: true };
       }
-      return { ...node };
+      if (node.isUtility !== true)
+        return node;
+      const { isUtility: _ignored, ...rest } = node;
+      return rest;
     })
   };
 }
@@ -5500,15 +5518,6 @@ var BarrelSymbolResolver = class {
 
 // ../packages/analyzer/dist/classifier.js
 import path from "node:path";
-var UTILITY_PATH_PATTERNS = [
-  /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
-  /(^|\/)components\/ui\//i,
-  /(^|\/)ui\/primitives?\//i
-];
-var UI_UTILITY_PATTERNS = [
-  /(^|\/)components\/ui\//i,
-  /(^|\/)ui\/primitives?\//i
-];
 var NEXT_APP_PAGE_RE = /(^|\/)app\/(?:.*\/)?page\.(?:t|j)sx?$/i;
 var NEXT_APP_ROUTE_RE = /(^|\/)app\/(?:.*\/)?route\.(?:t|j)sx?$/i;
 var NEXT_APP_LAYOUT_RE = /(^|\/)app\/(?:.*\/)?(?:layout|loading|error|not-found|template)\.(?:t|j)sx?$/i;
@@ -5685,12 +5694,12 @@ function buildNodeLabel(filePath, kind) {
   }
   return base;
 }
-function classifyCodeFile(mod, isPureBarrel) {
+function classifyCodeFile(mod, _isPureBarrel) {
   const { filePath } = mod;
   const { appId, monorepoPackage, innerPath } = deriveAppAndInnerPath(filePath);
   let kind;
   let lane;
-  let isUtility = false;
+  const namedLikeHelper = matchesHelperName(filePath);
   let apiRoutePattern;
   if (NEXT_APP_ROUTE_RE.test(filePath) || NEXT_PAGES_API_RE.test(filePath)) {
     kind = "api_route";
@@ -5702,14 +5711,6 @@ function classifyCodeFile(mod, isPureBarrel) {
   } else if (mod.directive === "use_server" || mod.hasFunctionLevelUseServer) {
     kind = "server_action";
     lane = "api";
-  } else if (isPureBarrel) {
-    kind = "utility";
-    lane = "domain";
-    isUtility = true;
-  } else if (UTILITY_PATH_PATTERNS.some((re) => re.test(filePath))) {
-    kind = "utility";
-    lane = UI_UTILITY_PATTERNS.some((re) => re.test(filePath)) ? "ui" : "domain";
-    isUtility = true;
   } else if (mod.directive === "use_client" || mod.hasJsx || COMPONENT_PATH_RE.test(filePath) || NEXT_APP_LAYOUT_RE.test(filePath) || path.extname(filePath) === ".tsx" || path.extname(filePath) === ".jsx") {
     kind = "component";
     lane = "ui";
@@ -5726,14 +5727,13 @@ function classifyCodeFile(mod, isPureBarrel) {
     kind = "file";
     lane = "domain";
   }
-  const domainSlug = deriveDomainSlug(innerPath, monorepoPackage, isUtility);
+  const domainSlug = deriveDomainSlug(innerPath, monorepoPackage, namedLikeHelper);
   return {
     kind,
     lane,
     label: buildNodeLabel(filePath, kind),
     appId,
     domainId: `domain:${domainSlug}`,
-    ...isUtility ? { isUtility: true } : {},
     ...apiRoutePattern ? { apiRoutePattern } : {}
   };
 }

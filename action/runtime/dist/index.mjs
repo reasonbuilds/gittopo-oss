@@ -5791,6 +5791,8 @@ var DatabaseOrigins = class {
   memo = /* @__PURE__ */ new Map();
   working = /* @__PURE__ */ new Set();
   memoEnabled = true;
+  cuts;
+  sawCut = false;
   paramIds = /* @__PURE__ */ new WeakMap();
   nextParams = 1;
   internedParams = /* @__PURE__ */ new Map();
@@ -5880,7 +5882,24 @@ var DatabaseOrigins = class {
     this.memoEnabled = true;
   }
   resolve(file, ref, accept) {
-    return this.evaluate(file, ref, this.empty, this.emptySeen).find((value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && (!accept || accept(value)));
+    const acceptOrigin = (value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && (!accept || accept(value));
+    this.sawCut = false;
+    const found = () => this.evaluate(file, ref, this.empty, this.emptySeen).find(acceptOrigin);
+    const first = found();
+    if (first || !this.sawCut || !this.dropIncomplete())
+      return first;
+    this.sawCut = false;
+    return found();
+  }
+  dropIncomplete() {
+    let dropped = false;
+    for (const [key, saved] of this.memo) {
+      if (!saved.complete) {
+        this.memo.delete(key);
+        dropped = true;
+      }
+    }
+    return dropped;
   }
   valueKey(value) {
     const flags = `${value.conditional ? 1 : 0}${value.pending ? 1 : 0}`;
@@ -5909,14 +5928,30 @@ var DatabaseOrigins = class {
       return this.distinct(this.evaluateOnce(file, ref, params, seen));
     const key = `${file}\0${this.id(ref)}\0${this.paramsIdentity(params)}`;
     const hit = this.memo.get(key);
-    if (hit)
-      return hit;
-    if (this.working.has(key))
+    if (hit && (hit.complete || this.working.size > 0)) {
+      if (!hit.complete) {
+        this.sawCut = true;
+        this.cuts?.add(key);
+      }
+      return hit.values;
+    }
+    if (this.working.has(key)) {
+      this.sawCut = true;
+      this.cuts?.add(key);
       return [];
+    }
     this.working.add(key);
+    const mine = /* @__PURE__ */ new Set();
+    const parent = this.cuts;
+    this.cuts = mine;
     const result = this.distinct(this.evaluateOnce(file, ref, params, seen));
+    this.cuts = parent;
     this.working.delete(key);
-    this.memo.set(key, result);
+    const complete = mine.size === 0;
+    this.memo.set(key, { values: result, complete });
+    if (!complete)
+      for (const cut of mine)
+        parent?.add(cut);
     return result;
   }
   evaluateOnce(file, ref, params, seen) {

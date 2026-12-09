@@ -374,6 +374,30 @@ it.each([
   ]);
 });
 
+it("keeps a query in each of two helpers that call each other", async () => {
+  const result = await analyze({
+    "use.ts": `${clientImport}
+      function f(db, n) {
+        db.parcel.findMany();
+        if (n) g(db, n - 1);
+      }
+      function g(db, n) {
+        db.parcel.findFirst();
+        if (n) f(db, n - 1);
+      }
+      f(new PrismaClient(), 2);`,
+  });
+  expect(result.links).toEqual([
+    {
+      source: "file:use.ts",
+      target: "table:parcel",
+      confidence: "inferred",
+      symbols: ["parcel.findFirst", "parcel.findMany"],
+    },
+  ]);
+  expect(result.unlinked).toBe(0);
+});
+
 it("keeps both clients when one helper is called with each, and does not retrace the helper per call", async () => {
   const calls = Array.from({ length: 8 }, (_, level) => {
     if (level === 0) return "function f0(db) { db.parcel.findMany(); db.parcel.findFirst(); }";

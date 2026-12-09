@@ -43,9 +43,11 @@ export class DatabaseOrigins {
   private readonly importedArguments = new Map<string, Argument[]>();
   private readonly ids = new WeakMap<DatabaseRef, number>();
   private nextId = 0;
-  private readonly memo = new Map<string, Value[]>();
+  private readonly memo = new Map<string, { values: Value[]; complete: boolean }>();
   private readonly working = new Set<string>();
   private memoEnabled = true;
+  private cuts: Set<string> | undefined;
+  private sawCut = false;
   private readonly paramIds = new WeakMap<Params, number>();
   private nextParams = 1;
   private readonly internedParams = new Map<string, Params>();
@@ -150,13 +152,28 @@ export class DatabaseOrigins {
     ref: DatabaseRef,
     accept?: (origin: Origin) => boolean,
   ): Origin | undefined {
-    return this.evaluate(file, ref, this.empty, this.emptySeen).find(
-      (value): value is Origin =>
-        !value.pending &&
-        value.kind !== "closure" &&
-        value.kind !== "namespace" &&
-        (!accept || accept(value)),
-    );
+    const acceptOrigin = (value: Value): value is Origin =>
+      !value.pending &&
+      value.kind !== "closure" &&
+      value.kind !== "namespace" &&
+      (!accept || accept(value));
+    this.sawCut = false;
+    const found = () => this.evaluate(file, ref, this.empty, this.emptySeen).find(acceptOrigin);
+    const first = found();
+    if (first || !this.sawCut || !this.dropIncomplete()) return first;
+    this.sawCut = false;
+    return found();
+  }
+
+  private dropIncomplete(): boolean {
+    let dropped = false;
+    for (const [key, saved] of this.memo) {
+      if (!saved.complete) {
+        this.memo.delete(key);
+        dropped = true;
+      }
+    }
+    return dropped;
   }
 
   private valueKey(value: Value): string {
@@ -189,12 +206,31 @@ export class DatabaseOrigins {
     if (!this.memoEnabled) return this.distinct(this.evaluateOnce(file, ref, params, seen));
     const key = `${file}\0${this.id(ref)}\0${this.paramsIdentity(params)}`;
     const hit = this.memo.get(key);
-    if (hit) return hit;
-    if (this.working.has(key)) return [];
+    // A result cut short by a call still in progress is reused only while that
+    // call is in progress. A later query starts with nothing in progress and
+    // traces the helper again.
+    if (hit && (hit.complete || this.working.size > 0)) {
+      if (!hit.complete) {
+        this.sawCut = true;
+        this.cuts?.add(key);
+      }
+      return hit.values;
+    }
+    if (this.working.has(key)) {
+      this.sawCut = true;
+      this.cuts?.add(key);
+      return [];
+    }
     this.working.add(key);
+    const mine = new Set<string>();
+    const parent = this.cuts;
+    this.cuts = mine;
     const result = this.distinct(this.evaluateOnce(file, ref, params, seen));
+    this.cuts = parent;
     this.working.delete(key);
-    this.memo.set(key, result);
+    const complete = mine.size === 0;
+    this.memo.set(key, { values: result, complete });
+    if (!complete) for (const cut of mine) parent?.add(cut);
     return result;
   }
 

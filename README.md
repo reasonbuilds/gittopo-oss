@@ -257,7 +257,7 @@ Everything that parses code, builds graphs, computes blast radius, checks cycles
 | Zero-trust OIDC GitHub Action | Included | Included |
 | Interactive L0–L3 Web Canvas & URL-swap (`gittopo.com/o/r`) | — | **Free** for all public repos |
 | PR Blast-Radius Bot + Live SVG Badges + OG Cards | — | **Free** for all public repos |
-| Private Workspaces (unlimited seats, up to 20 private repos, 14-day free trial) | — | **$39/mo** flat (or **$390/yr**) |
+| Private repositories (paid plans) | — | Plans, prices, and whether they are on sale yet: see [Pricing on gittopo.com](https://gittopo.com/#pricing) |
 
 ---
 

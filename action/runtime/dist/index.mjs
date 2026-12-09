@@ -5883,7 +5883,7 @@ var DatabaseOrigins = class {
     this.memoEnabled = true;
   }
   resolve(file, ref, accept) {
-    const acceptOrigin = (value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && (!accept || accept(value));
+    const acceptOrigin = (value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && value.kind !== "merge" && (!accept || accept(value));
     this.sawCut = false;
     const found = () => this.evaluate(file, ref, this.empty, this.emptySeen).find(acceptOrigin);
     const first = found();
@@ -5908,6 +5908,9 @@ var DatabaseOrigins = class {
       return `c${flags}\0${this.id(value.ref)}\0${value.file}\0${this.paramsIdentity(value.params)}`;
     if (value.kind === "namespace")
       return `n${flags}\0${value.file}\0${value.specifier}`;
+    if (value.kind === "merge") {
+      return `m${flags}\0${value.file}\0${this.paramsIdentity(value.params)}\0${value.parts.map((part) => this.id(part)).join("\0")}`;
+    }
     return `o${flags}\0${value.kind}\0${value.source}\0${value.name}\0${value.steps.join("\0")}`;
   }
   distinct(values) {
@@ -5977,6 +5980,10 @@ var DatabaseOrigins = class {
       case "function":
       case "record":
         return [{ kind: "closure", ref, file, params }];
+      case "merge":
+        if (seen.has(ref))
+          return [];
+        return [{ kind: "merge", ref, parts: ref.parts, file, params }];
       case "parameter": {
         const argument = params.get(ref.id);
         if (argument)
@@ -6009,7 +6016,9 @@ var DatabaseOrigins = class {
           if (base.pending)
             return [];
           let results;
-          if (base.kind === "namespace") {
+          if (base.kind === "merge") {
+            results = ref.kind === "member" ? this.lookupMerge(base, ref.name, seen) : [];
+          } else if (base.kind === "namespace") {
             results = ref.kind === "member" ? this.import(base.file, base.specifier, ref.name, seen) : [];
           } else if (base.kind !== "closure") {
             results = [
@@ -6018,7 +6027,8 @@ var DatabaseOrigins = class {
                 steps: [
                   ...base.steps,
                   ref.kind === "member" ? `.${ref.name}` : ref.construct ? "new" : "call"
-                ]
+                ],
+                ...ref.kind === "invoke" && base.kind === "package" && !base.steps.length ? { args: ref.args.map((arg) => arg && { file, ref: arg, params }) } : {}
               }
             ];
           } else if (ref.kind === "member" && base.ref.kind === "record") {
@@ -6042,6 +6052,101 @@ var DatabaseOrigins = class {
         });
       }
     }
+  }
+  /**
+   * The table behind `db.query.<key>`: the value under `key` in the `schema` option given to
+   * `drizzle()` (relational queries v1, https://orm.drizzle.team/docs/relations-v1-v2).
+   * `root` is the traced `db.query`.
+   */
+  relationalTables(root, key) {
+    const found = [];
+    for (const arg of root.args ?? []) {
+      if (!arg)
+        continue;
+      const schema = { kind: "member", object: arg.ref, name: "schema" };
+      for (const value of this.evaluate(arg.file, { kind: "member", object: schema, name: key }, arg.params, /* @__PURE__ */ new Set())) {
+        if (value.pending || value.kind !== "table" || value.steps.length)
+          continue;
+        found.push(root.conditional ? { ...value, conditional: true } : value);
+      }
+      if (found.length)
+        break;
+    }
+    const bySource = /* @__PURE__ */ new Map();
+    for (const table of found) {
+      const previous = bySource.get(table.source);
+      bySource.set(table.source, previous?.conditional || table.conditional ? { ...table, conditional: true } : previous ?? table);
+    }
+    return [...bySource.values()];
+  }
+  /**
+   * The value of `key` in a spread schema object. Later parts override earlier ones, which is
+   * how `{ ...schema1, ...schema2 }` works. A part we cannot see makes an earlier table likely.
+   */
+  lookupMerge(merge, name, seen) {
+    if (seen.has(merge.ref))
+      return [];
+    const path10 = new Set(seen).add(merge.ref);
+    let laterUnknown = false;
+    for (let index = merge.parts.length - 1; index >= 0; index -= 1) {
+      const part = merge.parts[index];
+      if (!part)
+        continue;
+      const values = this.evaluate(merge.file, part, merge.params, path10);
+      if (values.length === 0) {
+        laterUnknown = true;
+        continue;
+      }
+      const hits = [];
+      let present = false;
+      let unknown = false;
+      for (const value of values) {
+        if (value.pending) {
+          unknown = true;
+          continue;
+        }
+        if (value.kind === "namespace") {
+          const target = this.resolver.resolve(value.file, value.specifier);
+          if (target.kind !== "internal" || !this.modules.has(target.filePath)) {
+            unknown = true;
+            continue;
+          }
+          const found = this.import(value.file, value.specifier, name, path10);
+          if (found.length === 0)
+            continue;
+          const tables = found.filter((item) => !item.pending && item.kind === "table" && !item.steps.length);
+          if (tables.length === found.length)
+            hits.push(...tables);
+          else
+            present = true;
+        } else if (value.kind === "merge") {
+          const found = this.lookupMerge(value, name, path10);
+          if (found.length)
+            hits.push(...found);
+          else
+            unknown = true;
+        } else if (value.kind === "closure" && value.ref.kind === "record") {
+          if (!value.ref.fields.has(name))
+            continue;
+          const field = value.ref.fields.get(name);
+          const found = field ? this.evaluate(value.file, field, value.params, path10) : [];
+          const tables = found.filter((item) => !item.pending && item.kind === "table" && !item.steps.length);
+          if (tables.length)
+            hits.push(...tables);
+          else
+            present = true;
+        } else
+          unknown = true;
+      }
+      if (hits.length) {
+        return laterUnknown || unknown ? hits.map((item) => ({ ...item, conditional: true })) : hits;
+      }
+      if (present)
+        return [];
+      if (unknown)
+        laterUnknown = true;
+    }
+    return [];
   }
   callback(file, callee, index, params, seen) {
     return this.evaluate(file, callee, params, seen).flatMap((base) => {
@@ -6187,8 +6292,8 @@ function toCamelCase(modelName) {
   const first = modelName.charAt(0);
   return first ? first.toLowerCase() + modelName.slice(1) : modelName;
 }
-function normalizeTableId(tableName) {
-  return `table:${tableName.trim().toLowerCase()}`;
+function normalizeTableId(tableName2) {
+  return `table:${tableName2.trim().toLowerCase()}`;
 }
 function stripPrismaCommentsPreservingLines(source) {
   let out = "";
@@ -6323,44 +6428,86 @@ function parsePrismaModels(sourceText) {
   }
   return models;
 }
-function extractPrismaSchema(filePath, sourceText) {
+function schemaRoot(filePath) {
+  const parts = filePath.split("/");
+  const index = parts.lastIndexOf("prisma");
+  if (index < 0)
+    return void 0;
+  return parts.slice(0, index + 1).join("/");
+}
+function resolveModel(definitions, filePath) {
+  const root = schemaRoot(filePath);
+  const visible = root ? definitions.filter((d) => d.filePath === root || d.filePath.startsWith(`${root}/`)) : definitions;
+  const own = visible.find((d) => d.filePath === filePath);
+  if (own)
+    return own.tableId;
+  let dir = path2.posix.dirname(filePath);
+  while (true) {
+    const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+    const ids = new Set(visible.filter((d) => dir === "." || d.filePath.startsWith(prefix)).map((d) => d.tableId));
+    if (ids.size)
+      return ids.size === 1 ? [...ids][0] : void 0;
+    if (root && dir === root)
+      return void 0;
+    const parent = path2.posix.dirname(dir);
+    if (parent === dir)
+      return void 0;
+    dir = parent;
+  }
+}
+function extractPrismaSchemas(files) {
   const tables = [];
   const foreignKeys = [];
   const delegateToTableId = /* @__PURE__ */ new Map();
-  const modelNameToTableId = /* @__PURE__ */ new Map();
-  const models = parsePrismaModels(sourceText);
-  for (const model of models) {
-    const tableName = model.mappedTableName ?? model.name;
-    const tableId = normalizeTableId(tableName);
-    modelNameToTableId.set(model.name, tableId);
-    delegateToTableId.set(toCamelCase(model.name), tableId);
-    delegateToTableId.set(model.name.toLowerCase(), tableId);
-    tables.push({
-      id: tableId,
-      name: tableName,
-      source: "prisma",
-      filePath,
-      modelName: model.name
-    });
-  }
-  for (const model of models) {
-    const sourceTableId = modelNameToTableId.get(model.name);
-    if (!sourceTableId)
-      continue;
-    for (const field of model.fields) {
-      if (!field.hasOwningRelation)
-        continue;
-      const targetTableId = modelNameToTableId.get(field.baseType);
-      if (!targetTableId || targetTableId === sourceTableId)
-        continue;
-      foreignKeys.push({
-        sourceTableId,
-        targetTableId,
-        symbol: field.name,
-        line: field.line
+  const definitions = /* @__PURE__ */ new Map();
+  const clientEntries = [];
+  const parsed = files.map(({ filePath, sourceText }) => ({
+    filePath,
+    sourceText,
+    models: parsePrismaModels(sourceText)
+  }));
+  for (const { filePath, models } of parsed) {
+    for (const model of models) {
+      const tableName2 = model.mappedTableName ?? model.name;
+      const tableId = normalizeTableId(tableName2);
+      const found = definitions.get(model.name) ?? [];
+      found.push({ filePath, tableId });
+      definitions.set(model.name, found);
+      delegateToTableId.set(toCamelCase(model.name), tableId);
+      delegateToTableId.set(model.name.toLowerCase(), tableId);
+      tables.push({
+        id: tableId,
+        name: tableName2,
+        source: "prisma",
+        filePath,
+        modelName: model.name
       });
     }
   }
+  for (const { filePath, sourceText, models } of parsed) {
+    for (const model of models) {
+      const sourceTableId = resolveModel(definitions.get(model.name) ?? [], filePath);
+      if (!sourceTableId)
+        continue;
+      for (const field of model.fields) {
+        if (!field.hasOwningRelation)
+          continue;
+        const targetTableId = resolveModel(definitions.get(field.baseType) ?? [], filePath);
+        if (!targetTableId || targetTableId === sourceTableId)
+          continue;
+        foreignKeys.push({
+          sourceTableId,
+          targetTableId,
+          symbol: field.name,
+          line: field.line
+        });
+      }
+    }
+    clientEntries.push(...generatedClientEntries(filePath, sourceText));
+  }
+  return { tables, foreignKeys, delegateToTableId, clientEntries };
+}
+function generatedClientEntries(filePath, sourceText) {
   const clientEntries = [];
   const clean = stripPrismaCommentsPreservingLines(sourceText);
   for (const [, block] of clean.matchAll(/^\s*generator\s+\w+\s*\{([^}]*)\}/gm)) {
@@ -6372,7 +6519,7 @@ function extractPrismaSchema(filePath, sourceText) {
       clientEntries.push(path2.posix.join(path2.posix.dirname(filePath), output, provider === "prisma-client" ? "client" : "index"));
     }
   }
-  return { tables, foreignKeys, delegateToTableId, clientEntries };
+  return clientEntries;
 }
 
 // ../packages/analyzer/dist/drizzle-extractor.js
@@ -6768,6 +6915,17 @@ function memberName(expr) {
   if (expr.computed && expr.property.type === "Literal" && typeof expr.property.value === "string")
     return expr.property.value;
   return void 0;
+}
+function isSchemaSpread(ref) {
+  if (!ref)
+    return false;
+  if ("specifier" in ref && ref.name === "*")
+    return true;
+  if ("kind" in ref && ref.kind === "merge")
+    return ref.parts.every((part) => isSchemaSpread(part));
+  if ("kind" in ref && ref.kind === "record")
+    return true;
+  return false;
 }
 var DatabaseBindings = class {
   tableValues = /* @__PURE__ */ new WeakMap();
@@ -7221,19 +7379,45 @@ var DatabaseBindings = class {
         const mutated = this.mutatedFields.get(`node:${value.start}`);
         if (mutated?.has(void 0))
           return void 0;
+        const spread = value.properties.some((prop) => prop.type === "SpreadElement" && isSchemaSpread(this.trace(prop.argument, visited)));
+        if (!spread) {
+          for (const prop of value.properties) {
+            const name = prop.type === "Property" ? propertyName(prop) : void 0;
+            if (name === void 0 || prop.type !== "Property") {
+              fields.clear();
+              continue;
+            }
+            const field = prop.kind === "init" && !mutated?.has(name) && this.trace(prop.value, visited);
+            if (field)
+              fields.set(name, field);
+            else
+              fields.delete(name);
+          }
+          return fields.size ? { kind: "record", fields } : void 0;
+        }
+        const parts = [];
+        const flush = () => {
+          if (fields.size)
+            parts.push({ kind: "record", fields: new Map(fields) });
+          fields.clear();
+        };
         for (const prop of value.properties) {
+          if (prop.type === "SpreadElement") {
+            flush();
+            parts.push(this.trace(prop.argument, visited) ?? { kind: "choice", values: [] });
+            continue;
+          }
           const name = prop.type === "Property" ? propertyName(prop) : void 0;
           if (name === void 0 || prop.type !== "Property") {
-            fields.clear();
+            flush();
+            parts.push({ kind: "choice", values: [] });
             continue;
           }
           const field = prop.kind === "init" && !mutated?.has(name) && this.trace(prop.value, visited);
-          if (field)
-            fields.set(name, field);
-          else
-            fields.delete(name);
+          fields.set(name, field || { kind: "choice", values: [] });
         }
-        return fields.size ? { kind: "record", fields } : void 0;
+        flush();
+        return parts.length === 1 ? parts[0] : parts.length ? { kind: "merge", parts } : void 0;
       }
       case "LogicalExpression": {
         if (value.operator !== "??" && value.operator !== "||")
@@ -8216,8 +8400,8 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       if (!firstArg || firstArg.type === "SpreadElement") {
         return;
       }
-      const tableName = extractStringLiteral(firstArg);
-      if (!tableName) {
+      const tableName2 = extractStringLiteral(firstArg);
+      if (!tableName2) {
         return;
       }
       const ref = bindings.trace(init.callee);
@@ -8231,7 +8415,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
         specifier: "",
         name: varName,
         steps: [],
-        localTable: normalizeTableId(tableName)
+        localTable: normalizeTableId(tableName2)
       });
       const references = [];
       const colsArg = init.arguments[1];
@@ -8251,7 +8435,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       }
       drizzleTables.push({
         varName,
-        tableName,
+        tableName: tableName2,
         dialect,
         exported: definedExportSet.has(varName),
         references,
@@ -9747,71 +9931,224 @@ var ModuleResolver = class _ModuleResolver {
 };
 
 // ../packages/analyzer/dist/sql-extractor.js
-function stripSqlComments(sql) {
+function sqlName(raw) {
+  const parts = [...raw.trim().matchAll(SEGMENT)].map((m) => {
+    const segment = m[0];
+    if (segment.startsWith('"'))
+      return segment.slice(1, -1).replaceAll('""', '"');
+    if (segment.startsWith("`"))
+      return segment.slice(1, -1).replaceAll("``", "`");
+    if (segment.startsWith("["))
+      return segment.slice(1, -1);
+    return segment;
+  });
+  const name = parts.at(-1) ?? raw.trim();
+  const schema = parts.length > 1 ? parts.at(-2) : void 0;
+  return {
+    name,
+    qualified: schema !== void 0,
+    ...schema && !DEFAULT_SCHEMAS.has(schema.toLowerCase()) ? { schema } : {}
+  };
+}
+function tableName(name) {
+  return name.schema ? `${name.schema}.${name.name}` : name.name;
+}
+function cleanSqlIdentifier(raw) {
+  return tableName(sqlName(raw));
+}
+function isDownMigrationFile(filePath) {
+  const base = filePath.slice(filePath.lastIndexOf("/") + 1);
+  return base === "down.sql" || base.endsWith(".down.sql");
+}
+function dollarOpen(sql, index) {
+  if (sql[index] !== "$")
+    return void 0;
+  if (index > 0 && /[A-Za-z0-9_]/.test(sql[index - 1] ?? ""))
+    return void 0;
+  if (sql[index + 1] === "$")
+    return { tag: "$$", end: index + 2 };
+  let end = index + 1;
+  if (!/[A-Za-z_]/.test(sql[end] ?? ""))
+    return void 0;
+  end += 1;
+  while (/[A-Za-z0-9_]/.test(sql[end] ?? ""))
+    end += 1;
+  if (sql[end] !== "$")
+    return void 0;
+  return { tag: sql.slice(index, end + 1), end: end + 1 };
+}
+function keywordAt(sql, index, word) {
+  if (index > 0 && /[A-Za-z0-9_]/.test(sql[index - 1] ?? ""))
+    return false;
+  if (sql.slice(index, index + word.length).toLowerCase() !== word.toLowerCase())
+    return false;
+  return !/[A-Za-z0-9_]/.test(sql[index + word.length] ?? "");
+}
+function escapeStringAt(sql, quote) {
+  const mark = sql[quote - 1];
+  if (mark !== "E" && mark !== "e")
+    return false;
+  return !/[A-Za-z0-9_]/.test(sql[quote - 2] ?? "");
+}
+function readString(sql, quote, escapes) {
+  let body = "";
+  let i = quote + 1;
+  while (i < sql.length) {
+    if (escapes && sql[i] === "\\" && i + 1 < sql.length) {
+      body += sql[i + 1] ?? "";
+      i += 2;
+      continue;
+    }
+    if (sql[i] === "'" && sql[i + 1] === "'") {
+      body += "'";
+      i += 2;
+      continue;
+    }
+    if (sql[i] === "'")
+      return { body, end: i + 1 };
+    body += sql[i] ?? "";
+    i += 1;
+  }
+  return { body, end: i };
+}
+function sqlForStatements(sql) {
   let out = "";
   let i = 0;
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
+  let forward = true;
+  let executedDollar;
+  let pendingDo = false;
+  let mysqlEscapes = false;
+  const write = (text, keep) => {
+    for (const ch of text)
+      out += keep && forward ? ch : ch === "\n" ? "\n" : " ";
+  };
+  const blankTo = (end) => {
+    write(sql.slice(i, end), false);
+    i = end;
+  };
   while (i < sql.length) {
     const ch = sql[i] ?? "";
     const next = sql[i + 1] ?? "";
-    if (!inDoubleQuote && ch === "'" && !inSingleQuote) {
-      inSingleQuote = true;
-      out += ch;
-      i += 1;
+    if (ch === "-" && next === "-" && /[\s]/.test(sql[i + 2] ?? "")) {
+      const nl = sql.indexOf("\n", i);
+      const end = nl === -1 ? sql.length : nl;
+      const marker = /^--\s*(?:migrate:(up|down)|\+goose\s+(up|down))\b/i.exec(sql.slice(i, end));
+      if (marker)
+        forward = (marker[1] ?? marker[2] ?? "").toLowerCase() !== "down";
+      blankTo(end);
       continue;
     }
-    if (inSingleQuote) {
-      out += ch;
-      if (ch === "'" && next === "'") {
-        out += next;
-        i += 2;
-        continue;
-      }
-      if (ch === "'") {
-        inSingleQuote = false;
-      }
-      i += 1;
+    if (ch === "#") {
+      const nl = sql.indexOf("\n", i);
+      blankTo(nl === -1 ? sql.length : nl);
       continue;
     }
-    if (!inSingleQuote && ch === '"' && !inDoubleQuote) {
-      inDoubleQuote = true;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (inDoubleQuote) {
-      out += ch;
-      if (ch === '"') {
-        inDoubleQuote = false;
+    if (ch === "[") {
+      let end = i + 1;
+      while (end < sql.length) {
+        if (sql[end] === "]" && sql[end + 1] === "]") {
+          end += 2;
+          continue;
+        }
+        if (sql[end] === "]") {
+          end += 1;
+          break;
+        }
+        end += 1;
       }
-      i += 1;
-      continue;
-    }
-    if (ch === "-" && next === "-") {
-      while (i < sql.length && sql[i] !== "\n") {
-        i += 1;
-      }
+      write(sql.slice(i, end), true);
+      i = end;
       continue;
     }
     if (ch === "/" && next === "*") {
+      let depth = 1;
+      write(sql.slice(i, i + 2), false);
       i += 2;
-      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) {
-        if (sql[i] === "\n")
-          out += "\n";
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth += 1;
+          write(sql.slice(i, i + 2), false);
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth -= 1;
+          write(sql.slice(i, i + 2), false);
+          i += 2;
+          continue;
+        }
+        write(sql[i] ?? "", false);
         i += 1;
       }
-      i += 2;
       continue;
     }
-    out += ch;
+    if (executedDollar && sql.startsWith(executedDollar, i) && (i === 0 || !/[A-Za-z0-9_]/.test(sql[i - 1] ?? ""))) {
+      blankTo(i + executedDollar.length);
+      executedDollar = void 0;
+      continue;
+    }
+    const dollar = dollarOpen(sql, i);
+    if (dollar) {
+      if (pendingDo) {
+        pendingDo = false;
+        executedDollar = dollar.tag;
+        blankTo(dollar.end);
+        continue;
+      }
+      const close = sql.indexOf(dollar.tag, dollar.end);
+      blankTo(close === -1 ? sql.length : close + dollar.tag.length);
+      continue;
+    }
+    if (ch === "'") {
+      const escapes = escapeStringAt(sql, i) || mysqlEscapes;
+      if (pendingDo) {
+        const body = readString(sql, i, escapes);
+        out += sqlForStatements(body.body);
+        i = body.end;
+        pendingDo = false;
+        continue;
+      }
+      const end = readString(sql, i, escapes).end;
+      blankTo(end);
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      const quote = ch;
+      let end = i + 1;
+      while (end < sql.length) {
+        if (sql[end] === quote && sql[end + 1] === quote) {
+          end += 2;
+          continue;
+        }
+        if (sql[end] === quote) {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      write(sql.slice(i, end), true);
+      if (quote === "`")
+        mysqlEscapes = true;
+      i = end;
+      continue;
+    }
+    if (!executedDollar && keywordAt(sql, i, "DO")) {
+      blankTo(i + 2);
+      pendingDo = true;
+      continue;
+    }
+    if (pendingDo && keywordAt(sql, i, "LANGUAGE")) {
+      i += "LANGUAGE".length;
+      while (/\s/.test(sql[i] ?? ""))
+        i += 1;
+      while (/[A-Za-z0-9_]/.test(sql[i] ?? ""))
+        i += 1;
+      continue;
+    }
+    write(ch, true);
     i += 1;
   }
   return out;
-}
-function cleanSqlIdentifier(raw) {
-  const parts = raw.trim().split(".").map((segment) => segment.trim().replace(/^[`"\[]|[`"\]]$/g, ""));
-  return parts[parts.length - 1] ?? raw.trim();
 }
 function countLinesUpTo2(text, index) {
   let line = 1;
@@ -9877,29 +10214,100 @@ function splitTopLevelCommas(body) {
   segments.push(body.slice(start));
   return segments;
 }
-var IDENT_PATTERN = `(?:["\`\\[]?[A-Za-z_][A-Za-z0-9_$]*["\`\\]]?(?:\\s*\\.\\s*["\`\\[]?[A-Za-z_][A-Za-z0-9_$]*["\`\\]]?)?)`;
-function extractSqlSchema(filePath, sourceText) {
-  const cleaned = stripSqlComments(sourceText);
-  const tables = [];
-  const foreignKeys = [];
-  const seenTableIds = /* @__PURE__ */ new Set();
+var SEGMENT_PATTERN = '(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)';
+var SEGMENT = new RegExp(SEGMENT_PATTERN, "g");
+var IDENT_PATTERN = `(?:${SEGMENT_PATTERN}(?:\\s*\\.\\s*${SEGMENT_PATTERN})?)`;
+var DEFAULT_SCHEMAS = /* @__PURE__ */ new Set(["public", "dbo"]);
+function extractSqlSchemas(files) {
+  const tables = /* @__PURE__ */ new Map();
+  const schemas = /* @__PURE__ */ new Map();
+  let foreignKeys = [];
+  for (const { filePath, sourceText } of files) {
+    if (isDownMigrationFile(filePath))
+      continue;
+    for (const statement of sqlStatements(sourceText)) {
+      switch (statement.kind) {
+        case "create": {
+          const sourceTableId = normalizeTableId(statement.table);
+          if (!tables.has(sourceTableId)) {
+            schemas.set(sourceTableId, statement.schema);
+            tables.set(sourceTableId, {
+              id: sourceTableId,
+              name: statement.table,
+              source: "sql",
+              filePath
+            });
+          }
+          for (const fk of statement.foreignKeys) {
+            const targetTableId = normalizeTableId(fk.target);
+            if (targetTableId !== sourceTableId) {
+              foreignKeys.push({ sourceTableId, targetTableId, symbol: fk.symbol, line: fk.line });
+            }
+          }
+          break;
+        }
+        case "foreignKey": {
+          const sourceTableId = normalizeTableId(statement.table);
+          const targetTableId = normalizeTableId(statement.target);
+          if (targetTableId !== sourceTableId) {
+            foreignKeys.push({
+              sourceTableId,
+              targetTableId,
+              symbol: statement.symbol,
+              line: statement.line
+            });
+          }
+          break;
+        }
+        case "drop": {
+          const dropped = new Set(statement.tables.map(normalizeTableId));
+          for (const id of dropped)
+            tables.delete(id);
+          foreignKeys = foreignKeys.filter((fk) => !dropped.has(fk.sourceTableId));
+          break;
+        }
+        case "rename": {
+          const fromId = normalizeTableId(statement.from);
+          const table = tables.get(fromId);
+          if (!table)
+            break;
+          const target = statement.to;
+          const name = tableName(target.qualified ? target : { ...target, schema: schemas.get(fromId) });
+          const toId = normalizeTableId(name);
+          tables.delete(fromId);
+          schemas.set(toId, target.qualified ? target.schema : schemas.get(fromId));
+          tables.set(toId, { ...table, id: toId, name });
+          foreignKeys = foreignKeys.flatMap((fk) => {
+            const moved = {
+              ...fk,
+              sourceTableId: fk.sourceTableId === fromId ? toId : fk.sourceTableId,
+              targetTableId: fk.targetTableId === fromId ? toId : fk.targetTableId
+            };
+            return moved.sourceTableId === moved.targetTableId ? [] : [moved];
+          });
+        }
+      }
+    }
+  }
+  return { tables: [...tables.values()], foreignKeys };
+}
+function sqlStatements(sourceText) {
+  const cleaned = sqlForStatements(sourceText);
+  const found = [];
   const createTableRegex = new RegExp(`\\bCREATE\\s+(?:(?:GLOBAL|LOCAL)\\s+)?(?:TEMP(?:ORARY)?\\s+|UNLOGGED\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT_PATTERN})\\s*\\(`, "gi");
   for (const match of cleaned.matchAll(createTableRegex)) {
     const rawTableName = match[1];
     const matchIndex = match.index;
     if (!rawTableName || matchIndex === void 0)
       continue;
-    const tableName = cleanSqlIdentifier(rawTableName);
-    const sourceTableId = normalizeTableId(tableName);
-    if (!seenTableIds.has(sourceTableId)) {
-      seenTableIds.add(sourceTableId);
-      tables.push({
-        id: sourceTableId,
-        name: tableName,
-        source: "sql",
-        filePath
-      });
-    }
+    const name = sqlName(rawTableName);
+    const statement = {
+      kind: "create",
+      table: tableName(name),
+      ...name.schema ? { schema: name.schema } : {},
+      foreignKeys: []
+    };
+    found.push({ index: matchIndex, statement });
     const openParenIdx = matchIndex + match[0].length - 1;
     const closeParenIdx = findMatchingParen(cleaned, openParenIdx);
     if (closeParenIdx === -1)
@@ -9914,33 +10322,21 @@ function extractSqlSchema(filePath, sourceText) {
       const fkRegex = new RegExp(`(?:CONSTRAINT\\s+${IDENT_PATTERN}\\s+)?FOREIGN\\s+KEY\\s*\\(([^)]+)\\)\\s*REFERENCES\\s+(${IDENT_PATTERN})`, "i");
       const fkMatch = trimmed.match(fkRegex);
       if (fkMatch?.[1] && fkMatch[2]) {
-        const fkCol = cleanSqlIdentifier(fkMatch[1].split(",")[0] ?? "fk");
-        const targetTable = cleanSqlIdentifier(fkMatch[2]);
-        const targetTableId = normalizeTableId(targetTable);
-        if (targetTableId !== sourceTableId) {
-          foreignKeys.push({
-            sourceTableId,
-            targetTableId,
-            symbol: fkCol,
-            line: baseLine
-          });
-        }
+        statement.foreignKeys.push({
+          target: cleanSqlIdentifier(fkMatch[2]),
+          symbol: cleanSqlIdentifier(fkMatch[1].split(",")[0] ?? "fk"),
+          line: baseLine
+        });
         continue;
       }
       const inlineRefRegex = new RegExp(`^(${IDENT_PATTERN})\\s+[\\s\\S]*?\\bREFERENCES\\s+(${IDENT_PATTERN})`, "i");
       const inlineMatch = trimmed.match(inlineRefRegex);
       if (inlineMatch?.[1] && inlineMatch[2]) {
-        const colName = cleanSqlIdentifier(inlineMatch[1]);
-        const targetTable = cleanSqlIdentifier(inlineMatch[2]);
-        const targetTableId = normalizeTableId(targetTable);
-        if (targetTableId !== sourceTableId) {
-          foreignKeys.push({
-            sourceTableId,
-            targetTableId,
-            symbol: colName,
-            line: baseLine
-          });
-        }
+        statement.foreignKeys.push({
+          target: cleanSqlIdentifier(inlineMatch[2]),
+          symbol: cleanSqlIdentifier(inlineMatch[1]),
+          line: baseLine
+        });
       }
     }
   }
@@ -9952,22 +10348,77 @@ function extractSqlSchema(filePath, sourceText) {
     const matchIndex = match.index;
     if (!rawSource || !rawCol || !rawTarget || matchIndex === void 0)
       continue;
-    const sourceTableId = normalizeTableId(cleanSqlIdentifier(rawSource));
-    const targetTableId = normalizeTableId(cleanSqlIdentifier(rawTarget));
-    if (targetTableId !== sourceTableId) {
-      foreignKeys.push({
-        sourceTableId,
-        targetTableId,
+    found.push({
+      index: matchIndex,
+      statement: {
+        kind: "foreignKey",
+        table: cleanSqlIdentifier(rawSource),
+        target: cleanSqlIdentifier(rawTarget),
         symbol: cleanSqlIdentifier(rawCol.split(",")[0] ?? "fk"),
         line: countLinesUpTo2(cleaned, matchIndex)
+      }
+    });
+  }
+  const dropRegex = new RegExp(`\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(${IDENT_PATTERN}(?:\\s*,\\s*${IDENT_PATTERN})*)`, "gi");
+  for (const match of cleaned.matchAll(dropRegex)) {
+    if (!match[1] || match.index === void 0)
+      continue;
+    const names = [...match[1].matchAll(new RegExp(IDENT_PATTERN, "g"))].map((m) => cleanSqlIdentifier(m[0]));
+    found.push({ index: match.index, statement: { kind: "drop", tables: names } });
+  }
+  const alterRenameRegex = new RegExp(`\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${IDENT_PATTERN})\\s+RENAME\\s+(?:TO|AS)\\s+(${IDENT_PATTERN})`, "gi");
+  for (const match of cleaned.matchAll(alterRenameRegex)) {
+    if (!match[1] || !match[2] || match.index === void 0)
+      continue;
+    found.push({
+      index: match.index,
+      statement: {
+        kind: "rename",
+        from: cleanSqlIdentifier(match[1]),
+        to: sqlName(match[2])
+      }
+    });
+  }
+  const pair = `(${IDENT_PATTERN})\\s+TO\\s+(${IDENT_PATTERN})`;
+  const pairs = `${IDENT_PATTERN}\\s+TO\\s+${IDENT_PATTERN}`;
+  const renameTableRegex = new RegExp(`\\bRENAME\\s+TABLE\\s+(${pairs}(?:\\s*,\\s*${pairs})*)`, "gi");
+  for (const match of cleaned.matchAll(renameTableRegex)) {
+    if (!match[1] || match.index === void 0)
+      continue;
+    for (const [, from, to] of match[1].matchAll(new RegExp(pair, "gi"))) {
+      if (!from || !to)
+        continue;
+      found.push({
+        index: match.index,
+        statement: { kind: "rename", from: cleanSqlIdentifier(from), to: sqlName(to) }
       });
     }
   }
-  return { tables, foreignKeys };
+  return found.sort((a, b) => a.index - b.index).map((entry) => entry.statement);
 }
 
 // ../packages/analyzer/dist/analyze.js
 var ANALYZER_VERSION = package_default.version;
+function leadingVersion(segment) {
+  const match = /^(\d+)/.exec(segment);
+  return match?.[1] ? BigInt(match[1]) : void 0;
+}
+function compareSqlMigrationOrder(a, b) {
+  const left = a.split("/");
+  const right = b.split("/");
+  const count = Math.max(left.length, right.length);
+  for (let i = 0; i < count; i += 1) {
+    const x = left[i] ?? "";
+    const y = right[i] ?? "";
+    const xn = leadingVersion(x);
+    const yn = leadingVersion(y);
+    if (xn !== void 0 && yn !== void 0 && xn !== yn)
+      return xn < yn ? -1 : 1;
+    if (x !== y)
+      return x < y ? -1 : 1;
+  }
+  return 0;
+}
 var LIVE_SECRET_GUARD = /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 function addEdge(edges, params) {
   if (params.source === params.target)
@@ -10074,25 +10525,27 @@ async function analyzeRepositoryWithCoverage(options) {
   const allForeignKeys = [];
   const prismaDelegateToTableId = /* @__PURE__ */ new Map();
   const generatedEntries = /* @__PURE__ */ new Set();
+  const prismaSources = [];
   for (const prismaRel of scanned.prismaFiles) {
     const content = await readSource(prismaRel);
     if (content === void 0)
       continue;
-    const prismaResult = extractPrismaSchema(prismaRel, content);
-    for (const entry of prismaResult.clientEntries)
-      generatedEntries.add(entry);
-    for (const table of prismaResult.tables) {
-      if (table.modelName) {
-        const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
-        const previous = prismaDelegateToTableId.get(delegate);
-        prismaDelegateToTableId.set(delegate, previous === void 0 || previous === table.id ? table.id : null);
-      }
-      if (!allTables.has(table.id)) {
-        allTables.set(table.id, table);
-      }
-    }
-    allForeignKeys.push(...prismaResult.foreignKeys);
+    prismaSources.push({ filePath: prismaRel, sourceText: content });
   }
+  const prismaResult = extractPrismaSchemas(prismaSources);
+  for (const entry of prismaResult.clientEntries)
+    generatedEntries.add(entry);
+  for (const table of prismaResult.tables) {
+    if (table.modelName) {
+      const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
+      const previous = prismaDelegateToTableId.get(delegate);
+      prismaDelegateToTableId.set(delegate, previous === void 0 || previous === table.id ? table.id : null);
+    }
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...prismaResult.foreignKeys);
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
   const externalReExports = /* @__PURE__ */ new Map();
   const externalStarExports = /* @__PURE__ */ new Map();
@@ -10172,18 +10625,21 @@ async function analyzeRepositoryWithCoverage(options) {
     }
   }
   allForeignKeys.push(...drizzleResult.foreignKeys);
+  const sqlSources = [];
   for (const sqlRel of scanned.sqlFiles) {
     const content = await readSource(sqlRel);
     if (content === void 0)
       continue;
-    const sqlResult = extractSqlSchema(sqlRel, content);
-    for (const table of sqlResult.tables) {
-      if (!allTables.has(table.id)) {
-        allTables.set(table.id, table);
-      }
-    }
-    allForeignKeys.push(...sqlResult.foreignKeys);
+    sqlSources.push({ filePath: sqlRel, sourceText: content });
   }
+  sqlSources.sort((a, b) => compareSqlMigrationOrder(a.filePath, b.filePath));
+  const sqlResult = extractSqlSchemas(sqlSources);
+  for (const table of sqlResult.tables) {
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...sqlResult.foreignKeys);
   const nodeMap = /* @__PURE__ */ new Map();
   const apiRoutes = [];
   const serverActionFileSet = /* @__PURE__ */ new Set();
@@ -10281,19 +10737,35 @@ async function analyzeRepositoryWithCoverage(options) {
         model = member.slice(1);
       }
       const client = isPrismaClient(origin);
-      const table = prismaDelegateToTableId.get(model);
-      if (client || origin && isDrizzleRelationalRoot(origin) || prismaDelegateToTableId.has(model))
+      const relational = origin !== void 0 && isDrizzleRelationalRoot(origin);
+      const relationalTables = origin && relational ? databaseOrigins.relationalTables(origin, model) : [];
+      const table = client ? prismaDelegateToTableId.get(model) : void 0;
+      if (client || relational || prismaDelegateToTableId.has(model))
         possible.add(call.start);
-      if (client && table) {
+      if (table) {
+        const symbol = call.operation ? `${model}.${call.operation}` : model;
+        if (!LIVE_SECRET_GUARD.test(symbol)) {
+          linked.add(call.start);
+          addEdge(edges, {
+            source: sourceNodeId,
+            target: table,
+            kind: "db_query",
+            confidence: origin?.conditional ? "inferred" : "deterministic",
+            symbol,
+            line: call.line
+          });
+        }
+      }
+      for (const relationalTable of relationalTables) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
         if (LIVE_SECRET_GUARD.test(symbol))
           continue;
         linked.add(call.start);
         addEdge(edges, {
           source: sourceNodeId,
-          target: table,
+          target: relationalTable.source,
           kind: "db_query",
-          confidence: origin?.conditional ? "inferred" : "deterministic",
+          confidence: origin?.conditional || relationalTable.conditional ? "inferred" : "deterministic",
           symbol,
           line: call.line
         });

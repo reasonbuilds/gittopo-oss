@@ -281,10 +281,12 @@ async function uploadMap(
           `GitTopo returned an upload redirect (HTTP ${response.status}). The Action did not follow it.`,
         );
       }
-      if (response.status === 431 && options.workspaceToken) {
+      // 431 is RFC 6585's "Request Header Fields Too Large". Vercel, which hosts gittopo.com, lists
+      // REQUEST_HEADER_TOO_LARGE as HTTP 494: https://vercel.com/docs/errors
+      if ((response.status === 431 || response.status === 494) && options.workspaceToken) {
         await response.body?.cancel();
         throw new ActionUploadError(
-          "GitTopo refused the upload with HTTP 431 because the request headers were too large. The workspace-token input is too long to send. Nothing from it is shown.",
+          `GitTopo refused the upload with HTTP ${response.status}, which means the request headers were too large. The workspace-token input has ${options.workspaceToken.length} characters and may be the cause. Nothing from it is shown.`,
         );
       }
       if (!response.ok) {

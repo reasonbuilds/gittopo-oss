@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -323,20 +324,81 @@ it.each([
   expect(result.stderr).not.toContain(reason.split(" ")[1]);
 });
 
-it("turns a refused oversized header into a plain message that names the token", async () => {
+it("turns a refused oversized header into a plain message that says what is known", async () => {
   const long = "a".repeat(40_000);
   const result = await upload({ env: tokenEnv(long) });
   expect("code" in result ? result.code : 0).toBe(1);
   expect(result.stderr).toContain(
-    "::error::GitTopo refused the upload with HTTP 431 because the request headers were too large. The workspace-token input is too long to send. Nothing from it is shown.\n",
+    "::error::GitTopo refused the upload with HTTP 431, which means the request headers were too large. The workspace-token input has 40000 characters and may be the cause. Nothing from it is shown.\n",
   );
   expect(result.stderr).not.toContain("aaaaaaaaaa");
   expect(result.summary).not.toContain("aaaaaaaaaa");
   expect(result.output).toContain("cycle-count=1\nrisk-level=unknown\n");
 });
 
-it("keeps the plain HTTP 431 message when no workspace token was sent", async () => {
-  const result = await upload({ status: 431 });
-  expect(result.stderr).toContain("::error::GitTopo upload failed with HTTP 431");
-  expect(result.stderr).not.toContain("workspace-token");
+it.each([431, 494])(
+  "does not blame a short workspace token for HTTP %i, and prints none of it",
+  async (status) => {
+    const result = await upload({ status, reason: "Request Header Too Large", env: tokenEnv() });
+    expect(result.posts).toBe(1);
+    expect(result.stderr).toContain(
+      `::error::GitTopo refused the upload with HTTP ${status}, which means the request headers were too large. The workspace-token input has ${TOKEN.length} characters and may be the cause. Nothing from it is shown.\n`,
+    );
+    expect(result.stderr).not.toContain(TOKEN);
+    expect(result.stderr).not.toContain("too long to send");
+  },
+);
+
+it.each([400, 413])(
+  "keeps the usual message for HTTP %i with a workspace token",
+  async (status) => {
+    const result = await upload({
+      status,
+      reason: "Request Header Or Cookie Too Large",
+      env: tokenEnv(),
+    });
+    expect(result.stderr).toContain(
+      `::error::GitTopo upload failed with HTTP ${status}: Request Header Or Cookie Too Large\n`,
+    );
+  },
+);
+
+it.each([431, 494])(
+  "keeps the usual HTTP %i message when no workspace token was sent",
+  async (status) => {
+    const result = await upload({ status });
+    expect(result.stderr).toContain(`::error::GitTopo upload failed with HTTP ${status}`);
+    expect(result.stderr).not.toContain("workspace-token");
+  },
+);
+
+it("prints the mask line before anything else on stdout or stderr", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-order-"));
+  cleanups.push(() => rm(tmp, { recursive: true, force: true }));
+  const event = path.join(tmp, "event.json");
+  await writeFile(
+    event,
+    JSON.stringify({ repository: { full_name: "acme/demo", default_branch: "main" } }),
+  );
+  const log = path.join(tmp, "log");
+  const fd = openSync(log, "w");
+  try {
+    execFileSync(process.execPath, [entry], {
+      cwd: fixture,
+      stdio: ["ignore", fd, fd],
+      env: {
+        ...tokenEnv(),
+        INPUT_DRY_RUN: "true",
+        GITHUB_REPOSITORY: "acme/demo",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_EVENT_PATH: event,
+        PATH: process.env.PATH ?? "",
+      },
+    });
+  } finally {
+    closeSync(fd);
+  }
+  const lines = (await readFile(log, "utf8")).split("\n");
+  expect(lines[0]).toBe(`::add-mask::${TOKEN}`);
+  expect(lines.length).toBeGreaterThan(2);
 });

@@ -21,6 +21,10 @@ function readInput(env: NodeJS.ProcessEnv, name: string, edges?: RegExp): string
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function readWorkspaceToken(env: NodeJS.ProcessEnv): string | undefined {
+  return readInput(env, "workspace-token", /^ +| +$/g);
+}
+
 function parseBoolInput(value: string | undefined, defaultValue: boolean): boolean {
   if (value === undefined) return defaultValue;
   const lower = value.toLowerCase();
@@ -38,7 +42,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
-  const workspaceToken = readInput(env, "workspace-token", /^ +| +$/g);
+  const workspaceToken = readWorkspaceToken(env);
 
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
@@ -81,13 +85,15 @@ export async function runMain(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl?: typeof fetch,
 ): Promise<ZeroTrustActionResult> {
-  const options = readActionOptionsFromEnv(env);
-  if (options.workspaceToken && isSendableWorkspaceToken(options.workspaceToken)) {
-    process.stdout.write(`::add-mask::${escapeCommandData(options.workspaceToken)}\n`);
+  const inputs = { ...env };
+  const workspaceToken = readWorkspaceToken(inputs);
+  if (workspaceToken && isSendableWorkspaceToken(workspaceToken)) {
+    process.stdout.write(`::add-mask::${escapeCommandData(workspaceToken)}\n`);
   }
   for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
     Reflect.deleteProperty(process.env, key);
   }
+  const options = readActionOptionsFromEnv(inputs);
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {
       warning:

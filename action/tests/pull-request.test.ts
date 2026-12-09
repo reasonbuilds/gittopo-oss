@@ -268,3 +268,45 @@ try {
     expect(childEnv.INPUT_DRY_RUN).toBe("true");
   }
 });
+
+it.each(["push", "schedule", "pull_request"])(
+  "no program the Action starts gets the workspace token on a %s event with GitHub's event shape",
+  async (eventName) => {
+    const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+    const env = await history(true);
+    const repository = {
+      full_name: "acme/demo",
+      default_branch: "main",
+      visibility: "private",
+    };
+    await writeFile(
+      env.GITHUB_EVENT_PATH,
+      JSON.stringify({
+        ...JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8")),
+        repository,
+      }),
+    );
+    const dump = path.join(path.dirname(env.GITHUB_EVENT_PATH), "children.jsonl");
+    await promisify(execFile)(process.execPath, [entry], {
+      env: {
+        ...env,
+        GITHUB_REPOSITORY: "acme/demo",
+        GITHUB_EVENT_NAME: eventName,
+        GITHUB_REF: "refs/heads/main",
+        NODE_OPTIONS: `--require=${path.resolve(import.meta.dirname, "record-children.cjs")}`,
+        CHILD_DUMP: dump,
+        PATH: process.env.PATH ?? "",
+        "INPUT_WORKSPACE-TOKEN": token,
+      },
+    });
+    const children = (await readFile(dump, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { file: string; args: string[]; env: string[] });
+    expect(children.some((child) => child.args.includes("check-ref-format"))).toBe(true);
+    for (const child of children) {
+      expect(child.env.join("\n")).not.toContain(token);
+      expect(child.env.some((pair) => pair.startsWith("INPUT_WORKSPACE"))).toBe(false);
+    }
+  },
+);

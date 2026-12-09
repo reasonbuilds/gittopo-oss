@@ -8108,10 +8108,10 @@ async function uploadMap(options, prepared, apiUrl) {
           `GitTopo returned an upload redirect (HTTP ${response.status}). The Action did not follow it.`
         );
       }
-      if (response.status === 431 && options.workspaceToken) {
+      if ((response.status === 431 || response.status === 494) && options.workspaceToken) {
         await response.body?.cancel();
         throw new ActionUploadError(
-          "GitTopo refused the upload with HTTP 431 because the request headers were too large. The workspace-token input is too long to send. Nothing from it is shown."
+          `GitTopo refused the upload with HTTP ${response.status}, which means the request headers were too large. The workspace-token input has ${options.workspaceToken.length} characters and may be the cause. Nothing from it is shown.`
         );
       }
       if (!response.ok) {
@@ -8268,6 +8268,9 @@ function readInput(env, name, edges) {
   const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : void 0;
 }
+function readWorkspaceToken(env) {
+  return readInput(env, "workspace-token", /^ +| +$/g);
+}
 function parseBoolInput(value, defaultValue) {
   if (value === void 0) return defaultValue;
   const lower = value.toLowerCase();
@@ -8284,7 +8287,7 @@ function readActionOptionsFromEnv(env) {
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
-  const workspaceToken = readInput(env, "workspace-token", /^ +| +$/g);
+  const workspaceToken = readWorkspaceToken(env);
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
@@ -8320,14 +8323,16 @@ function readActionOptionsFromEnv(env) {
   };
 }
 async function runMain(env = process.env, fetchImpl) {
-  const options = readActionOptionsFromEnv(env);
-  if (options.workspaceToken && isSendableWorkspaceToken(options.workspaceToken)) {
-    process.stdout.write(`::add-mask::${escapeCommandData(options.workspaceToken)}
+  const inputs = { ...env };
+  const workspaceToken = readWorkspaceToken(inputs);
+  if (workspaceToken && isSendableWorkspaceToken(workspaceToken)) {
+    process.stdout.write(`::add-mask::${escapeCommandData(workspaceToken)}
 `);
   }
   for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
     Reflect.deleteProperty(process.env, key);
   }
+  const options = readActionOptionsFromEnv(inputs);
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {
       warning: "Pull request risk is unknown because pull_request_target describes the base branch. Use the pull_request event to analyze the proposed changes.",

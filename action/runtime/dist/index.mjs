@@ -5776,19 +5776,81 @@ function buildDomains(nodes) {
 }
 
 // ../packages/analyzer/dist/database-client.js
+var tracing = false;
+var traceSteps = 0;
+var idleShortReuses = 0;
 var DatabaseOrigins = class {
   modules;
   resolver;
   generatedEntries;
   cache = /* @__PURE__ */ new Map();
   empty = /* @__PURE__ */ new Map();
+  emptySeen = /* @__PURE__ */ new Set();
   importedArguments = /* @__PURE__ */ new Map();
   ids = /* @__PURE__ */ new WeakMap();
   nextId = 0;
+  memo = /* @__PURE__ */ new Map();
+  working = /* @__PURE__ */ new Set();
+  memoEnabled = true;
+  cuts;
+  sawCut = false;
+  paramIds = /* @__PURE__ */ new WeakMap();
+  nextParams = 1;
+  internedParams = /* @__PURE__ */ new Map();
+  seenIds = /* @__PURE__ */ new WeakMap();
+  consedSeen = /* @__PURE__ */ new Map();
+  nextSeen = 1;
   id(ref) {
     const id = this.ids.get(ref) ?? this.nextId++;
     this.ids.set(ref, id);
     return id;
+  }
+  paramsIdentity(params) {
+    if (params === this.empty || params.size === 0)
+      return 0;
+    const known = this.paramIds.get(params);
+    if (known !== void 0)
+      return known;
+    const id = this.nextParams++;
+    this.paramIds.set(params, id);
+    return id;
+  }
+  argumentKey(arg) {
+    return arg ? `${arg.file}\0${this.id(arg.ref)}\0${this.paramsIdentity(arg.params)}` : "-";
+  }
+  bindParams(base, bindings) {
+    const key = `${this.paramsIdentity(base)}\0${bindings.map(([id, arg]) => `${id}:${this.argumentKey(arg)}`).join(",")}`;
+    const hit = this.internedParams.get(key);
+    if (hit)
+      return hit;
+    const nested = new Map(base);
+    for (const [id, arg] of bindings)
+      nested.set(id, arg);
+    this.internedParams.set(key, nested);
+    this.paramIds.set(nested, this.nextParams++);
+    return nested;
+  }
+  seenIdentity(seen) {
+    if (seen.size === 0)
+      return 0;
+    const known = this.seenIds.get(seen);
+    if (known !== void 0)
+      return known;
+    const id = this.nextSeen++;
+    this.seenIds.set(seen, id);
+    return id;
+  }
+  withSeen(seen, key) {
+    const token = typeof key === "string" ? key : `ref:${this.id(key)}`;
+    const cacheKey = `${this.seenIdentity(seen)}\0${token}`;
+    const hit = this.consedSeen.get(cacheKey);
+    if (hit)
+      return hit;
+    const next = new Set(seen);
+    next.add(key);
+    this.seenIds.set(next, this.nextSeen++);
+    this.consedSeen.set(cacheKey, next);
+    return next;
   }
   constructor(modules, resolver, generatedEntries) {
     this.modules = modules;
@@ -5796,9 +5858,10 @@ var DatabaseOrigins = class {
     this.generatedEntries = generatedEntries;
   }
   connectImportedCalls() {
+    this.memoEnabled = false;
     for (const [file, mod] of this.modules) {
       for (const call of mod.importedDatabaseCalls) {
-        const targets = this.evaluate(file, call.callee, this.empty, /* @__PURE__ */ new Set());
+        const targets = this.evaluate(file, call.callee, this.empty, this.emptySeen);
         for (const target of targets) {
           if (target.pending || target.kind !== "closure" || target.ref.kind !== "function" || target.file === file)
             continue;
@@ -5815,11 +5878,88 @@ var DatabaseOrigins = class {
       }
     }
     this.cache.clear();
+    this.memo.clear();
+    this.working.clear();
+    this.memoEnabled = true;
   }
   resolve(file, ref, accept) {
-    return this.evaluate(file, ref, this.empty, /* @__PURE__ */ new Set()).find((value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && (!accept || accept(value)));
+    const acceptOrigin = (value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && (!accept || accept(value));
+    this.sawCut = false;
+    const found = () => this.evaluate(file, ref, this.empty, this.emptySeen).find(acceptOrigin);
+    const first = found();
+    if (first || !this.sawCut || !this.dropIncomplete())
+      return first;
+    this.sawCut = false;
+    return found();
+  }
+  dropIncomplete() {
+    let dropped = false;
+    for (const [key, saved] of this.memo) {
+      if (!saved.complete) {
+        this.memo.delete(key);
+        dropped = true;
+      }
+    }
+    return dropped;
+  }
+  valueKey(value) {
+    const flags = `${value.conditional ? 1 : 0}${value.pending ? 1 : 0}`;
+    if (value.kind === "closure")
+      return `c${flags}\0${this.id(value.ref)}\0${value.file}\0${this.paramsIdentity(value.params)}`;
+    if (value.kind === "namespace")
+      return `n${flags}\0${value.file}\0${value.specifier}`;
+    return `o${flags}\0${value.kind}\0${value.source}\0${value.name}\0${value.steps.join("\0")}`;
+  }
+  distinct(values) {
+    if (values.length < 2)
+      return values;
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const value of values) {
+      const key = this.valueKey(value);
+      if (seen.has(key))
+        continue;
+      seen.add(key);
+      out.push(value);
+    }
+    return out.length === values.length ? values : out;
   }
   evaluate(file, ref, params, seen) {
+    if (!this.memoEnabled)
+      return this.distinct(this.evaluateOnce(file, ref, params, seen));
+    const key = `${file}\0${this.id(ref)}\0${this.paramsIdentity(params)}`;
+    const hit = this.memo.get(key);
+    if (hit && (hit.complete || this.working.size > 0)) {
+      if (!hit.complete) {
+        if (this.working.size === 0)
+          idleShortReuses++;
+        this.sawCut = true;
+        this.cuts?.add(key);
+      }
+      return hit.values;
+    }
+    if (this.working.has(key)) {
+      this.sawCut = true;
+      this.cuts?.add(key);
+      return [];
+    }
+    this.working.add(key);
+    const mine = /* @__PURE__ */ new Set();
+    const parent = this.cuts;
+    this.cuts = mine;
+    const result = this.distinct(this.evaluateOnce(file, ref, params, seen));
+    this.cuts = parent;
+    this.working.delete(key);
+    const complete = mine.size === 0;
+    this.memo.set(key, { values: result, complete });
+    if (!complete)
+      for (const cut of mine)
+        parent?.add(cut);
+    return result;
+  }
+  evaluateOnce(file, ref, params, seen) {
+    if (tracing)
+      traceSteps++;
     if ("specifier" in ref) {
       if (ref.localTable)
         return [{ kind: "table", source: ref.localTable, name: ref.name, steps: [] }];
@@ -5845,7 +5985,7 @@ var DatabaseOrigins = class {
         if (params.has(ref.id) || seen.has(key))
           return [];
         const args = this.modules.get(file)?.databaseArguments.get(ref.id) ?? [];
-        const path10 = new Set(seen).add(key);
+        const path10 = this.withSeen(seen, key);
         const local = args.flatMap((arg) => this.evaluate(file, arg, this.empty, path10));
         const remote = this.importedArguments.get(key) ?? [];
         return local.concat(remote.flatMap((arg) => this.evaluate(arg.file, arg.ref, arg.params, path10).map((v) => ({
@@ -5884,21 +6024,18 @@ var DatabaseOrigins = class {
           } else if (ref.kind === "member" && base.ref.kind === "record") {
             const field = base.ref.fields.get(ref.name);
             const key = `field:${this.id(base.ref)}:${ref.name}`;
-            results = field && !seen.has(key) ? this.evaluate(base.file, field, base.params, new Set(seen).add(key)) : [];
+            results = field && !seen.has(key) ? this.evaluate(base.file, field, base.params, this.withSeen(seen, key)) : [];
           } else if (ref.kind === "invoke" && !ref.construct && base.ref.kind === "function" && base.ref.result) {
-            const nested = new Map(base.params);
-            for (const [index, parameter] of base.ref.params.entries()) {
+            const nested = this.bindParams(base.params, base.ref.params.map((parameter, index) => {
               const arg = ref.args[index];
-              nested.set(parameter, arg && { file, ref: arg, params });
-            }
+              return [parameter, arg ? { file, ref: arg, params } : void 0];
+            }));
             const key = `call:${this.id(ref)}:${this.id(base.ref)}`;
             if (seen.has(key))
               return [];
-            seen.add(key);
-            results = this.evaluate(base.file, base.ref.result, nested, seen);
+            results = this.evaluate(base.file, base.ref.result, nested, this.withSeen(seen, key));
             if (base.ref.async)
               results = results.map((v) => ({ ...v, pending: true }));
-            seen.delete(key);
           } else
             results = [];
           return base.conditional ? results.map((v) => ({ ...v, conditional: true })) : results;
@@ -5925,7 +6062,7 @@ var DatabaseOrigins = class {
       const next = result.args.findIndex((arg) => arg && "kind" in arg && arg.kind === "parameter" && arg.id === parameter);
       if (next < 0)
         return [];
-      const matches = this.callback(base.file, result.callee, next, base.params, new Set(seen).add(base.ref));
+      const matches = this.callback(base.file, result.callee, next, base.params, this.withSeen(seen, base.ref));
       return matches.map((v) => ({ ...v, conditional: true }));
     });
   }
@@ -5962,7 +6099,7 @@ var DatabaseOrigins = class {
     const mod = this.modules.get(file);
     if (!mod)
       return [];
-    const path10 = new Set(seen).add(key);
+    const path10 = this.withSeen(seen, key);
     const local = mod.databaseExports.get(name);
     const named = mod.reExports.find((r) => r.exportedName === name);
     let origin = [];

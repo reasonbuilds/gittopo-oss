@@ -68,6 +68,14 @@ export interface ScannedRepository {
   skippedFolders: number;
   /** Folders skipped because a .gitignore file lists them, not because of a fixed tool-folder name. */
   ignoredFolders: string[];
+  /** Folders whose listing could not be opened. */
+  unreadableFolders: string[];
+  /** tsconfig.json files the scan could not open. Only names already in a directory listing are opened. */
+  unreadableTsconfigs: string[];
+  /** Directories whose tsconfig.json opened. Used so later lookups do not stat every folder again. */
+  readableTsconfigDirs: string[];
+  /** How many tsconfig.json files this scan tried to open. A missing name is not an attempt. */
+  tsconfigOpenAttempts: number;
   /** Files and symbolic links listed in a .gitignore file. */
   ignoredFiles: number;
   /** Symbolic links, which are not followed because a link can lead back into its own folder without end. */
@@ -77,6 +85,30 @@ export interface ScannedRepository {
    * declaration files. package.json, tsconfig.json and .gitignore files are read and not counted.
    */
   otherTypeFiles: number;
+}
+
+export class UnreadableIgnoreFileError extends Error {
+  readonly filePath: string;
+
+  constructor(filePath: string) {
+    super(
+      `Cannot read ${filePath}. The ignore rules are unknown, so this run stopped and wrote no map.`,
+    );
+    this.name = "UnreadableIgnoreFileError";
+    this.filePath = filePath;
+  }
+}
+
+function isOpenError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return (
+    code === "EACCES" ||
+    code === "EPERM" ||
+    code === "EIO" ||
+    code === "ELOOP" ||
+    code === "EISDIR" ||
+    code === "ENOTDIR"
+  );
 }
 
 function compareLex(a: string, b: string): number {
@@ -129,17 +161,45 @@ export async function scanRepositoryFiles(
 
   let skippedFolders = 0;
   const ignoredFolders: string[] = [];
+  const unreadableFolders: string[] = [];
+  const unreadableTsconfigs: string[] = [];
+  const readableTsconfigDirs: string[] = [];
+  let tsconfigOpenAttempts = 0;
   let ignoredFiles = 0;
   let skippedLinks = 0;
   let otherTypeFiles = 0;
 
   async function readRules(currentDir: string, relDir: string): Promise<GitignoreRule[]> {
-    const content = await readFile(path.join(currentDir, ".gitignore"), "utf8").catch(() => "");
-    return parseGitignore(content, relDir);
+    const relFile = relDir === "" ? ".gitignore" : `${relDir}/.gitignore`;
+    try {
+      const content = await readFile(path.join(currentDir, ".gitignore"), "utf8");
+      return parseGitignore(content, relDir);
+    } catch (err) {
+      if (isOpenError(err)) throw new UnreadableIgnoreFileError(relFile);
+      throw err;
+    }
+  }
+
+  async function noteTsconfig(fullPath: string, rel: string, relDir: string): Promise<void> {
+    tsconfigOpenAttempts++;
+    try {
+      await readFile(fullPath);
+      readableTsconfigDirs.push(relDir === "" ? "." : relDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      if (isOpenError(err)) unreadableTsconfigs.push(rel);
+      else throw err;
+    }
   }
 
   async function walk(currentDir: string, inheritedRules: GitignoreRule[]): Promise<void> {
-    const entries = await readdir(currentDir, { withFileTypes: true });
+    const entries = await readdir(currentDir, { withFileTypes: true }).catch((err: unknown) => {
+      if (!isOpenError(err)) throw err;
+      const rel = toPosixPath(path.relative(resolvedRoot, currentDir));
+      unreadableFolders.push(rel === "" ? "." : rel);
+      return undefined;
+    });
+    if (!entries) return;
     entries.sort((a, b) => compareLex(a.name, b.name));
     const relDir = toPosixPath(path.relative(resolvedRoot, currentDir));
     const hasGitignore = entries.some((e) => e.name === ".gitignore" && e.isFile());
@@ -167,6 +227,10 @@ export async function scanRepositoryFiles(
       if (isIgnored(rules, rel, false)) {
         ignoredFiles++;
         continue;
+      }
+
+      if (entry.name === "tsconfig.json") {
+        await noteTsconfig(fullPath, rel, relDir);
       }
 
       if (entry.isSymbolicLink()) {
@@ -218,6 +282,10 @@ export async function scanRepositoryFiles(
     droppedCodeFiles,
     skippedFolders,
     ignoredFolders: ignoredFolders.sort(compareLex),
+    unreadableFolders: unreadableFolders.sort(compareLex),
+    unreadableTsconfigs: unreadableTsconfigs.sort(compareLex),
+    readableTsconfigDirs,
+    tsconfigOpenAttempts,
     ignoredFiles,
     skippedLinks,
     otherTypeFiles,

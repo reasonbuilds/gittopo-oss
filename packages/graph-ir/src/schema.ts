@@ -137,6 +137,8 @@ export const GraphStatsSchema = z
     otherTypeFiles: z.number().int().positive().safe().optional(),
     unparsedFiles: z.number().int().positive().safe().optional(),
     unreadableFiles: z.number().int().positive().safe().optional(),
+    unreadableFolders: z.number().int().positive().safe().optional(),
+    unreadablePackageJsons: z.number().int().positive().safe().optional(),
     unreadableTsconfigs: z.number().int().positive().safe().optional(),
     unmatchedPackages: z.number().int().positive().safe().optional(),
     stoppedChains: z.number().int().positive().safe().optional(),
@@ -181,6 +183,10 @@ export interface RunCoverage {
   unparsedFiles: string[];
   /** Source files the run could not open. */
   unreadableFiles: string[];
+  /** Folders whose listing could not be opened. */
+  unreadableFolders: string[];
+  /** package.json files the run could not open. The package name is not used. */
+  unreadablePackageJsons: string[];
   /** tsconfig.json files that could not be read; imports there were found by plain file lookup. */
   unreadableTsconfigs: string[];
   /** Outside packages imported at run time that match no known service, so they get no link. */
@@ -202,6 +208,8 @@ export type RunCoverageCounts = {
   otherTypeFiles: number;
   unparsedFiles: number;
   unreadableFiles: number;
+  unreadableFolders: number;
+  unreadablePackageJsons: number;
   unreadableTsconfigs: number;
   unmatchedPackages: number;
   stoppedChains: number;
@@ -215,6 +223,8 @@ export function runCoverageCounts(coverage: RunCoverage): RunCoverageCounts {
     otherTypeFiles: coverage.otherTypeFiles,
     unparsedFiles: coverage.unparsedFiles.length,
     unreadableFiles: coverage.unreadableFiles.length,
+    unreadableFolders: coverage.unreadableFolders.length,
+    unreadablePackageJsons: coverage.unreadablePackageJsons.length,
     unreadableTsconfigs: coverage.unreadableTsconfigs.length,
     unmatchedPackages: coverage.unmatchedPackages.length,
     stoppedChains: coverage.stoppedChains,
@@ -228,6 +238,8 @@ const COVERAGE_STAT_KEYS = [
   "otherTypeFiles",
   "unparsedFiles",
   "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
   "unreadableTsconfigs",
   "unmatchedPackages",
   "stoppedChains",
@@ -246,6 +258,8 @@ const COVERAGE_NOTICES: Array<[(typeof COVERAGE_STAT_KEYS)[number], string]> = [
   ],
   ["unparsedFiles", "Code files with a syntax error, read only in part"],
   ["unreadableFiles", "Files that could not be read"],
+  ["unreadableFolders", "Folders that could not be listed"],
+  ["unreadablePackageJsons", "package.json files that could not be read"],
   [
     "unreadableTsconfigs",
     "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases)",
@@ -293,6 +307,14 @@ export function runCoverageNotices(
     }
     if (key === "unreadableFiles" && coverage.unreadableFiles.length > 0) {
       lines.push(`  Files that could not be read: ${coverage.unreadableFiles.join(", ")}`);
+    }
+    if (key === "unreadableFolders" && coverage.unreadableFolders.length > 0) {
+      lines.push(`  Folders that could not be listed: ${coverage.unreadableFolders.join(", ")}`);
+    }
+    if (key === "unreadablePackageJsons" && coverage.unreadablePackageJsons.length > 0) {
+      lines.push(
+        `  package.json files that could not be read: ${coverage.unreadablePackageJsons.join(", ")}`,
+      );
     }
   }
   return lines;

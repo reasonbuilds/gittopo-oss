@@ -160,7 +160,7 @@ export async function analyzeRepositoryWithCoverage(
     scanned.codeFiles,
     scanned.packageJsonFiles,
   );
-  await moduleResolver.collectUnreadableTsconfigs();
+  moduleResolver.adoptScanFindings(scanned.unreadableTsconfigs, scanned.readableTsconfigDirs);
   const unreadableFiles: string[] = [];
 
   // Step 1: Parse all TS/JS code files via Oxc
@@ -863,7 +863,9 @@ export async function analyzeRepositoryWithCoverage(
       .filter((mod) => mod.parseErrors !== undefined)
       .map((mod) => mod.filePath),
     unreadableFiles: [...new Set(unreadableFiles)].sort(),
+    unreadableFolders: scanned.unreadableFolders,
     unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
+    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
     unmatchedPackages: [...unmatchedPackages].sort(),
     stoppedChains: barrelResolver.stoppedChainCount(),
     ignoredFolders: scanned.ignoredFolders,

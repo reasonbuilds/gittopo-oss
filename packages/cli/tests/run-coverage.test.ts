@@ -189,6 +189,71 @@ describe("what a run did not read, in every command", () => {
     expect(hidden.stdout.join("\n")).not.toContain("private-src");
   });
 
+  it("names a folder the command cannot list, and finishes the check", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "locked"), { recursive: true });
+    await writeFile(path.join(dir, "locked", "hidden.ts"), "export const hidden = 1;\n");
+    await writeFile(path.join(dir, "main.ts"), "export const main = 1;\n");
+    await chmod(path.join(dir, "locked"), 0o000);
+    try {
+      await expect(readFile(path.join(dir, "locked", "hidden.ts"))).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      const cap = capture();
+      expect(await runCli(["check", dir], cap.io)).toBe(0);
+      const text = [...cap.stdout, ...cap.stderr].join("\n");
+      expect(text).toContain("Folders that could not be listed: 1.");
+      expect(text).toContain("locked");
+      expect(text).not.toMatch(/EACCES|scandir|at async|node:internal/);
+      expect(text).not.toContain("hidden.ts");
+    } finally {
+      await chmod(path.join(dir, "locked"), 0o755);
+    }
+  });
+
+  it("stops when .gitignore cannot be opened, and does not read the folder it names", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await writeFile(path.join(dir, ".gitignore"), "lib/\n");
+    await writeFile(path.join(dir, "lib", "hidden.ts"), "export const hidden = 1;\n");
+    await writeFile(path.join(dir, "main.ts"), "export const main = 1;\n");
+    await chmod(path.join(dir, ".gitignore"), 0o000);
+    try {
+      await expect(readFile(path.join(dir, ".gitignore"))).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      const cap = capture();
+      expect(await runCli(["check", dir], cap.io)).toBe(1);
+      const text = [...cap.stdout, ...cap.stderr].join("\n");
+      expect(text).toContain("Cannot read .gitignore");
+      expect(text).toContain("wrote no map");
+      expect(text).not.toContain("hidden.ts");
+      expect(text).not.toMatch(/EACCES|at async|node:internal/);
+    } finally {
+      await chmod(path.join(dir, ".gitignore"), 0o644);
+    }
+  });
+
+  it("names a package.json the command cannot open", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "package.json"), '{ "name": "secret-kit" }\n');
+    await writeFile(path.join(dir, "main.ts"), "export const main = 1;\n");
+    await chmod(path.join(dir, "package.json"), 0o000);
+    try {
+      await expect(readFile(path.join(dir, "package.json"))).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      const cap = capture();
+      expect(await runCli(["check", dir], cap.io)).toBe(0);
+      const text = [...cap.stdout, ...cap.stderr].join("\n");
+      expect(text).toContain("package.json files that could not be read: 1.");
+      expect(text).toContain("package.json");
+      expect(text).not.toMatch(/EACCES|at async|node:internal/);
+    } finally {
+      await chmod(path.join(dir, "package.json"), 0o644);
+    }
+  });
+
   it("names a source file the command cannot read, and finishes the check", async () => {
     const dir = await makeTempDir();
     await mkdir(path.join(dir, "src"), { recursive: true });

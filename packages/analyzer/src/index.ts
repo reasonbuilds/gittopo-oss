@@ -45,6 +45,7 @@ export {
   mapInputKind,
   isSupportedCodeFile,
   scanRepositoryFiles,
+  UnreadableIgnoreFileError,
 } from "./scanner.js";
 export { type SqlExtractionResult, extractSqlSchema } from "./sql-extractor.js";
 export type {

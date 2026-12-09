@@ -250,6 +250,72 @@ describe("files and settings a run cannot read in full", () => {
     expect(coverage.unmatchedPackages).toEqual(["lettuce-http", "star-kit"]);
   });
 
+  it("does not open a settings file in a folder that has none", async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 40; i++) files[`pkg/d${i}/index.ts`] = "export const n = 1;\n";
+    const dir = await makeRepo(files);
+    const scanned = await scanRepositoryFiles(dir);
+    expect(scanned.tsconfigOpenAttempts).toBe(0);
+    expect(scanned.unreadableTsconfigs).toEqual([]);
+  });
+
+  it("names a folder whose listing cannot be opened", async () => {
+    const dir = await makeRepo({
+      "src/main.ts": "export const main = 1;\n",
+      "locked/hidden.ts": "export const hidden = 1;\n",
+    });
+    await chmod(path.join(dir, "locked"), 0o000);
+    let listed = true;
+    try {
+      await readFile(path.join(dir, "locked", "hidden.ts"));
+      listed = true;
+    } catch {
+      listed = false;
+    }
+    try {
+      expect(listed).toBe(false);
+      const { coverage } = await analyze(dir);
+      expect(coverage.unreadableFolders).toEqual(["locked"]);
+      expect(coverage.unreadableFiles).not.toContain("locked/hidden.ts");
+    } finally {
+      await chmod(path.join(dir, "locked"), 0o755);
+    }
+  });
+
+  it("stops when a .gitignore cannot be opened, and does not read the folder it names", async () => {
+    const dir = await makeRepo({
+      ".gitignore": "lib/\n",
+      "lib/hidden.ts": "export const hidden = 1;\n",
+      "src/main.ts": "export const main = 1;\n",
+    });
+    await chmod(path.join(dir, ".gitignore"), 0o000);
+    try {
+      await expect(readFile(path.join(dir, ".gitignore"))).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      await expect(analyze(dir)).rejects.toThrow(/Cannot read \.gitignore/);
+    } finally {
+      await chmod(path.join(dir, ".gitignore"), 0o644);
+    }
+  });
+
+  it("names a package.json that cannot be opened and does not treat it as absent", async () => {
+    const dir = await makeRepo({
+      "package.json": '{ "name": "secret-kit" }\n',
+      "src/main.ts": "export const main = 1;\n",
+    });
+    await chmod(path.join(dir, "package.json"), 0o000);
+    try {
+      await expect(readFile(path.join(dir, "package.json"))).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      const { coverage } = await analyze(dir);
+      expect(coverage.unreadablePackageJsons).toEqual(["package.json"]);
+    } finally {
+      await chmod(path.join(dir, "package.json"), 0o644);
+    }
+  });
+
   it("names a folder the repository's own ignore file skips", async () => {
     const dir = await makeRepo({
       ".gitignore": "lib/\n",

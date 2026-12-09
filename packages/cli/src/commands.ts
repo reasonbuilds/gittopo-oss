@@ -17,6 +17,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import {
   ANALYZER_VERSION,
+  UnreadableIgnoreFileError,
   analyzeRepositoryWithCoverage,
   parseWholeNumber,
 } from "@gittopo/analyzer";
@@ -1073,6 +1074,18 @@ async function writeContextFile(
 }
 
 export async function runCli(argv: string[], io: CliIO = DEFAULT_IO): Promise<number> {
+  try {
+    return await dispatchCli(argv, io);
+  } catch (err) {
+    if (err instanceof UnreadableIgnoreFileError) {
+      io.stderr(err.message);
+      return 1;
+    }
+    throw err;
+  }
+}
+
+async function dispatchCli(argv: string[], io: CliIO): Promise<number> {
   const [command, ...rest] = argv;
 
   if (!command) {

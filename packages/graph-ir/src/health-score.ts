@@ -226,20 +226,30 @@ function isTestOrStoryNode(node: GraphNode): boolean {
 }
 
 /**
- * Route files that Next.js ships to the browser whatever folder they are in. App Router:
- * layout, page, loading, not-found, error, global-error, template and default in an `app`
- * folder (nextjs.org/docs/app/getting-started/project-structure, "Routing Files"; `route` is
- * an API endpoint and never a client file). Pages Router: every .js, .jsx, .ts or .tsx file in
- * a `pages` folder outside `pages/api`
- * (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts).
+ * Route files that Next.js ships to the browser, found below an `app` or `pages` folder.
+ * App Router: layout, page, loading, not-found, error, global-error, template and default
+ * (nextjs.org/docs/app/getting-started/project-structure, "Routing Files"; `route` is an API
+ * endpoint and never a client file), outside private `_folder` folders, which that page says
+ * opt the folder and all its subfolders out of routing. Pages Router: every file outside
+ * `pages/api` (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts).
+ * Both with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
+ * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions).
+ * An `app` or `pages` folder that itself stands inside a test, story or fixture folder is
+ * test material, so the owner's skip of those folders applies to it.
  */
 const APP_ROUTER_ROUTE_FILE_RE =
-  /(^|\/)app\/(?:.*\/)?(?:layout|page|loading|not-found|error|global-error|template|default)\.(?:js|jsx|tsx)$/;
-const PAGES_ROUTER_ROUTE_FILE_RE = /(^|\/)pages\/(?!api\/).*\.(?:js|jsx|ts|tsx)$/;
+  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default)\.(?:tsx|ts|jsx|js)$/;
+const PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
 
 function isRouteFile(node: GraphNode): boolean {
-  const filePath = node.filePath ?? "";
-  return APP_ROUTER_ROUTE_FILE_RE.test(filePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(filePath);
+  const segments = (node.filePath ?? "").split("/");
+  return segments.some((segment, index) => {
+    if (segment !== "app" && segment !== "pages") return false;
+    const folder = segments.slice(0, index).join("/");
+    if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`)) return false;
+    const routePath = segments.slice(index).join("/");
+    return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
+  });
 }
 
 function isTestOrExampleNode(node: GraphNode): boolean {

@@ -1876,7 +1876,9 @@ describe("the rule that decides what proves server code", () => {
         },
         codeNode("lib/db.ts"),
         codeNode("app/stories/page.tsx", client),
+        codeNode("app/stories/page.ts", client),
         codeNode("app/test/layout.tsx", client),
+        codeNode("src/app/test/page.tsx", client),
         codeNode("pages/fixtures/index.tsx", client),
         codeNode("components/button.stories.tsx", client),
         codeNode("tests/helpers/render.tsx", client),
@@ -1885,7 +1887,9 @@ describe("the rule that decides what proves server code", () => {
         edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
         ...[
           "app/stories/page.tsx",
+          "app/stories/page.ts",
           "app/test/layout.tsx",
+          "src/app/test/page.tsx",
           "pages/fixtures/index.tsx",
           "components/button.stories.tsx",
           "tests/helpers/render.tsx",
@@ -1894,9 +1898,43 @@ describe("the rule that decides what proves server code", () => {
     );
 
     expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "app/stories/page.ts",
       "app/stories/page.tsx",
       "app/test/layout.tsx",
       "pages/fixtures/index.tsx",
+      "src/app/test/page.tsx",
+    ]);
+  });
+
+  it("skips an app inside a test or fixture folder, and a page in a private folder, because they are not shipped", () => {
+    const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const files = [
+      "fixtures/next-saas-demo/app/checkout/page.tsx",
+      "__tests__/app/page.tsx",
+      "e2e/demo/pages/index.tsx",
+      "app/stories/_parts/page.tsx",
+      "apps/web/app/mocks/error.jsx",
+    ];
+    const graph = graphWith(
+      [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        codeNode("lib/db.ts"),
+        ...files.map((f) => codeNode(f, client)),
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        ...files.map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "apps/web/app/mocks/error.jsx",
     ]);
   });
 

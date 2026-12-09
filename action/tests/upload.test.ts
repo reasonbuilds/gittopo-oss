@@ -114,6 +114,13 @@ it("writes the local results before requesting identity and accepts the returned
   expect(result.stdout).toContain("uploaded=true");
 });
 
+it("keeps the upload failure in the summary when only the leak gate fails the step", async () => {
+  const result = await upload({ status: 503, warn: true, env: { INPUT_FAIL_ON_LEAKS: "true" } });
+  expect("code" in result ? result.code : 0).toBe(1);
+  expect(result.summary).toContain("FAILED (client code uses server code)");
+  expect(result.summary).toContain("\n- Upload failed\n");
+});
+
 it.each([false, true])("keeps local results after an outage (warn=%s)", async (warn) => {
   const result = await upload({ status: 503, warn });
   expect(result.posts).toBe(2);

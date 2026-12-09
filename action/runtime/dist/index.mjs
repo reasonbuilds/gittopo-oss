@@ -10293,6 +10293,13 @@ function computeActionRisk(ir, options) {
   const depends = (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) && (current?.riskLevel !== riskLevel || current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
   return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
 }
+function describePair(pair, html = false) {
+  const name = (ref) => {
+    const text = JSON.stringify(ref).slice(1, -1);
+    return html ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>` : text;
+  };
+  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+}
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -10332,25 +10339,36 @@ function renderActionStepSummary(params) {
     }
   }
   if (params.leaks?.length) {
-    const fileName = (id) => {
-      const node = nodeMap.get(id);
-      return JSON.stringify(node?.filePath ?? node?.label ?? "Unknown").slice(1, -1).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    };
     lines.push(
       "",
       params.leaks.every((leak) => leak.imports) ? "### Client code imports server code" : "### Client code uses server code",
       ""
     );
     if (params.leaks.length > SUMMARY_LIST_LIMIT) {
-      lines.push(`Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections.`, "");
+      const hidden = params.leaks.length - SUMMARY_LIST_LIMIT;
+      const where = params.failedLeakGate ? "See the step log for every pair." : "To see every pair in the log, run the Action locally with `dry-run` and `fail-on-leaks` set to `true`.";
+      lines.push(
+        `Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections. ${hidden} ${hidden === 1 ? "pair is" : "pairs are"} not shown. ${where}`,
+        ""
+      );
     }
     lines.push("<ul>");
     for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
+      lines.push(`<li>${describePair(leak, true)}</li>`);
+    }
+    lines.push(
+      "</ul>",
+      "",
+      "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
+      "",
+      "Move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded)."
+    );
+    if (ir.redacted) {
       lines.push(
-        `<li><code>${fileName(leak.source)}</code> ${leak.imports ? "imports" : "uses"} <code>${fileName(leak.target)}</code></li>`
+        "",
+        "To see the real file names, run the Action locally with `dry-run` set to `true` and `redact` set to `false`."
       );
     }
-    lines.push("</ul>");
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
@@ -10481,10 +10499,12 @@ async function runZeroTrustAction(options) {
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed, void 0, redactedIds)) : analyzed
   );
+  const redactedNames = redact ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label])) : void 0;
+  const displayName = (id, ref) => redactedNames ? redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown" : ref;
   const leaks = detectClientToServerLeaks(analyzed).map(
-    ({ sourceNodeId, targetNodeId, edgeKind }) => ({
-      source: redactedIds.get(sourceNodeId) ?? sourceNodeId,
-      target: redactedIds.get(targetNodeId) ?? targetNodeId,
+    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+      source: displayName(sourceNodeId, sourceRef),
+      target: displayName(targetNodeId, targetRef),
       imports: edgeKind === "import"
     })
   );
@@ -10576,6 +10596,7 @@ async function runZeroTrustAction(options) {
     ok: !failureReason,
     exitCode: failureReason ? 1 : 0,
     ...failureReason ? { failureReason } : {},
+    ...failedLeakGate ? { failedLeakPairs: leaks.map((pair) => describePair(pair)) } : {},
     warnings: [
       ...fileLimitNotices,
       ...riskWarning ? [riskWarning] : [],
@@ -10606,6 +10627,14 @@ function readInput(env, name, edges) {
   if (raw === void 0) return void 0;
   const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : void 0;
+}
+function readFailOnLeaks(env) {
+  const raw = readRawInput(env, "fail-on-leaks");
+  if (raw === void 0 || raw === "") return false;
+  const value = raw.trim();
+  if (["true", "True", "TRUE"].includes(value)) return true;
+  if (["false", "False", "FALSE"].includes(value)) return false;
+  throw new Error("Set fail-on-leaks to true or false.");
 }
 function readWorkspaceToken(env) {
   return readInput(env, "workspace-token", /^ +| +$/g);
@@ -10652,7 +10681,7 @@ function readActionOptionsFromEnv(env) {
     redact,
     dryRun,
     failOnCycles,
-    failOnLeaks: parseBoolInput(readInput(env, "fail-on-leaks"), false),
+    failOnLeaks: readFailOnLeaks(env),
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...workspaceToken ? { workspaceToken } : {},
@@ -10712,6 +10741,9 @@ if (isEntrypoint) {
       annotate("warning", warning);
     }
     if (!result.ok) {
+      for (const pair of result.failedLeakPairs ?? []) {
+        annotate("error", pair);
+      }
       annotate("error", result.failureReason ?? "GitTopo action failed");
       process.exitCode = result.exitCode;
     }

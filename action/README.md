@@ -23,6 +23,14 @@ The step summary lists where client code imports server code or uses a server se
 ```
 
 An import used only as a type does not run in the browser, so it does not fail the step.
+With `fail-on-leaks` on, a client file that uses server code fails the step even if no page uses that client file yet.
+Set the input to `true` or `false`. Leaving it out or empty means `false`. An invalid value stops the run.
+
+The summary shows up to ten pairs. When the gate fails, the step log shows every pair. To see them all locally with real file names and no upload, run the bundled Action from a GitTopo checkout:
+
+```sh
+INPUT_WORKING_DIRECTORY=/path/to/your/project INPUT_DRY_RUN=true INPUT_FAIL_ON_LEAKS=true INPUT_REDACT=false node action/runtime/dist/index.mjs
+```
 
 To send a GitTopo workspace token with the upload, store it as a GitHub secret and pass it to the optional `workspace-token` input:
 

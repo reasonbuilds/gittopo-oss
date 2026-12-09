@@ -68,6 +68,7 @@ export interface ZeroTrustActionResult {
   ok: boolean;
   exitCode: 0 | 1;
   failureReason?: string;
+  failedLeakPairs?: string[];
   warnings: string[];
   uploaded: boolean;
   dryRun: boolean;
@@ -197,6 +198,22 @@ function computeActionRisk(
   return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
 }
 
+interface LeakPair {
+  source: string;
+  target: string;
+  imports: boolean;
+}
+
+function describePair(pair: LeakPair, html = false): string {
+  const name = (ref: string) => {
+    const text = JSON.stringify(ref).slice(1, -1);
+    return html
+      ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>`
+      : text;
+  };
+  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+}
+
 export function renderActionStepSummary(params: {
   ir: GraphIR;
   outputs: ZeroTrustActionOutputs;
@@ -207,7 +224,7 @@ export function renderActionStepSummary(params: {
   gzipBytes: number;
   failedCycleGate: boolean;
   failedLeakGate?: boolean;
-  leaks?: { source: string; target: string; imports: boolean }[];
+  leaks?: LeakPair[];
   localOnly?: boolean;
   riskNote?: string;
   fileLimitNotices?: string[];
@@ -263,14 +280,6 @@ export function renderActionStepSummary(params: {
   }
 
   if (params.leaks?.length) {
-    const fileName = (id: string) => {
-      const node = nodeMap.get(id);
-      return JSON.stringify(node?.filePath ?? node?.label ?? "Unknown")
-        .slice(1, -1)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;");
-    };
     lines.push(
       "",
       params.leaks.every((leak) => leak.imports)
@@ -279,15 +288,32 @@ export function renderActionStepSummary(params: {
       "",
     );
     if (params.leaks.length > SUMMARY_LIST_LIMIT) {
-      lines.push(`Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections.`, "");
+      const hidden = params.leaks.length - SUMMARY_LIST_LIMIT;
+      const where = params.failedLeakGate
+        ? "See the step log for every pair."
+        : "To see every pair in the log, run the Action locally with `dry-run` and `fail-on-leaks` set to `true`.";
+      lines.push(
+        `Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections. ${hidden} ${hidden === 1 ? "pair is" : "pairs are"} not shown. ${where}`,
+        "",
+      );
     }
     lines.push("<ul>");
     for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
+      lines.push(`<li>${describePair(leak, true)}</li>`);
+    }
+    lines.push(
+      "</ul>",
+      "",
+      "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
+      "",
+      "Move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded).",
+    );
+    if (ir.redacted) {
       lines.push(
-        `<li><code>${fileName(leak.source)}</code> ${leak.imports ? "imports" : "uses"} <code>${fileName(leak.target)}</code></li>`,
+        "",
+        "To see the real file names, run the Action locally with `dry-run` set to `true` and `redact` set to `false`.",
       );
     }
-    lines.push("</ul>");
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
@@ -439,10 +465,15 @@ export async function runZeroTrustAction(
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed, undefined, redactedIds)) : analyzed,
   );
+  const redactedNames = redact
+    ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label]))
+    : undefined;
+  const displayName = (id: string, ref: string) =>
+    redactedNames ? (redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown") : ref;
   const leaks = detectClientToServerLeaks(analyzed).map(
-    ({ sourceNodeId, targetNodeId, edgeKind }) => ({
-      source: redactedIds.get(sourceNodeId) ?? sourceNodeId,
-      target: redactedIds.get(targetNodeId) ?? targetNodeId,
+    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+      source: displayName(sourceNodeId, sourceRef),
+      target: displayName(targetNodeId, targetRef),
       imports: edgeKind === "import",
     }),
   );
@@ -558,6 +589,7 @@ export async function runZeroTrustAction(
     ok: !failureReason,
     exitCode: failureReason ? 1 : 0,
     ...(failureReason ? { failureReason } : {}),
+    ...(failedLeakGate ? { failedLeakPairs: leaks.map((pair) => describePair(pair)) } : {}),
     warnings: [
       ...fileLimitNotices,
       ...(riskWarning ? [riskWarning] : []),

@@ -199,6 +199,50 @@ describe("Drizzle relational queries", () => {
     expect(result.tables.map((row) => row[0])).toContain("table:users");
   });
 
+  it("links every table a schema branch can name, and marks each link likely", async () => {
+    const files = {
+      "db/a.ts": table,
+      "db/b.ts": `import { pgTable, text } from "drizzle-orm/pg-core";
+        export const users = pgTable("accounts", { id: text("id").primaryKey() });`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+    };
+    const direct = await analyze({
+      ...files,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as a from "./a";
+        import * as b from "./b";
+        export const db = drizzle(process.env.DATABASE_URL!, { schema: process.env.X ? a : b });`,
+    });
+    const spread = await analyze({
+      ...files,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as a from "./a";
+        import * as b from "./b";
+        export const db = drizzle(process.env.DATABASE_URL!, { schema: process.env.X ? { ...a } : { ...b } });`,
+    });
+    const both = [
+      "file:lib/users.ts -> table:accounts inferred users.findMany",
+      "file:lib/users.ts -> table:users inferred users.findMany",
+    ];
+    expect(direct.queries).toEqual(both);
+    expect(spread.queries).toEqual(both);
+  });
+
+  it("does not treat an earlier key as certain when a later spread cannot be proven", async () => {
+    const result = await analyze({
+      "db/schema.ts": table,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as schema from "./schema";
+        import * as missing from "./missing";
+        const all = { ...schema, ...missing };
+        export const db = drizzle(process.env.DATABASE_URL!, { schema: all });`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+    });
+    expect(result.queries).toEqual(["file:lib/users.ts -> table:users inferred users.findMany"]);
+  });
+
   it("gives no link when drizzle() receives no schema", async () => {
     const result = await analyze({
       "db/schema.ts": table,
@@ -276,6 +320,37 @@ describe("SQL migrations applied in file order", () => {
     ]);
     expect(escaped.tables.map((t) => t.id)).toEqual(["table:a", "table:b", "table:c"]);
     expect(dollar.tables.map((t) => t.id)).toEqual(["table:a", "table:b"]);
+  });
+
+  it("does not let a standard string that ends on a backslash hide the next statement", () => {
+    const inserted = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE keep (id int);\nINSERT INTO keep VALUES ('C:\\');\nCREATE TABLE later (id int);\n",
+    );
+    const selected = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE keep (id int);\nSELECT 'foo\\';\nDROP TABLE keep;\nCREATE TABLE later (id int);\n",
+    );
+    expect(inserted.tables.map((t) => t.id)).toEqual(["table:keep", "table:later"]);
+    expect(selected.tables.map((t) => t.id)).toEqual(["table:later"]);
+  });
+
+  it("applies a DO body after space or a comment, and a DO body written as a string", () => {
+    const spaced = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE keep (id int);\nDO                     $$ BEGIN DROP TABLE keep; END $$;\n",
+    );
+    const commented = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE keep (id int);\nDO /* note */ $$ BEGIN DROP TABLE keep; END $$;\n",
+    );
+    const quoted = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE keep (id int);\nDO 'BEGIN DROP TABLE keep; END';\n",
+    );
+    expect(spaced.tables.map((t) => t.id)).toEqual([]);
+    expect(commented.tables.map((t) => t.id)).toEqual([]);
+    expect(quoted.tables.map((t) => t.id)).toEqual([]);
   });
 
   it("keeps a foreign key written in a DO block", () => {

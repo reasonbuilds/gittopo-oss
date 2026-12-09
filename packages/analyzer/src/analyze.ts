@@ -513,20 +513,34 @@ export async function analyzeRepositoryWithCoverage(
       }
       const client = isPrismaClient(origin);
       const relational = origin !== undefined && isDrizzleRelationalRoot(origin);
-      const relationalTable =
-        origin && relational ? databaseOrigins.relationalTable(origin, model) : undefined;
-      const table = client ? prismaDelegateToTableId.get(model) : relationalTable?.source;
+      const relationalTables =
+        origin && relational ? databaseOrigins.relationalTables(origin, model) : [];
+      const table = client ? prismaDelegateToTableId.get(model) : undefined;
       if (client || relational || prismaDelegateToTableId.has(model)) possible.add(call.start);
       if (table) {
+        const symbol = call.operation ? `${model}.${call.operation}` : model;
+        if (!LIVE_SECRET_GUARD.test(symbol)) {
+          linked.add(call.start);
+          addEdge(edges, {
+            source: sourceNodeId,
+            target: table,
+            kind: "db_query",
+            confidence: origin?.conditional ? "inferred" : "deterministic",
+            symbol,
+            line: call.line,
+          });
+        }
+      }
+      for (const relationalTable of relationalTables) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
         if (LIVE_SECRET_GUARD.test(symbol)) continue;
         linked.add(call.start);
         addEdge(edges, {
           source: sourceNodeId,
-          target: table,
+          target: relationalTable.source,
           kind: "db_query",
           confidence:
-            origin?.conditional || relationalTable?.conditional ? "inferred" : "deterministic",
+            origin?.conditional || relationalTable.conditional ? "inferred" : "deterministic",
           symbol,
           line: call.line,
         });

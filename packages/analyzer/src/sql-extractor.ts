@@ -68,11 +68,66 @@ function dollarOpen(sql: string, index: number): { tag: string; end: number } | 
  * down section, which a forward map does not apply. `-- migrate:up` and `-- +goose Up`
  * resume the forward section.
  */
+function keywordAt(sql: string, index: number, word: string): boolean {
+  if (index > 0 && /[A-Za-z0-9_]/.test(sql[index - 1] ?? "")) return false;
+  if (sql.slice(index, index + word.length).toLowerCase() !== word.toLowerCase()) return false;
+  return !/[A-Za-z0-9_]/.test(sql[index + word.length] ?? "");
+}
+
+function escapeStringAt(sql: string, quote: number): boolean {
+  const mark = sql[quote - 1];
+  if (mark !== "E" && mark !== "e") return false;
+  return !/[A-Za-z0-9_]/.test(sql[quote - 2] ?? "");
+}
+
+/**
+ * A backtick identifier means MySQL, whose ordinary strings treat a backslash as an escape
+ * (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html). PostgreSQL does not use
+ * backticks for identifiers.
+ */
+function mysqlIdentifierQuotes(sql: string): boolean {
+  let quoted = false;
+  for (let i = 0; i < sql.length; i += 1) {
+    if (!quoted && sql[i] === "`") return true;
+    if (sql[i] === "'" && sql[i + 1] === "'") {
+      i += 1;
+      continue;
+    }
+    if (sql[i] === "'") quoted = !quoted;
+  }
+  return false;
+}
+
+function readString(sql: string, quote: number, escapes: boolean): { body: string; end: number } {
+  let body = "";
+  let i = quote + 1;
+  while (i < sql.length) {
+    if (escapes && sql[i] === "\\" && i + 1 < sql.length) {
+      body += sql[i + 1] ?? "";
+      i += 2;
+      continue;
+    }
+    if (sql[i] === "'" && sql[i + 1] === "'") {
+      body += "'";
+      i += 2;
+      continue;
+    }
+    if (sql[i] === "'") return { body, end: i + 1 };
+    body += sql[i] ?? "";
+    i += 1;
+  }
+  return { body, end: i };
+}
+
 function sqlForStatements(sql: string): string {
   let out = "";
   let i = 0;
   let forward = true;
   let executedDollar: string | undefined;
+  // DO [ LANGUAGE name ] code. The body is a string literal and it runs
+  // (https://www.postgresql.org/docs/current/sql-do.html).
+  let pendingDo = false;
+  const mysqlEscapes = mysqlIdentifierQuotes(sql);
   const write = (text: string, keep: boolean) => {
     for (const ch of text) out += keep && forward ? ch : ch === "\n" ? "\n" : " ";
   };
@@ -107,8 +162,8 @@ function sqlForStatements(sql: string): string {
     }
     const dollar = dollarOpen(sql, i);
     if (dollar) {
-      // A DO block runs when the migration runs. Drizzle writes foreign keys this way.
-      if (/\bDO\s*$/i.test(sql.slice(Math.max(0, i - 20), i))) {
+      if (pendingDo) {
+        pendingDo = false;
         executedDollar = dollar.tag;
         blankTo(dollar.end);
         continue;
@@ -118,22 +173,15 @@ function sqlForStatements(sql: string): string {
       continue;
     }
     if (ch === "'") {
-      let end = i + 1;
-      while (end < sql.length) {
-        if (sql[end] === "'" && sql[end + 1] === "'") {
-          end += 2;
-          continue;
-        }
-        if (sql[end] === "\\" && end + 1 < sql.length) {
-          end += 2;
-          continue;
-        }
-        if (sql[end] === "'") {
-          end += 1;
-          break;
-        }
-        end += 1;
+      const escapes = escapeStringAt(sql, i) || mysqlEscapes;
+      if (pendingDo) {
+        const body = readString(sql, i, escapes);
+        out += sqlForStatements(body.body);
+        i = body.end;
+        pendingDo = false;
+        continue;
       }
+      const end = readString(sql, i, escapes).end;
       blankTo(end);
       continue;
     }
@@ -153,6 +201,17 @@ function sqlForStatements(sql: string): string {
       }
       write(sql.slice(i, end), true);
       i = end;
+      continue;
+    }
+    if (!executedDollar && keywordAt(sql, i, "DO")) {
+      blankTo(i + 2);
+      pendingDo = true;
+      continue;
+    }
+    if (pendingDo && keywordAt(sql, i, "LANGUAGE")) {
+      i += "LANGUAGE".length;
+      while (/\s/.test(sql[i] ?? "")) i += 1;
+      while (/[A-Za-z0-9_]/.test(sql[i] ?? "")) i += 1;
       continue;
     }
     write(ch, true);

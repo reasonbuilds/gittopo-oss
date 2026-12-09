@@ -381,21 +381,33 @@ export class DatabaseOrigins {
    * `drizzle()` (relational queries v1, https://orm.drizzle.team/docs/relations-v1-v2).
    * `root` is the traced `db.query`.
    */
-  relationalTable(root: Origin, key: string): Origin | undefined {
+  relationalTables(root: Origin, key: string): Origin[] {
+    const found: Origin[] = [];
     for (const arg of root.args ?? []) {
       if (!arg) continue;
       const schema: DatabaseRef = { kind: "member", object: arg.ref, name: "schema" };
-      const table = this.evaluate(
+      for (const value of this.evaluate(
         arg.file,
         { kind: "member", object: schema, name: key },
         arg.params,
         new Set(),
-      ).find(
-        (value): value is Origin => !value.pending && value.kind === "table" && !value.steps.length,
-      );
-      if (table) return root.conditional ? { ...table, conditional: true } : table;
+      )) {
+        if (value.pending || value.kind !== "table" || value.steps.length) continue;
+        found.push(root.conditional ? { ...value, conditional: true } : value);
+      }
+      if (found.length) break;
     }
-    return undefined;
+    const bySource = new Map<string, Origin>();
+    for (const table of found) {
+      const previous = bySource.get(table.source);
+      bySource.set(
+        table.source,
+        previous?.conditional || table.conditional
+          ? { ...table, conditional: true }
+          : (previous ?? table),
+      );
+    }
+    return [...bySource.values()];
   }
 
   /**
@@ -427,6 +439,11 @@ export class DatabaseOrigins {
           continue;
         }
         if (value.kind === "namespace") {
+          const target = this.resolver.resolve(value.file, value.specifier);
+          if (target.kind !== "internal" || !this.modules.has(target.filePath)) {
+            unknown = true;
+            continue;
+          }
           const found = this.import(value.file, value.specifier, name, path);
           if (found.length === 0) continue;
           const tables = found.filter(

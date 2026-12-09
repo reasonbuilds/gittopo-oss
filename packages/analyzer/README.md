@@ -2,7 +2,7 @@
 
 Build a map of the files, services and database tables in a local JavaScript or TypeScript repository. The analyzer reads the checkout without running its application.
 
-It is not published. Use it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell. These steps build it in `~/gittopo-oss`, the documented location. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command below, or the commands stop with Node's MODULE_NOT_FOUND error.
+It is not on npm. Use it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell. These steps build it in `~/gittopo-oss`, the documented location. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command below, or the commands stop with Node's MODULE_NOT_FOUND error.
 
 ```sh
 git clone https://github.com/reasonbuilds/gittopo-oss.git ~/gittopo-oss

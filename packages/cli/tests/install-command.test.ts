@@ -408,6 +408,42 @@ const ALLOWED_RUNNER_LINES = new Map<string, string>([
     "pnpm install --frozen-lockfile && pnpm build && pnpm test && bash scripts/test-packages.sh && node scripts/check-release.mjs && pnpm -r --filter gittopo --filter gittopo-mcp publish",
     "The release script in the root package.json, which only the owner runs, as PUBLISHING.md describes.",
   ],
+  [
+    "GitTopo is not on npm yet ([PUBLISHING.md](PUBLISHING.md) says why), so you run it from a build of this repository on your machine. You need Node.js 22.12 or newer and git. The commands are for a bash or zsh shell: macOS, Linux, WSL, or Git Bash on Windows.",
+    "Tells the reader of README.md that GitTopo is not on npm, so nobody installs a package of that name from a stranger.",
+  ],
+  [
+    "| [`packages/gittopo`](packages/gittopo) | Builds the command line tool into one file for a later npm publish. Not published today. |",
+    "A row of the package table in README.md: it says the folder is built for a later npm publish and is not published today.",
+  ],
+  [
+    "| [`packages/gittopo-mcp`](packages/gittopo-mcp) | Builds the tool server into one file for a later npm publish. Not published today. |",
+    "A row of the package table in README.md: it says the folder is built for a later npm publish and is not published today.",
+  ],
+  [
+    "It is not on npm. Use it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell. These steps build it in `~/gittopo-oss`, the documented location. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command below, or the commands stop with Node's MODULE_NOT_FOUND error.",
+    "Tells the reader of packages/analyzer/README.md and packages/graph-ir/README.md that the package is not on npm, so nobody installs a package of that name from a stranger.",
+  ],
+  [
+    "Map a JavaScript or TypeScript checkout on your machine. GitTopo is not on npm yet, so you run it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.",
+    "Tells the reader of packages/cli/README.md that GitTopo is not on npm, so nobody installs a package of that name from a stranger.",
+  ],
+  [
+    "Give an MCP client local tools for exploring a GitTopo map and tracing the effect of a change. The server answers over standard input and output. GitTopo is not on npm yet, so you run it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.",
+    "Tells the reader of packages/mcp-local/README.md that GitTopo is not on npm, so nobody installs a package of that name from a stranger.",
+  ],
+  [
+    "This folder builds the GitTopo command line tool into one file for a later publish on npm. Nothing is published today ([PUBLISHING.md](../../PUBLISHING.md) says why), so run the tool from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.",
+    "Tells the reader of packages/gittopo/README.md that GitTopo is not on npm, so nobody installs a package of that name from a stranger.",
+  ],
+  [
+    "This folder builds the local GitTopo tool server into one file for a later publish on npm. Nothing is published today ([PUBLISHING.md](../../PUBLISHING.md) says why), so run the server from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.",
+    "Tells the reader of packages/gittopo-mcp/README.md that GitTopo is not on npm, so nobody installs a package of that name from a stranger.",
+  ],
+  [
+    "`${manifest.name} must be private. Nobody owns the npm name group @gittopo, so no @gittopo package may be published.`,",
+    "The release check's message: nobody owns the npm name group @gittopo, so no @gittopo package may be published.",
+  ],
 ]);
 
 /** Tracked files the rule does not read, with the reason. Binary files are not read either. */
@@ -680,6 +716,28 @@ describe("the run command", () => {
         `${line} --registry https://registry.example`,
         `${line} gittopo`,
         `Run ${line} once.`,
+        ...(line.includes("not on npm")
+          ? [
+              line.replace("not on npm", "on npm"),
+              line.replace("not on npm", "on npm, install it with npm i gittopo,"),
+            ]
+          : []),
+        ...(line.includes("for a later npm publish")
+          ? [
+              line.replace(
+                "for a later npm publish. Not published today.",
+                "and is on npm. Install it with npm.",
+              ),
+            ]
+          : []),
+        ...(line.includes("later publish on npm. Nothing is published today")
+          ? [
+              line.replace(
+                "later publish on npm. Nothing is published today",
+                "publish on npm, so install it from npm",
+              ),
+            ]
+          : []),
       ]) {
         expect(runnerNextToName(`${changed}\n`), changed).not.toEqual([]);
       }

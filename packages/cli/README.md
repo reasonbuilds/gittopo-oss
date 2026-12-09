@@ -1,6 +1,6 @@
 # The GitTopo command line tool (packages/cli)
 
-Map a JavaScript or TypeScript checkout on your machine. GitTopo is not published yet, so you run it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.
+Map a JavaScript or TypeScript checkout on your machine. GitTopo is not on npm yet, so you run it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.
 
 Build it once in `~/gittopo-oss`, the documented location. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command below, or the commands stop with Node's MODULE_NOT_FOUND error.
 

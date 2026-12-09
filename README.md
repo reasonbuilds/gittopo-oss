@@ -38,7 +38,7 @@ Add a live architecture map badge to your README:
 
 Score any local repository, write a short architecture summary for coding agents, simulate blast radius before opening a PR, or gate CI on circular dependencies.
 
-GitTopo is not published yet ([PUBLISHING.md](PUBLISHING.md) says why), so you run it from a build of this repository on your machine. You need Node.js 22.12 or newer and git. The commands are for a bash or zsh shell: macOS, Linux, WSL, or Git Bash on Windows.
+GitTopo is not on npm yet ([PUBLISHING.md](PUBLISHING.md) says why), so you run it from a build of this repository on your machine. You need Node.js 22.12 or newer and git. The commands are for a bash or zsh shell: macOS, Linux, WSL, or Git Bash on Windows.
 
 Build it once. This puts the source code in `~/gittopo-oss`, the documented location, and builds it with the package manager version this repository pins. Every command below and every text GitTopo writes into a shared file, such as CLAUDE.md, uses that folder. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command in this README, or the commands stop with Node's MODULE_NOT_FOUND error. What GitTopo prints on the screen already names the folder it runs from.
 
@@ -239,8 +239,8 @@ Nothing from this repository is published on npm today. [PUBLISHING.md](PUBLISHI
 | [`packages/analyzer`](packages/analyzer) | Fast Oxc AST extractor for JS/TS/Next.js App & Pages Router, Prisma/Drizzle/SQL tables, external SDKs, and salted SHA-256 path/symbol redaction. |
 | [`packages/cli`](packages/cli) | The command line tool with the commands score (the default), context, analyze, blast and check. See [Command Line Tool](#command-line-tool). |
 | [`packages/mcp-local`](packages/mcp-local) | Local stdio MCP server exposing 5 deterministic architecture tools to AI coding agents. See [MCP Setup for Coding Agents](#mcp-setup-for-coding-agents). |
-| [`packages/gittopo`](packages/gittopo) | Builds the command line tool into one file for a later publish. Not published today. |
-| [`packages/gittopo-mcp`](packages/gittopo-mcp) | Builds the tool server into one file for a later publish. Not published today. |
+| [`packages/gittopo`](packages/gittopo) | Builds the command line tool into one file for a later npm publish. Not published today. |
+| [`packages/gittopo-mcp`](packages/gittopo-mcp) | Builds the tool server into one file for a later npm publish. Not published today. |
 | [`action`](action) | Zero-trust GitHub Action that parses inside CI and uploads sanitized GraphIR via GitHub OIDC. |
 
 ---

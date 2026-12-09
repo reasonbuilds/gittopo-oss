@@ -4,8 +4,9 @@ Engineering guardrails for AI coding agents working in `gittopo-oss`.
 
 ## Package Layout & Entrypoints
 
-- **Tooling**: `pnpm@12.26.0`, Node `>=22.0.0`, ESM-only (`"type": "module"`), Turborepo (`turbo.json`), Biome (`biome.json`), shared TS base (`tsconfig.base.json`).
-- **Workspace packages (`pnpm-workspace.yaml`)**:
+- **Tooling**: `pnpm@12.26.0` (workspace file `pnpm-workspace.yaml`), Node `>=22.0.0`, ESM-only (`"type": "module"`), Turborepo (`turbo.json`), Biome (`biome.json`), shared TS base (`tsconfig.base.json`).
+
+- **Workspace packages**:
   - `packages/graph-ir` (`@gittopo/graph-ir`, `packages/graph-ir/src/index.ts`):
     - `GraphIRSchema` (`1.0.0`), `parseGraphIR`, `assertZeroSourceCodeEgress` (`src/validate.ts`).
     - `computeBlastRadius`, `computePrArchitectureDiff` (`src/blast-radius.ts`), `detectCycles` (Tarjan SCC, `src/cycles.ts`), `scoreUtilities` (`src/utility-scorer.ts`), `projectSemanticZoom` (`L0`–`L3`, `MAX_MOUNTED_NODES = 150`, `src/projection.ts`).
@@ -28,7 +29,7 @@ Run from repo root before committing (mirrors `.github/workflows/ci.yml`):
 
 - **Lint**: `pnpm lint` (`biome check .`)
 - **Typecheck**: `pnpm typecheck` (`turbo run typecheck`)
-- **Test**: `pnpm test` (`turbo run test --concurrency=1`; `@gittopo/cli` runs `tsc -p tsconfig.json && vitest run`)
+- **Test**: `pnpm test` (`turbo run test --concurrency=1`; `packages/cli` runs `tsc -p tsconfig.json && vitest run`)
 - **Build**: `pnpm build` (`turbo run build`)
 - **Publish**: only `pnpm run release` from the root of a clean `main` checkout, as `PUBLISHING.md` describes. Never `npm publish` inside a package folder.
 

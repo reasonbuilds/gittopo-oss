@@ -26,7 +26,7 @@ if (versions.size !== 1) {
 for (const manifest of manifests) {
   if (manifest.name.startsWith("@gittopo/") && manifest.private !== true) {
     problems.push(
-      `${manifest.name} must be private. Nobody owns the npm name group @gittopo, so no @gittopo package may be published.`,
+      `${manifest.name} must be private. Nobody owns the name group @gittopo on the registry, so no @gittopo package may be published.`,
     );
   }
   for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {

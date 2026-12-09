@@ -134,6 +134,12 @@ function buildEnvSummary(envKeys: string[]): string | undefined {
 }
 
 export async function analyzeRepository(options: AnalyzeRepositoryOptions): Promise<GraphIR> {
+  return (await analyzeRepositoryWithCoverage(options)).ir;
+}
+
+export async function analyzeRepositoryWithCoverage(
+  options: AnalyzeRepositoryOptions,
+): Promise<{ ir: GraphIR; droppedCodeFiles: number }> {
   const resolvedInput = path.resolve(options.rootDir);
   const rootDir = await realpath(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
@@ -736,5 +742,5 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
 
   // Deterministic canonicalization + strict zero-trust schema validation
   ir = canonicalizeGraphIR(ir);
-  return parseGraphIR(ir);
+  return { ir: parseGraphIR(ir), droppedCodeFiles: scanned.droppedCodeFiles };
 }

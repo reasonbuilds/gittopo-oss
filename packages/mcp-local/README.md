@@ -25,6 +25,10 @@ For a client that reads a JSON config, start the server through `sh`, because a 
 }
 ```
 
+The server reads every code file in the folder. To read only the first files, add `--max-files` followed by a whole number, for example `--max-files 100`. Zero keeps no code files. The option cannot be used with `--ir`, because a saved map is not scanned again.
+
+Whenever code files were dropped, every answer includes a `fileLimitNotice` such as `File limit: 7 code files dropped.`. A saved map that was cut before the count was recorded says the count is not recorded. A pull request comparison adds `baseFileLimitNotice` when the older map was cut too. The notice stays in the answer even when a long answer is shortened.
+
 To read a saved map instead, pass `--ir` followed by the path to the JSON file from `node ~/gittopo-oss/packages/cli/dist/cli.js analyze`. The [repository README](../../README.md#mcp-setup-for-coding-agents) shows the configs for other clients.
 
 A saved map with the `local` owner marker never gets a public map link. Use the checkout to confirm the origin if the actual GitHub account is named `local`.

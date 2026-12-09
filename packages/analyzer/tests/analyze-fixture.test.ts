@@ -14,7 +14,11 @@ import {
   scoreRepoHealth,
 } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it } from "vitest";
-import { analyzeRepository } from "../src/index.js";
+import {
+  analyzeRepository,
+  analyzeRepositoryWithCoverage,
+  scanRepositoryFiles,
+} from "../src/index.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const FIXTURE_DIR = path.join(REPO_ROOT, "fixtures/next-saas-demo");
@@ -325,7 +329,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     ).toBe(true);
 
     // Truncation test
-    const truncated = await analyzeRepository({
+    const { ir: truncated, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
       rootDir: dir,
       owner: "acme",
       name: "pages-demo",
@@ -334,6 +338,23 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     });
     expect(truncated.stats.truncated).toBe(true);
     expect(truncated.stats.totalFiles).toBe(1);
+    expect(droppedCodeFiles).toBe(1);
+    expect(truncated.stats).not.toHaveProperty("droppedCodeFiles");
+  });
+
+  it("retains every code file by default and counts only code files removed by a limit", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-file-limit-"));
+    tempDirs.push(dir);
+    for (let i = 0; i <= 5000; i++) await writeFile(path.join(dir, `${i}.ts`), "");
+    await writeFile(path.join(dir, "schema.sql"), "");
+    const full = await scanRepositoryFiles(dir);
+    expect(full.codeFiles).toHaveLength(5001);
+    expect(full.truncated).toBe(false);
+    expect(full.droppedCodeFiles).toBe(0);
+    const limited = await scanRepositoryFiles(dir, 0);
+    expect(limited.codeFiles).toEqual([]);
+    expect(limited.droppedCodeFiles).toBe(5001);
+    expect(limited.sqlFiles).toEqual(["schema.sql"]);
   });
 
   it("dogfoods analyzeRepository on gittopo-oss itself cleanly and fast", async () => {
@@ -361,13 +382,13 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       ),
     ).toBe(true);
 
-    // CLI imports analyzeRepository directly from packages/analyzer/src/analyze.ts through barrel
+    // The CLI's analysis import resolves through the package barrel to its implementation.
     expect(
       ir.edges.some(
         (e) =>
           e.source === "file:packages/cli/src/commands.ts" &&
           e.target === "file:packages/analyzer/src/analyze.ts" &&
-          e.symbols.includes("analyzeRepository"),
+          e.symbols.includes("analyzeRepositoryWithCoverage"),
       ),
     ).toBe(true);
   });

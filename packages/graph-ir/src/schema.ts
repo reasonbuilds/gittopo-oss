@@ -130,6 +130,7 @@ export const GraphStatsSchema = z
     totalNodes: z.number().int().nonnegative(),
     totalEdges: z.number().int().nonnegative(),
     truncated: z.boolean(),
+    droppedCodeFiles: z.number().int().positive().safe().optional(),
   })
   .strict();
 
@@ -150,6 +151,16 @@ export const GraphIRSchema = z
   .strict();
 
 export type GraphIR = z.infer<typeof GraphIRSchema>;
+
+export function fileLimitNotice(
+  ir: GraphIR,
+  droppedCodeFiles = ir.stats.droppedCodeFiles,
+): string | undefined {
+  if (!ir.stats.truncated) return undefined;
+  if (droppedCodeFiles === undefined)
+    return "File limit: code files were dropped, but this map does not record how many.";
+  return `File limit: ${droppedCodeFiles} code ${droppedCodeFiles === 1 ? "file" : "files"} dropped.`;
+}
 
 export type RiskLevel = "low" | "medium" | "high";
 

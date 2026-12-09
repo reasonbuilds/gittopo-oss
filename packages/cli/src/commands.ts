@@ -15,7 +15,11 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { ANALYZER_VERSION, analyzeRepository } from "@gittopo/analyzer";
+import {
+  ANALYZER_VERSION,
+  analyzeRepositoryWithCoverage,
+  parseWholeNumber,
+} from "@gittopo/analyzer";
 import {
   GITTOPO_CLI_COMMAND,
   type GraphIR,
@@ -23,6 +27,7 @@ import {
   assertZeroSourceCodeEgress,
   computeBlastRadius,
   detectCycles,
+  fileLimitNotice,
   generateCompactAgentContext,
   generateFixPrompts,
   parseGraphIR,
@@ -49,6 +54,27 @@ function commandOf(io: CliIO): string {
   return io.command ?? GITTOPO_CLI_COMMAND;
 }
 
+const WHOLE_NUMBER_OPTIONS = ["--max-files", "--fail-below", "--hops", "--downstream-hops"];
+
+function describeArgError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const ambiguous = /^Option '(--[a-z-]+)' argument is ambiguous/.exec(message);
+  const option = ambiguous?.[1];
+  if (option && WHOLE_NUMBER_OPTIONS.includes(option)) {
+    return `${option} must be a non-negative whole number`;
+  }
+  return message;
+}
+
+function failUsage(io: CliIO, err: unknown): number {
+  io.stderr(`Error: ${describeArgError(err)}`);
+  return 1;
+}
+
+function wholeNumberOption(raw: unknown, option: string): number | undefined {
+  return typeof raw === "string" ? parseWholeNumber(raw, option) : undefined;
+}
+
 function printUsage(io: CliIO): void {
   const command = commandOf(io);
   io.stdout(`GitTopo CLI v${ANALYZER_VERSION}
@@ -62,6 +88,7 @@ Usage:
   ${command} check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
 
 Options:
+  --max-files n   Read at most n code files (default: all); dropped files are reported
   -h, --help      Show help
   -v, --version   Show CLI version`);
 }
@@ -110,8 +137,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
       },
     });
   } catch (err) {
-    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
-    return 1;
+    return failUsage(io, err);
   }
 
   if (parsed.values.help) {
@@ -131,17 +157,14 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   const dryRun = Boolean(parsed.values["dry-run"]);
 
   let maxFiles: number | undefined;
-  if (typeof parsed.values["max-files"] === "string") {
-    const n = Number.parseInt(parsed.values["max-files"], 10);
-    if (!Number.isFinite(n) || n <= 0) {
-      io.stderr("Error: --max-files must be a positive integer");
-      return 1;
-    }
-    maxFiles = n;
+  try {
+    maxFiles = wholeNumberOption(parsed.values["max-files"], "--max-files");
+  } catch (err) {
+    return failUsage(io, err);
   }
 
   const startedAt = Date.now();
-  const ir = await analyzeRepository({
+  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner,
     name,
@@ -154,12 +177,14 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   // Explicit egress boundary validation prior to printing or writing
   assertZeroSourceCodeEgress(ir);
   const validated = parseGraphIR(ir);
+  const notice = fileLimitNotice(validated, droppedCodeFiles);
   const elapsedMs = Date.now() - startedAt;
 
   if (dryRun) {
     for (const line of summarizeGraphIR(validated, elapsedMs)) {
       io.stdout(line);
     }
+    if (notice) io.stdout(notice);
     const samplePayload = {
       schemaVersion: validated.schemaVersion,
       repo: validated.repo,
@@ -179,6 +204,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
 
   if (outArg === "-") {
     io.stdout(serialized.trimEnd());
+    if (notice) io.stderr(notice);
     return 0;
   }
 
@@ -190,6 +216,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
     io.stdout(line);
   }
   io.stdout(`  Output:    ${outPath}`);
+  if (notice) io.stdout(notice);
   return 0;
 }
 
@@ -209,8 +236,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
       },
     });
   } catch (err) {
-    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
-    return 1;
+    return failUsage(io, err);
   }
 
   if (parsed.values.help) {
@@ -235,16 +261,16 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     return 1;
   }
 
-  const hops = Number.parseInt(String(parsed.values.hops ?? "3"), 10);
-  const downstreamHops = Number.parseInt(String(parsed.values["downstream-hops"] ?? "1"), 10);
-  if (
-    !Number.isFinite(hops) ||
-    hops < 0 ||
-    !Number.isFinite(downstreamHops) ||
-    downstreamHops < 0
-  ) {
-    io.stderr("Error: --hops and --downstream-hops must be non-negative integers");
-    return 1;
+  let hops: number;
+  let downstreamHops: number;
+  try {
+    hops = parseWholeNumber(String(parsed.values.hops ?? "3"), "--hops");
+    downstreamHops = parseWholeNumber(
+      String(parsed.values["downstream-hops"] ?? "1"),
+      "--downstream-hops",
+    );
+  } catch (err) {
+    return failUsage(io, err);
   }
 
   let ir: GraphIR;
@@ -283,8 +309,10 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     }
   }
 
+  const notice = fileLimitNotice(ir);
   if (matchedIds.size === 0) {
     io.stderr(`Error: none of the changed paths matched nodes in graph (${unmatched.join(", ")})`);
+    if (notice) io.stderr(notice);
     return 1;
   }
 
@@ -296,7 +324,11 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   });
 
   if (parsed.values.json) {
-    io.stdout(JSON.stringify(result, null, 2));
+    io.stdout(JSON.stringify(notice ? { ...result, notice } : result, null, 2));
+    if (notice) io.stderr(notice);
+    if (notice && unmatched.length > 0) {
+      io.stderr(`Warning: unmatched changed paths ignored: ${unmatched.join(", ")}`);
+    }
     return 0;
   }
 
@@ -329,6 +361,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   io.stdout(
     `  Crossed Domains:    ${result.crossedDomains.length > 0 ? result.crossedDomains.map((d) => domainMap.get(d) ?? d).join(", ") : "none"}`,
   );
+  if (notice) io.stdout(notice);
 
   if (unmatched.length > 0) {
     io.stderr(`Warning: unmatched changed paths ignored: ${unmatched.join(", ")}`);
@@ -352,8 +385,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
       },
     });
   } catch (err) {
-    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
-    return 1;
+    return failUsage(io, err);
   }
 
   if (parsed.values.help) {
@@ -367,17 +399,14 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const includeUtilities = Boolean(parsed.values["include-utilities"]);
 
   let maxFiles: number | undefined;
-  if (typeof parsed.values["max-files"] === "string") {
-    const n = Number.parseInt(parsed.values["max-files"], 10);
-    if (!Number.isFinite(n) || n <= 0) {
-      io.stderr("Error: --max-files must be a positive integer");
-      return 1;
-    }
-    maxFiles = n;
+  try {
+    maxFiles = wholeNumberOption(parsed.values["max-files"], "--max-files");
+  } catch (err) {
+    return failUsage(io, err);
   }
 
   const startedAt = Date.now();
-  const ir = await analyzeRepository({
+  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: detected.owner,
     name: detected.name,
@@ -387,6 +416,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   });
   const elapsedMs = Date.now() - startedAt;
 
+  const notice = fileLimitNotice(ir, droppedCodeFiles);
   const cycleReport = detectCycles(ir, { excludeUtilities: !includeUtilities });
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
 
@@ -413,7 +443,8 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   };
 
   if (parsed.values.json) {
-    io.stdout(JSON.stringify(summary, null, 2));
+    io.stdout(JSON.stringify(notice ? { ...summary, droppedCodeFiles, notice } : summary, null, 2));
+    if (notice) io.stderr(notice);
   } else {
     io.stdout(`GitTopo Boundary Check (${elapsedMs}ms)`);
     io.stdout(`  Repo:               ${summary.repo}`);
@@ -431,6 +462,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
       }
     }
     io.stdout(`  Status:             ${summary.hasCycles ? "WARN (cycles found)" : "PASS"}`);
+    if (notice) io.stdout(notice);
   }
 
   if (failOnCycles && cycleReport.hasCycles) {
@@ -453,8 +485,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
       },
     });
   } catch (err) {
-    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
-    return 1;
+    return failUsage(io, err);
   }
 
   if (parsed.values.help) {
@@ -463,30 +494,28 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
   }
 
   let maxFiles: number | undefined;
-  if (typeof parsed.values["max-files"] === "string") {
-    const n = Number.parseInt(parsed.values["max-files"], 10);
-    if (!Number.isFinite(n) || n <= 0) {
-      io.stderr("Error: --max-files must be a positive integer");
-      return 1;
-    }
-    maxFiles = n;
+  try {
+    maxFiles = wholeNumberOption(parsed.values["max-files"], "--max-files");
+  } catch (err) {
+    return failUsage(io, err);
   }
 
   let failBelow: number | undefined;
-  if (typeof parsed.values["fail-below"] === "string") {
-    const n = Number.parseInt(parsed.values["fail-below"], 10);
-    if (!Number.isFinite(n) || n < 0 || n > 100) {
-      io.stderr("Error: --fail-below must be an integer between 0 and 100");
-      return 1;
-    }
-    failBelow = n;
+  try {
+    failBelow = wholeNumberOption(parsed.values["fail-below"], "--fail-below");
+  } catch (err) {
+    return failUsage(io, err);
+  }
+  if (failBelow !== undefined && failBelow > 100) {
+    io.stderr("Error: --fail-below must be a whole number from 0 to 100");
+    return 1;
   }
 
   const targetDir = path.resolve(parsed.positionals[0] ?? ".");
   const detected = detectRepoMetadata(targetDir);
 
   const startedAt = Date.now();
-  const ir = await analyzeRepository({
+  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: detected.owner,
     name: detected.name,
@@ -496,6 +525,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
   });
   const elapsedMs = Date.now() - startedAt;
 
+  const notice = fileLimitNotice(ir, droppedCodeFiles);
   const health = scoreRepoHealth(ir);
   const fixPrompts = generateFixPrompts(ir, health, { command: commandOf(io) });
 
@@ -511,11 +541,13 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
           elapsedMs,
           health,
           fixPrompts,
+          ...(notice ? { droppedCodeFiles, notice } : {}),
         },
         null,
         2,
       ),
     );
+    if (notice) io.stderr(notice);
   } else {
     const m = health.metrics;
     const aiLabel = m.aiSdksDetected.length > 0 ? m.aiSdksDetected.join(", ") : "none";
@@ -524,6 +556,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
     io.stdout(`  Repo:     ${ir.repo.owner}/${ir.repo.name} @ ${ir.repo.commitSha.slice(0, 12)}`);
     io.stdout(`  Score:    ${health.score}/100 (Grade ${health.grade})`);
     io.stdout(`  Summary:  ${health.summary}`);
+    if (notice) io.stdout(notice);
     io.stdout("");
     io.stdout("Metrics");
     io.stdout(
@@ -589,8 +622,7 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
       },
     });
   } catch (err) {
-    io.stderr(`Error: ${err instanceof Error ? err.message : String(err)}`);
-    return 1;
+    return failUsage(io, err);
   }
 
   if (parsed.values.help) {
@@ -599,19 +631,16 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
   }
 
   let maxFiles: number | undefined;
-  if (typeof parsed.values["max-files"] === "string") {
-    const n = Number.parseInt(parsed.values["max-files"], 10);
-    if (!Number.isFinite(n) || n <= 0) {
-      io.stderr("Error: --max-files must be a positive integer");
-      return 1;
-    }
-    maxFiles = n;
+  try {
+    maxFiles = wholeNumberOption(parsed.values["max-files"], "--max-files");
+  } catch (err) {
+    return failUsage(io, err);
   }
 
   const targetDir = path.resolve(parsed.positionals[0] ?? ".");
   const detected = detectRepoMetadata(targetDir);
 
-  const ir = await analyzeRepository({
+  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: detected.owner,
     name: detected.name,
@@ -620,15 +649,24 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
 
+  const notice = fileLimitNotice(ir, droppedCodeFiles);
   const health = scoreRepoHealth(ir);
   const outArg = typeof parsed.values.out === "string" ? parsed.values.out : undefined;
 
-  if (!outArg || outArg === "-") {
-    io.stdout(generateCompactAgentContext(ir, health, { command: commandOf(io) }));
+  const toStdout = !outArg || outArg === "-";
+  const generated = generateCompactAgentContext(
+    ir,
+    health,
+    toStdout ? { command: commandOf(io) } : {},
+  );
+  const markdown = notice ? `${notice}\n\n${generated}` : generated;
+  if (toStdout) {
+    io.stdout(markdown);
     return 0;
   }
 
-  return writeContextFile(path.resolve(outArg), generateCompactAgentContext(ir, health), io);
+  if (notice) io.stdout(notice);
+  return writeContextFile(path.resolve(outArg), markdown, io);
 }
 
 function describeFileError(err: unknown, filePath: string, outcome: string): string {

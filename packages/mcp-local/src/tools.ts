@@ -17,6 +17,7 @@ import {
   detectClientToServerLeaks,
   detectCycles,
   detectUnconfirmedClientToServerLeaks,
+  fileLimitNotice,
   parseGraphIR,
   projectSemanticZoom,
 } from "@gittopo/graph-ir";
@@ -29,7 +30,15 @@ export interface ToolContext {
   ir: GraphIR;
   baseUrl?: string;
   publicGitHub?: boolean;
+  droppedCodeFiles?: number;
 }
+
+export interface FileLimitFields {
+  fileLimitNotice?: string;
+  baseFileLimitNotice?: string;
+}
+
+const FILE_LIMIT_KEYS = ["fileLimitNotice", "baseFileLimitNotice"] as const;
 
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
@@ -64,7 +73,7 @@ export const CheckBoundaryHealthInputSchema = z.object({
 });
 export type CheckBoundaryHealthInput = z.infer<typeof CheckBoundaryHealthInputSchema>;
 
-export interface ArchitectureOverviewResult {
+export interface ArchitectureOverviewResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
@@ -99,7 +108,7 @@ export interface BlastRadiusHopEntry {
   filePath?: string;
 }
 
-export interface BlastRadiusToolResult {
+export interface BlastRadiusToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   riskLevel: RiskLevel;
   targets: string[];
@@ -150,7 +159,7 @@ export interface TracePathEndpoint {
   filePath?: string;
 }
 
-export interface TracePathResult {
+export interface TracePathResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   found: boolean;
   from: TracePathEndpoint | null;
@@ -161,7 +170,7 @@ export interface TracePathResult {
   canvasUrl?: string;
 }
 
-export interface PrArchitectureDiffToolResult {
+export interface PrArchitectureDiffToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   mode: "full_diff" | "blast_radius_only";
   riskLevel: RiskLevel;
@@ -207,7 +216,7 @@ export interface CoupledNodeMetric {
   totalDegree: number;
 }
 
-export interface BoundaryHealthResult {
+export interface BoundaryHealthResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   status: "healthy" | "unhealthy";
   excludeUtilities: boolean;
@@ -434,6 +443,7 @@ export function getArchitectureOverview(
     : `?zoom=${requestedZoom}`;
 
   return {
+    ...fileLimitFields(ctx),
     repo: {
       owner: ctx.ir.repo.owner,
       name: ctx.ir.repo.name,
@@ -513,6 +523,7 @@ export function getBlastRadius(
   const canvasPath = `?focus=${encodeURIComponent(focusParam)}${maxHops !== undefined ? `&hops=${maxHops}` : ""}`;
 
   return {
+    ...fileLimitFields(ctx),
     repo: {
       owner: ctx.ir.repo.owner,
       name: ctx.ir.repo.name,
@@ -594,6 +605,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
     if (!fromNode) missing.push(`from="${input.from}"`);
     if (!toNode) missing.push(`to="${input.to}"`);
     return {
+      ...fileLimitFields(ctx),
       repo: {
         owner: ctx.ir.repo.owner,
         name: ctx.ir.repo.name,
@@ -611,6 +623,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
 
   if (fromNode.id === toNode.id) {
     return {
+      ...fileLimitFields(ctx),
       repo: {
         owner: ctx.ir.repo.owner,
         name: ctx.ir.repo.name,
@@ -667,6 +680,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
 
   if (!found) {
     return {
+      ...fileLimitFields(ctx),
       repo: {
         owner: ctx.ir.repo.owner,
         name: ctx.ir.repo.name,
@@ -705,6 +719,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
   }));
 
   return {
+    ...fileLimitFields(ctx),
     repo: {
       owner: ctx.ir.repo.owner,
       name: ctx.ir.repo.name,
@@ -741,6 +756,7 @@ export function getPrArchitectureDiff(
       input.pr_number !== undefined ? prPath : `?focus=${encodeURIComponent(primaryFocus)}&hops=3`;
 
     return {
+      ...fileLimitFields(ctx, baseIr),
       repo: {
         owner: ctx.ir.repo.owner,
         name: ctx.ir.repo.name,
@@ -807,6 +823,7 @@ export function getPrArchitectureDiff(
       : `?focus=${encodeURIComponent(primaryFocus)}&hops=3`;
 
   return {
+    ...fileLimitFields(ctx),
     repo: {
       owner: ctx.ir.repo.owner,
       name: ctx.ir.repo.name,
@@ -904,6 +921,7 @@ export function checkBoundaryHealth(
     cycleReport.cycles.length > 0 || clientToServerLeaks.length > 0 ? "unhealthy" : "healthy";
 
   return {
+    ...fileLimitFields(ctx),
     repo: {
       owner: ctx.ir.repo.owner,
       name: ctx.ir.repo.name,
@@ -927,6 +945,15 @@ export function checkBoundaryHealth(
   };
 }
 
+export function fileLimitFields(ctx: ToolContext, baseIr?: GraphIR): FileLimitFields {
+  const notice = fileLimitNotice(ctx.ir, ctx.droppedCodeFiles);
+  const baseNotice = baseIr !== undefined ? fileLimitNotice(baseIr) : undefined;
+  return {
+    ...(notice !== undefined ? { fileLimitNotice: notice } : {}),
+    ...(baseNotice !== undefined ? { baseFileLimitNotice: baseNotice } : {}),
+  };
+}
+
 export function serializeCompactToolOutput(
   payload: unknown,
   maxChars = MAX_TOOL_OUTPUT_CHARS,
@@ -936,11 +963,31 @@ export function serializeCompactToolOutput(
     return serialized;
   }
 
+  const notices: Record<string, unknown> = {};
+  if (typeof payload === "object" && payload !== null) {
+    for (const key of FILE_LIMIT_KEYS) {
+      const value = (payload as Record<string, unknown>)[key];
+      if (value !== undefined) {
+        notices[key] = value;
+      }
+    }
+  }
+
+  const build = (previewLen: number): string =>
+    JSON.stringify({
+      truncated: true,
+      maxChars,
+      ...notices,
+      preview: serialized.slice(0, previewLen),
+    });
+
   const suffix = ',"truncated":true}';
-  const sliceLen = Math.max(0, maxChars - suffix.length - 64);
-  return JSON.stringify({
-    truncated: true,
-    maxChars,
-    preview: serialized.slice(0, sliceLen),
-  });
+  let previewLen = Math.max(0, maxChars - suffix.length - 64);
+  let output = build(previewLen);
+  if (Object.keys(notices).length === 0) return output;
+  while (output.length > maxChars && previewLen > 0) {
+    previewLen = Math.max(0, previewLen - (output.length - maxChars));
+    output = build(previewLen);
+  }
+  return output;
 }

@@ -4698,7 +4698,8 @@ var GraphStatsSchema = external_exports.object({
   totalFiles: external_exports.number().int().nonnegative(),
   totalNodes: external_exports.number().int().nonnegative(),
   totalEdges: external_exports.number().int().nonnegative(),
-  truncated: external_exports.boolean()
+  truncated: external_exports.boolean(),
+  droppedCodeFiles: external_exports.number().int().positive().safe().optional()
 }).strict();
 var GraphIRSchema = external_exports.object({
   schemaVersion: external_exports.enum(READABLE_GRAPH_IR_SCHEMA_VERSIONS),
@@ -4711,6 +4712,13 @@ var GraphIRSchema = external_exports.object({
   nodes: external_exports.array(GraphNodeSchema),
   edges: external_exports.array(GraphEdgeSchema)
 }).strict();
+function fileLimitNotice(ir, droppedCodeFiles = ir.stats.droppedCodeFiles) {
+  if (!ir.stats.truncated)
+    return void 0;
+  if (droppedCodeFiles === void 0)
+    return "File limit: code files were dropped, but this map does not record how many.";
+  return `File limit: ${droppedCodeFiles} code ${droppedCodeFiles === 1 ? "file" : "files"} dropped.`;
+}
 
 // ../packages/graph-ir/dist/utility-scorer.js
 var PROTECTED_KINDS = /* @__PURE__ */ new Set([
@@ -4856,6 +4864,9 @@ function parseGraphIR(input) {
     throw new GraphIRValidationError(`Invalid GraphIR v1 payload: ${parsed.error.message}`);
   }
   const ir = parsed.data;
+  if (!ir.stats.truncated && ir.stats.droppedCodeFiles !== void 0) {
+    throw new GraphIRValidationError("A complete map cannot have dropped code files");
+  }
   const nodeIds = /* @__PURE__ */ new Set();
   for (const node of ir.nodes) {
     if (nodeIds.has(node.id)) {
@@ -7803,7 +7814,10 @@ function mapInputKind(relPath) {
     return "prisma";
   return isSupportedCodeFile(relPath) ? "code" : void 0;
 }
-async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
+async function scanRepositoryFiles(rootDir, maxFiles) {
+  if (maxFiles !== void 0 && (!Number.isSafeInteger(maxFiles) || maxFiles < 0)) {
+    throw new Error("maxFiles must be a non-negative whole number");
+  }
   const resolvedRoot = path4.resolve(rootDir);
   const codeFiles = [];
   const prismaFiles = [];
@@ -7850,11 +7864,9 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
   packageJsonFiles.sort(compareLex4);
   babelConfigFiles.sort(compareLex4);
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
-  let truncated = false;
-  if (maxFiles > 0 && codeFiles.length > maxFiles) {
-    codeFiles.splice(maxFiles);
-    truncated = true;
-  }
+  const droppedCodeFiles = maxFiles === void 0 ? 0 : Math.max(0, codeFiles.length - maxFiles);
+  if (maxFiles !== void 0 && droppedCodeFiles > 0)
+    codeFiles.length = maxFiles;
   return {
     codeFiles,
     prismaFiles,
@@ -7862,7 +7874,8 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
     packageJsonFiles,
     babelConfigFiles,
     totalFilesDiscovered,
-    truncated
+    truncated: droppedCodeFiles > 0,
+    droppedCodeFiles
   };
 }
 
@@ -8156,7 +8169,7 @@ function buildEnvSummary(envKeys) {
   const joined = `${prefix}${safeKeys.join(", ")}`;
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
-async function analyzeRepository(options) {
+async function analyzeRepositoryWithCoverage(options) {
   const resolvedInput = path5.resolve(options.rootDir);
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
@@ -8605,7 +8618,16 @@ async function analyzeRepository(options) {
     ir = redactGraphIR(ir);
   }
   ir = canonicalizeGraphIR(ir);
-  return parseGraphIR(ir);
+  return { ir: parseGraphIR(ir), droppedCodeFiles: scanned.droppedCodeFiles };
+}
+
+// ../packages/analyzer/dist/options.js
+function parseWholeNumber(value, option) {
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number)) {
+    throw new Error(`${option} must be a non-negative whole number`);
+  }
+  return number;
 }
 
 // ../packages/analyzer/dist/git-meta.js
@@ -8719,7 +8741,7 @@ async function scoreAncestor(options, base, removed, files) {
     await mkdir(snapshot);
     git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
     git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path6.sep, "/")}/`], env);
-    const graph = await analyzeRepository({
+    const { ir: graph, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
       rootDir: snapshot,
       owner: options.owner,
       name: options.name,
@@ -8728,8 +8750,10 @@ async function scoreAncestor(options, base, removed, files) {
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const ancestorRisk = changedFileRisk(graph, [...removed, ...files]);
+    const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     return {
       ...ancestorRisk ? { ancestorRisk } : {},
+      ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
     };
   } finally {
@@ -8953,13 +8977,24 @@ var DEFAULT_API_URL = "https://gittopo.com";
 var DEFAULT_WEB_URL = "https://gittopo.com";
 var UPLOAD_TIMEOUT_MS = 6e4;
 var UploadResponseSchema = external_exports.object({ ok: external_exports.literal(true) });
+var MAP_TOO_LARGE_MESSAGE = "GitTopo upload failed with HTTP 413: the map is too large to upload. To upload a smaller map, set the max-files input to the number of code files you want to keep.";
+function isSizeRefusal(text) {
+  try {
+    const body = JSON.parse(text);
+    return typeof body?.error === "string" && Object.keys(body).length === 1 && /^(?:Payload|Decompressed payload) exceeds maximum size of \d+ bytes$/.test(body.error);
+  } catch {
+    return false;
+  }
+}
 var ActionUploadError = class extends Error {
-  constructor(message, retryable = false) {
+  constructor(message, retryable = false, tooLarge = false) {
     super(message);
     this.retryable = retryable;
+    this.tooLarge = tooLarge;
     this.name = "ActionUploadError";
   }
   retryable;
+  tooLarge;
 };
 function safeMapUrl(value, webUrl) {
   if (/[\r\n\u0085\u2028\u2029]/u.test(value) || !URL.canParse(value)) return void 0;
@@ -9016,6 +9051,7 @@ function renderActionStepSummary(params) {
     `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\`${params.localOnly ? " (local checkout)" : ` @ \`${ir.repo.commitSha.slice(0, 12)}\``}`,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
+    ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
     ...params.riskNote ? [
       `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
     ] : [],
@@ -9041,12 +9077,23 @@ function renderActionStepSummary(params) {
   lines.push("");
   return lines.join("\n");
 }
+var BASE_PREFIX = "Pull request base: ";
+function collectFileLimitNotices(head, base) {
+  if (head && base && head === base) {
+    return [`${head} The pull request base was cut the same way.`];
+  }
+  return [head, base ? `${BASE_PREFIX}${base}` : void 0].filter(
+    (notice) => notice !== void 0
+  );
+}
 function formatGitHubOutputs(outputs) {
   return [
     `node-count=${outputs.nodeCount}`,
     `edge-count=${outputs.edgeCount}`,
     `cycle-count=${outputs.cycleCount}`,
     `risk-level=${outputs.riskLevel}`,
+    ...outputs.droppedCodeFiles > 0 ? [`dropped-files=${outputs.droppedCodeFiles}`] : [],
+    ...outputs.baseDroppedCodeFiles ? [`base-dropped-files=${outputs.baseDroppedCodeFiles}`] : [],
     ""
   ].join("\n");
 }
@@ -9095,7 +9142,11 @@ async function uploadMap(options, prepared, apiUrl) {
         );
       }
       if (!response.ok) {
-        const reason = serverReason(await readResponseText(response, signal), [
+        const text = await readResponseText(response, signal);
+        if (response.status === 413 && isSizeRefusal(text)) {
+          throw new ActionUploadError(MAP_TOO_LARGE_MESSAGE, false, true);
+        }
+        const reason = serverReason(text, [
           oidcToken,
           options.oidcRequestToken ?? "",
           options.workspaceToken ?? ""
@@ -9132,7 +9183,7 @@ async function runZeroTrustAction(options) {
   const redact = options.redact ?? false;
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
-  const analyzed = await analyzeRepository({
+  const { ir: analyzed, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: path7.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
@@ -9141,6 +9192,11 @@ async function runZeroTrustAction(options) {
     ...options.ref !== void 0 ? { ref: options.ref } : {},
     ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
   });
+  const baseLimit = options.pullRequest && "files" in options.pullRequest ? options.pullRequest.ancestorFileLimit : void 0;
+  const fileLimitNotices = collectFileLimitNotices(
+    fileLimitNotice(analyzed, droppedCodeFiles),
+    baseLimit?.notice
+  );
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed
   );
@@ -9164,6 +9220,8 @@ async function runZeroTrustAction(options) {
     edgeCount: prepared.ir.stats.totalEdges,
     cycleCount: cycles.cycles.length,
     riskLevel,
+    droppedCodeFiles,
+    ...baseLimit ? { baseDroppedCodeFiles: baseLimit.droppedCodeFiles } : {},
     mapUrl: ""
   };
   if (options.githubOutputPath) {
@@ -9173,6 +9231,7 @@ async function runZeroTrustAction(options) {
   const uploadWarning = localOnly && !dryRun ? "Upload skipped. Use the default actions/checkout step on pull_request so the analyzed code matches the event commit." : void 0;
   let uploaded = false;
   let uploadFailure;
+  let mapTooLarge = false;
   if (!dryRun && !localOnly) {
     const defaultMap = safeMapUrl(
       buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
@@ -9185,6 +9244,7 @@ async function runZeroTrustAction(options) {
       uploaded = true;
     } catch (err) {
       uploadFailure = err instanceof Error ? err.message : "GitTopo upload failed.";
+      mapTooLarge = err instanceof ActionUploadError && err.tooLarge;
     }
   }
   if (outputs.mapUrl && options.githubOutputPath) {
@@ -9196,6 +9256,7 @@ async function runZeroTrustAction(options) {
   const riskNote = [
     riskWarning,
     uploadWarning,
+    mapTooLarge ? uploadFailure : void 0,
     ...unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`)
   ].filter(Boolean).join("\n");
   const stepSummary = renderActionStepSummary({
@@ -9208,6 +9269,7 @@ async function runZeroTrustAction(options) {
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
     localOnly,
+    fileLimitNotices,
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
@@ -9222,6 +9284,7 @@ async function runZeroTrustAction(options) {
     exitCode: failureReason ? 1 : 0,
     ...failureReason ? { failureReason } : {},
     warnings: [
+      ...fileLimitNotices,
       ...riskWarning ? [riskWarning] : [],
       ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
@@ -9240,10 +9303,13 @@ async function runZeroTrustAction(options) {
 }
 
 // src/main.ts
-function readInput(env, name, edges) {
+function readRawInput(env, name) {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
-  const raw = env[hyphenKey] ?? env[underscoreKey];
+  return env[hyphenKey] ?? env[underscoreKey];
+}
+function readInput(env, name, edges) {
+  const raw = readRawInput(env, name);
   if (raw === void 0) return void 0;
   const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : void 0;
@@ -9268,6 +9334,8 @@ function readActionOptionsFromEnv(env) {
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
   const workspaceToken = readWorkspaceToken(env);
+  const rawMaxFiles = readRawInput(env, "max-files");
+  const maxFiles = rawMaxFiles === void 0 || rawMaxFiles === "" ? void 0 : parseWholeNumber(rawMaxFiles, "max-files");
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
@@ -9294,6 +9362,7 @@ function readActionOptionsFromEnv(env) {
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...workspaceToken ? { workspaceToken } : {},
+    ...maxFiles !== void 0 ? { maxFiles } : {},
     ...defaultBranch ? { defaultBranch } : {},
     ...ref ? { ref } : {},
     ...oidcRequestUrl ? { oidcRequestUrl } : {},
@@ -9330,16 +9399,19 @@ var isEntrypoint = process.argv[1] !== void 0 && path8.resolve(process.argv[1]) 
 function escapeCommandData(message) {
   return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
+function formatSyncLine(result) {
+  const { nodeCount, edgeCount, cycleCount, riskLevel, droppedCodeFiles } = result.outputs;
+  const dropped = droppedCodeFiles > 0 ? ` dropped-files=${droppedCodeFiles}` : "";
+  return `GitTopo sync: nodes=${nodeCount} edges=${edgeCount} cycles=${cycleCount} risk=${riskLevel} uploaded=${result.uploaded}${dropped}`;
+}
 function annotate(level, message) {
   process.stderr.write(`::${level}::${escapeCommandData(message)}
 `);
 }
 if (isEntrypoint) {
   runMain().then((result) => {
-    process.stdout.write(
-      `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}
-`
-    );
+    process.stdout.write(`${formatSyncLine(result)}
+`);
     for (const warning of result.warnings) {
       annotate("warning", warning);
     }
@@ -9356,6 +9428,7 @@ if (isEntrypoint) {
   });
 }
 export {
+  formatSyncLine,
   readActionOptionsFromEnv,
   runMain
 };

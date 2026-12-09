@@ -9,6 +9,7 @@ import {
   GetPrArchitectureDiffInputSchema,
   TracePathInputSchema,
   checkBoundaryHealth,
+  fileLimitFields,
   getArchitectureOverview,
   getBlastRadius,
   getPrArchitectureDiff,
@@ -20,6 +21,7 @@ export interface LocalMcpServerOptions {
   ir: GraphIR;
   baseUrl?: string;
   publicGitHub?: boolean;
+  droppedCodeFiles?: number;
   name?: string;
   version?: string;
 }
@@ -29,6 +31,30 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     ir: options.ir,
     baseUrl: options.baseUrl ?? DEFAULT_GITTOPO_BASE_URL,
     publicGitHub: options.publicGitHub === true,
+    ...(options.droppedCodeFiles !== undefined
+      ? { droppedCodeFiles: options.droppedCodeFiles }
+      : {}),
+  };
+
+  const answer = (run: () => unknown, baseIr?: GraphIR) => {
+    try {
+      return { content: [{ type: "text" as const, text: serializeCompactToolOutput(run()) }] };
+    } catch (error) {
+      const notices = fileLimitFields(ctx, baseIr);
+      if (Object.keys(notices).length === 0) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text" as const,
+            text: serializeCompactToolOutput({ ...notices, error: message }),
+          },
+        ],
+      };
+    }
   };
 
   const server = new McpServer({
@@ -44,12 +70,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
         "Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link).",
       inputSchema: GetArchitectureOverviewInputSchema.shape,
     },
-    async (args) => {
-      const result = getArchitectureOverview(ctx, args);
-      return {
-        content: [{ type: "text", text: serializeCompactToolOutput(result) }],
-      };
-    },
+    async (args) => answer(() => getArchitectureOverview(ctx, args)),
   );
 
   server.registerTool(
@@ -60,12 +81,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
         "Computes deterministic upstream and downstream blast radius for target files or node IDs, returning risk level, impacted routes/APIs/tables/SDKs, crossed domains, hop breakdown, and a GitTopo deep-link.",
       inputSchema: GetBlastRadiusInputSchema.shape,
     },
-    async (args) => {
-      const result = getBlastRadius(ctx, args);
-      return {
-        content: [{ type: "text", text: serializeCompactToolOutput(result) }],
-      };
-    },
+    async (args) => answer(() => getBlastRadius(ctx, args)),
   );
 
   server.registerTool(
@@ -76,12 +92,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
         "Finds the deterministic shortest directed dependency path (BFS) between two nodes, files, DB tables, or external SDKs with edge kinds, confidence, and imported symbols.",
       inputSchema: TracePathInputSchema.shape,
     },
-    async (args) => {
-      const result = tracePath(ctx, args);
-      return {
-        content: [{ type: "text", text: serializeCompactToolOutput(result) }],
-      };
-    },
+    async (args) => answer(() => tracePath(ctx, args)),
   );
 
   server.registerTool(
@@ -92,12 +103,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
         "Analyzes pull request architectural impact for changed files (full GraphIR diff when base_ir is provided, otherwise blast-radius analysis) including introduced cycles, new cross-domain edges, impacted surfaces, and PR deep-link.",
       inputSchema: GetPrArchitectureDiffInputSchema.shape,
     },
-    async (args) => {
-      const result = getPrArchitectureDiff(ctx, args);
-      return {
-        content: [{ type: "text", text: serializeCompactToolOutput(result) }],
-      };
-    },
+    async (args) => answer(() => getPrArchitectureDiff(ctx, args), args.base_ir),
   );
 
   server.registerTool(
@@ -108,12 +114,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
         "Runs Tarjan SCC circular dependency detection, checks client-to-server boundary leaks ('use client' importing DB tables or non-action server modules), and lists the top 10 highest-coupling nodes.",
       inputSchema: CheckBoundaryHealthInputSchema.shape,
     },
-    async (args) => {
-      const result = checkBoundaryHealth(ctx, args);
-      return {
-        content: [{ type: "text", text: serializeCompactToolOutput(result) }],
-      };
-    },
+    async (args) => answer(() => checkBoundaryHealth(ctx, args)),
   );
 
   return server;

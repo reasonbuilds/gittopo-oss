@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { analyzeRepository, detectRepoMetadata } from "@gittopo/analyzer";
+import {
+  analyzeRepositoryWithCoverage,
+  detectRepoMetadata,
+  parseWholeNumber,
+} from "@gittopo/analyzer";
 import { GITTOPO_MCP_COMMAND, type GraphIR, nodeCommandFor, parseGraphIR } from "@gittopo/graph-ir";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createLocalMcpServer } from "./server.js";
@@ -18,13 +22,30 @@ export interface ParsedBinOptions {
   owner?: string;
   name?: string;
   commitSha?: string;
+  maxFiles?: number;
   publicGitHub?: boolean;
   help: boolean;
 }
 
+const MAX_FILES_FLAG = "--max-files";
+
+function attachMaxFilesValue(argv: string[]): string[] {
+  const args: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] as string;
+    if (arg === MAX_FILES_FLAG) {
+      args.push(`${MAX_FILES_FLAG}=${argv[i + 1] ?? ""}`);
+      i += 1;
+    } else {
+      args.push(arg);
+    }
+  }
+  return args;
+}
+
 export function parseBinArgs(argv: string[]): ParsedBinOptions {
   const parsed = parseArgs({
-    args: argv,
+    args: attachMaxFilesValue(argv),
     allowPositionals: false,
     options: {
       dir: { type: "string" },
@@ -34,9 +55,20 @@ export function parseBinArgs(argv: string[]): ParsedBinOptions {
       owner: { type: "string" },
       name: { type: "string" },
       sha: { type: "string" },
+      "max-files": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
+
+  const maxFiles =
+    typeof parsed.values["max-files"] === "string"
+      ? parseWholeNumber(parsed.values["max-files"], MAX_FILES_FLAG)
+      : undefined;
+  if (maxFiles !== undefined && typeof parsed.values.ir === "string") {
+    throw new Error(
+      `${MAX_FILES_FLAG} cannot be used with --ir because a saved map is not scanned again`,
+    );
+  }
 
   return {
     ...(typeof parsed.values.dir === "string" ? { dir: parsed.values.dir } : {}),
@@ -48,6 +80,7 @@ export function parseBinArgs(argv: string[]): ParsedBinOptions {
     ...(typeof parsed.values.owner === "string" ? { owner: parsed.values.owner } : {}),
     ...(typeof parsed.values.name === "string" ? { name: parsed.values.name } : {}),
     ...(typeof parsed.values.sha === "string" ? { commitSha: parsed.values.sha } : {}),
+    ...(maxFiles !== undefined ? { maxFiles } : {}),
     publicGitHub: Boolean(parsed.values["public-github"]),
     help: Boolean(parsed.values.help),
   };
@@ -62,19 +95,20 @@ async function loadToolContext(options: ParsedBinOptions) {
 
   const targetDir = path.resolve(options.dir ?? ".");
   const meta = detectRepoMetadata(targetDir);
-  const ir = await analyzeRepository({
+  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: options.owner ?? meta.owner,
     name: options.name ?? meta.name,
     commitSha: options.commitSha ?? meta.commitSha,
     ...(meta.defaultBranch ? { defaultBranch: meta.defaultBranch } : {}),
+    ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
   });
   const publicGitHub =
     meta.remoteHost === "github.com" &&
     ir.repo.owner === meta.owner &&
     ir.repo.name === meta.name &&
     (meta.publicGitHub ?? options.publicGitHub ?? false);
-  return { ir, publicGitHub };
+  return { ir, publicGitHub, droppedCodeFiles };
 }
 
 export async function loadGraphIrFromOptions(options: ParsedBinOptions): Promise<GraphIR> {
@@ -96,7 +130,7 @@ export async function startStdioMcpServer(argv: string[] = process.argv.slice(2)
 
   if (options.help) {
     process.stderr.write(
-      `Usage: ${ownCommand()} [--dir <path> | --ir <graph.json>] [--public-github] [--base-url <url>] [--owner <o>] [--name <n>] [--sha <sha>]\nUse --public-github only when you know the repository is public on github.com. This enables links without a network request.\n`,
+      `Usage: ${ownCommand()} [--dir <path> | --ir <graph.json>] [--public-github] [--base-url <url>] [--owner <o>] [--name <n>] [--sha <sha>] [--max-files <n>]\n--max-files keeps only the first n code files of a folder and cannot be used with --ir. Every answer then says how many code files were dropped. Without it, every code file is read.\nUse --public-github only when you know the repository is public on github.com. This enables links without a network request.\n`,
     );
     return;
   }

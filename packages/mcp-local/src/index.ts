@@ -15,6 +15,7 @@ export {
   type ClientToServerLeak,
   type CoupledNodeMetric,
   DEFAULT_GITTOPO_BASE_URL,
+  type FileLimitFields,
   GetArchitectureOverviewInputSchema,
   type GetArchitectureOverviewInput,
   GetBlastRadiusInputSchema,

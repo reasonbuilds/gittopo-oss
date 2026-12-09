@@ -10,6 +10,7 @@ import type {
   ParsedPrismaCall,
   ParsedReExport,
   ParsedStarExport,
+  TypeScriptEmitOptions,
 } from "./types.js";
 
 const HTTP_METHODS = new Set<HttpMethod>([
@@ -230,6 +231,9 @@ interface AstHandlers {
   MemberExpression?: (node: Extract<Node, { type: "MemberExpression" }>) => void;
   CallExpression?: (node: Extract<Node, { type: "CallExpression" }>) => void;
   VariableDeclarator?: (node: Extract<Node, { type: "VariableDeclarator" }>) => void;
+  IfStatement?: (node: Extract<Node, { type: "IfStatement" }>) => void;
+  ConditionalExpression?: (node: Extract<Node, { type: "ConditionalExpression" }>) => void;
+  LogicalExpression?: (node: Extract<Node, { type: "LogicalExpression" }>) => void;
 }
 
 /**
@@ -277,6 +281,451 @@ function walkAst(root: unknown, handlers: AstHandlers): void {
       }
     }
   }
+}
+
+type BrowserBuildValue = { known: true; value: unknown } | { known: false };
+
+const UNKNOWN_IN_BROWSER_BUILD: BrowserBuildValue = { known: false };
+
+/** Which build-time constants the browser build of this file replaces. A Babel config turns both off. */
+export interface BrowserBuildConstants {
+  /** `typeof window` becomes "object". */
+  typeofWindow: boolean;
+  /** `process.env.NEXT_RUNTIME` becomes "". */
+  nextRuntime: boolean;
+}
+
+/**
+ * Value of an expression in the Next.js browser build, where it is a build-time constant.
+ * next 15.5.8 dist/build/swc/options.js sets `typeof window` to "object" for browser code, and
+ * dist/build/define-env.js sets `process.env.NEXT_RUNTIME` to "" there. Both replace only the
+ * global names, so a file that declares its own `window` or `process` gets neither.
+ */
+function browserBuildValue(node: unknown, constants: BrowserBuildConstants): BrowserBuildValue {
+  if (!node || typeof node !== "object") return UNKNOWN_IN_BROWSER_BUILD;
+  const expr = node as Record<string, unknown> & { type?: string };
+  switch (expr.type) {
+    case "ParenthesizedExpression":
+      return browserBuildValue(expr.expression, constants);
+    case "Literal":
+      return typeof expr.value === "string" || typeof expr.value === "boolean"
+        ? { known: true, value: expr.value }
+        : UNKNOWN_IN_BROWSER_BUILD;
+    case "UnaryExpression": {
+      const argument = expr.argument as Record<string, unknown> | undefined;
+      if (expr.operator === "typeof") {
+        return constants.typeofWindow &&
+          argument?.type === "Identifier" &&
+          argument.name === "window"
+          ? { known: true, value: "object" }
+          : UNKNOWN_IN_BROWSER_BUILD;
+      }
+      if (expr.operator === "!") {
+        const inner = browserBuildValue(argument, constants);
+        return inner.known ? { known: true, value: !inner.value } : UNKNOWN_IN_BROWSER_BUILD;
+      }
+      return UNKNOWN_IN_BROWSER_BUILD;
+    }
+    case "MemberExpression":
+      return constants.nextRuntime && memberPath(expr) === "process.env.NEXT_RUNTIME"
+        ? { known: true, value: "" }
+        : UNKNOWN_IN_BROWSER_BUILD;
+    case "BinaryExpression": {
+      const left = browserBuildValue(expr.left, constants);
+      const right = browserBuildValue(expr.right, constants);
+      if (!left.known || !right.known) return UNKNOWN_IN_BROWSER_BUILD;
+      switch (expr.operator) {
+        case "===":
+        case "==":
+          return { known: true, value: left.value === right.value };
+        case "!==":
+        case "!=":
+          return { known: true, value: left.value !== right.value };
+        default:
+          return UNKNOWN_IN_BROWSER_BUILD;
+      }
+    }
+    case "ConditionalExpression": {
+      const test = browserBuildValue(expr.test, constants);
+      if (!test.known) return UNKNOWN_IN_BROWSER_BUILD;
+      return browserBuildValue(test.value ? expr.consequent : expr.alternate, constants);
+    }
+    case "LogicalExpression": {
+      const left = browserBuildValue(expr.left, constants);
+      if (!left.known) return UNKNOWN_IN_BROWSER_BUILD;
+      if (expr.operator === "&&")
+        return left.value ? browserBuildValue(expr.right, constants) : left;
+      if (expr.operator === "||")
+        return left.value ? left : browserBuildValue(expr.right, constants);
+      return UNKNOWN_IN_BROWSER_BUILD;
+    }
+    default:
+      return UNKNOWN_IN_BROWSER_BUILD;
+  }
+}
+
+function memberPath(node: Record<string, unknown>): string | null {
+  if (node.type === "Identifier" && typeof node.name === "string") return node.name;
+  if (node.type !== "MemberExpression") return null;
+  const object = memberPath(node.object as Record<string, unknown>);
+  const property = node.property as Record<string, unknown> | undefined;
+  if (!object || !property) return null;
+  if (!node.computed && property.type === "Identifier" && typeof property.name === "string") {
+    return `${object}.${property.name}`;
+  }
+  if (node.computed && property.type === "Literal" && typeof property.value === "string") {
+    return `${object}.${property.value}`;
+  }
+  return null;
+}
+
+const BROWSER_BUILD_GLOBALS = ["window", "process"] as const;
+
+/** Nodes that only wrap an expression, such as `(window as any)` or `window!`. */
+const EXPRESSION_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+]);
+
+/** Parent node types in which a name is read at any child key. */
+const READ_PARENTS = new Set([
+  "MemberExpression",
+  "UnaryExpression",
+  "CallExpression",
+  "NewExpression",
+  "BinaryExpression",
+  "LogicalExpression",
+  "ConditionalExpression",
+  "SequenceExpression",
+  "ArrayExpression",
+  "SpreadElement",
+  "TemplateLiteral",
+  "TaggedTemplateExpression",
+  "AwaitExpression",
+  "YieldExpression",
+  "ReturnStatement",
+  "ThrowStatement",
+  "ExpressionStatement",
+  "IfStatement",
+  "SwitchStatement",
+  "SwitchCase",
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForStatement",
+  "ChainExpression",
+  "ImportExpression",
+  "JSXExpressionContainer",
+  "JSXSpreadAttribute",
+  "ExportDefaultDeclaration",
+  "ExportSpecifier",
+  "Decorator",
+  "TSExportAssignment",
+  "TSEnumMember",
+  "TSQualifiedName",
+  "TSTypeQuery",
+  "LabeledStatement",
+  "BreakStatement",
+  "ContinueStatement",
+  "MethodDefinition",
+  "PropertyDefinition",
+  "AccessorProperty",
+  "TSAbstractMethodDefinition",
+  "TSAbstractPropertyDefinition",
+  "TSAbstractAccessorProperty",
+]);
+
+/** Parent node types in which a name is read only at the given child key. */
+const READ_KEYS: Record<string, string> = {
+  AssignmentExpression: "right",
+  AssignmentPattern: "right",
+  VariableDeclarator: "init",
+  ForInStatement: "right",
+  ForOfStatement: "right",
+  ArrowFunctionExpression: "body",
+  ClassDeclaration: "superClass",
+  ClassExpression: "superClass",
+  ImportSpecifier: "imported",
+  ExportAllDeclaration: "exported",
+};
+
+interface AstPathEntry {
+  node: Record<string, unknown>;
+  parent: AstPathEntry | null;
+  key: string;
+  inType: boolean;
+}
+
+function nodeType(entry: AstPathEntry | null): string {
+  return typeof entry?.node.type === "string" ? entry.node.type : "";
+}
+
+/** True when the identifier at `entry` is only read, never declared, bound or assigned. */
+function isPlainRead(entry: AstPathEntry): boolean {
+  if (entry.inType) return true;
+  let at = entry;
+  while (at.parent && EXPRESSION_WRAPPERS.has(nodeType(at.parent)) && at.key === "expression") {
+    at = at.parent;
+  }
+  const parent = at.parent;
+  if (!parent) return false;
+  const type = nodeType(parent);
+  if (type === "Property") {
+    return (
+      nodeType(parent.parent) === "ObjectExpression" ||
+      (at.key === "key" && parent.node.shorthand !== true)
+    );
+  }
+  if (READ_PARENTS.has(type)) return true;
+  return READ_KEYS[type] === at.key;
+}
+
+/** True when an assignment target, after its wrappers, is `process.env` or a key below it. */
+function assignsProcessEnv(target: unknown): boolean {
+  let node = target as Record<string, unknown> | undefined;
+  while (node && EXPRESSION_WRAPPERS.has(String(node.type))) {
+    node = node.expression as Record<string, unknown> | undefined;
+  }
+  if (!node || node.type !== "MemberExpression") return false;
+  const pathText = memberPath(node);
+  if (pathText === "process.env" || pathText?.startsWith("process.env.")) return true;
+  return assignsProcessEnv(node.object);
+}
+
+/**
+ * The browser build globals (`window`, `process`) that the file uses in any way other than a
+ * plain read: a declaration, parameter, import, catch binding, TypeScript `import x = ...`,
+ * an assignment such as `(window as any) = undefined`, or an assignment to `process.env`.
+ * Any use not known to be a plain read counts, so an unknown syntax turns guard reading off.
+ */
+function rebindsBrowserGlobals(program: Program): Set<string> {
+  const found = new Set<string>();
+  const stack: AstPathEntry[] = [
+    { node: program as unknown as Record<string, unknown>, parent: null, key: "", inType: false },
+  ];
+  while (stack.length > 0 && found.size < BROWSER_BUILD_GLOBALS.length) {
+    const entry = stack.pop();
+    if (!entry) continue;
+    const record = entry.node;
+    const type = typeof record.type === "string" ? record.type : "";
+    if (type === "Identifier" && typeof record.name === "string") {
+      const name = record.name;
+      if ((name === "window" || name === "process") && !isPlainRead(entry)) found.add(name);
+    }
+    if (
+      (type === "AssignmentExpression" && assignsProcessEnv(record.left)) ||
+      (type === "UpdateExpression" && assignsProcessEnv(record.argument))
+    ) {
+      found.add("process");
+    }
+    const childInType =
+      entry.inType || type === "TSInterfaceDeclaration" || type === "TSTypeAliasDeclaration";
+    for (const key of Object.keys(record)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      const value = record[key];
+      const inType = childInType || TYPE_POSITION_KEYS.has(key);
+      const children = Array.isArray(value) ? value : [value];
+      for (const child of children) {
+        if (child && typeof child === "object" && !Array.isArray(child)) {
+          stack.push({ node: child as Record<string, unknown>, parent: entry, key, inType });
+        }
+      }
+    }
+  }
+  return found;
+}
+
+const OWN_SCOPE_NODES = new Set(["FunctionExpression", "ArrowFunctionExpression"]);
+
+/**
+ * Ranges of the functions declared in a dropped branch outside any function of that branch,
+ * sorted by start. In production builds of a "use client" file that calls such code, Next.js
+ * 16.5.1 Turbopack keeps these functions and the imports in them, also inside a class static
+ * block, while Next.js 15.5.8 webpack and Next.js 16.5.1 webpack drop them. All three builds
+ * drop a function declared inside a nested function, a method or a class field.
+ */
+function functionsDeclaredInBranch(branch: unknown): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  const stack: unknown[] = [branch];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    const type = String(record.type);
+    if (type === "FunctionDeclaration") {
+      if (typeof record.start === "number" && typeof record.end === "number") {
+        found.push([record.start, record.end]);
+      }
+      continue;
+    }
+    if (OWN_SCOPE_NODES.has(type)) continue;
+    if (type === "ClassDeclaration" || type === "ClassExpression") {
+      const members = (record.body as { body?: unknown[] } | undefined)?.body ?? [];
+      for (const member of members) {
+        if ((member as { type?: unknown } | null)?.type === "StaticBlock") stack.push(member);
+      }
+      continue;
+    }
+    for (const key of Object.keys(record)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      stack.push(record[key]);
+    }
+  }
+  return found.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Source ranges the Next.js browser build drops: branches of `if` and `?:` whose test is a
+ * constant there. Next.js 15.5.8 webpack, Next.js 16.5.1 webpack and Next.js 16.5.1 Turbopack
+ * all drop these branches before they resolve their imports. Turbopack keeps the right side of
+ * `&&` and `||`, so those are not dropped here. Turbopack also keeps a function declared inside
+ * a dropped branch, so those functions are left out of the dropped ranges.
+ */
+function rangesDroppedFromBrowserBuild(
+  program: Program,
+  constants: BrowserBuildConstants,
+): Array<[number, number]> {
+  const rebound = rebindsBrowserGlobals(program);
+  const fileConstants: BrowserBuildConstants = {
+    typeofWindow: constants.typeofWindow && !rebound.has("window"),
+    nextRuntime: constants.nextRuntime && !rebound.has("process"),
+  };
+  if (!fileConstants.typeofWindow && !fileConstants.nextRuntime) return [];
+  const ranges: Array<[number, number]> = [];
+  const addRange = (branch: unknown) => {
+    const span = branch as { start?: number; end?: number } | null | undefined;
+    if (!span || typeof span.start !== "number" || typeof span.end !== "number") return;
+    let from = span.start;
+    for (const [start, end] of functionsDeclaredInBranch(branch)) {
+      if (start > from) ranges.push([from, start]);
+      from = Math.max(from, end);
+    }
+    if (span.end > from) ranges.push([from, span.end]);
+  };
+  const addDeadBranch = (node: { test: unknown; consequent: unknown; alternate?: unknown }) => {
+    const test = browserBuildValue(node.test, fileConstants);
+    if (!test.known) return;
+    addRange(test.value ? node.alternate : node.consequent);
+  };
+  walkAst(program, {
+    IfStatement: addDeadBranch,
+    ConditionalExpression: addDeadBranch,
+  });
+  return ranges;
+}
+
+const TYPE_SCRIPT_FILE_RE = /\.(?:ts|tsx|mts|cts)$/i;
+
+const TYPE_POSITION_KEYS = new Set([
+  "typeAnnotation",
+  "returnType",
+  "typeParameters",
+  "typeArguments",
+  "superTypeArguments",
+  "superTypeParameters",
+  "implements",
+]);
+
+const TYPE_DECLARATION_NODES = new Set([
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSDeclareFunction",
+]);
+
+const NON_REFERENCE_KEYS: Record<string, ReadonlySet<string>> = {
+  MemberExpression: new Set(["property"]),
+  Property: new Set(["key"]),
+  PropertyDefinition: new Set(["key"]),
+  MethodDefinition: new Set(["key"]),
+  AccessorProperty: new Set(["key"]),
+  TSAbstractPropertyDefinition: new Set(["key"]),
+  TSAbstractMethodDefinition: new Set(["key"]),
+  TSAbstractAccessorProperty: new Set(["key"]),
+  ExportSpecifier: new Set(["exported"]),
+  LabeledStatement: new Set(["label"]),
+  BreakStatement: new Set(["label"]),
+  ContinueStatement: new Set(["label"]),
+  MetaProperty: new Set(["meta", "property"]),
+  JSXAttribute: new Set(["name"]),
+  JSXMemberExpression: new Set(["property"]),
+};
+
+interface IdentifierUsage {
+  value: Set<string>;
+  type: Set<string>;
+  hasJsx: boolean;
+}
+
+/**
+ * Splits identifier references into value positions and type positions so an import written
+ * without `type` but used only in types is treated like `import type`, the way TypeScript
+ * elides it from emitted code. Returns null when decorators are present, because decorator
+ * metadata can turn type annotations into runtime references.
+ */
+function collectIdentifierUsage(program: Program): IdentifierUsage | null {
+  const usage: IdentifierUsage = { value: new Set(), type: new Set(), hasJsx: false };
+  const stack: Array<{ node: unknown; inType: boolean }> = [{ node: program, inType: false }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (!entry) continue;
+    const { node, inType } = entry;
+    if (!node || typeof node !== "object") continue;
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        stack.push({ node: node[i], inType });
+      }
+      continue;
+    }
+
+    const record = node as Record<string, unknown>;
+    const nodeType = typeof record.type === "string" ? record.type : "";
+
+    if (nodeType === "Decorator") return null;
+    if (nodeType === "JSXElement" || nodeType === "JSXFragment") usage.hasJsx = true;
+    if (nodeType === "ImportDeclaration" || nodeType === "ExportAllDeclaration") continue;
+    if (nodeType === "ExportNamedDeclaration" && record.source) continue;
+
+    let childInType = inType;
+    if (
+      TYPE_DECLARATION_NODES.has(nodeType) ||
+      record.declare === true ||
+      record.exportKind === "type" ||
+      record.importKind === "type"
+    ) {
+      childInType = true;
+    }
+
+    if (nodeType === "Identifier" || nodeType === "JSXIdentifier") {
+      const name = record.name;
+      if (typeof name === "string") {
+        (childInType ? usage.type : usage.value).add(name);
+      }
+    }
+
+    const skipKeys = NON_REFERENCE_KEYS[nodeType];
+    const isComputed = record.computed === true;
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (!key || key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      if (skipKeys?.has(key) && !(isComputed && (key === "property" || key === "key"))) continue;
+      const val = record[key];
+      if (val && typeof val === "object") {
+        stack.push({ node: val, inType: childInType || TYPE_POSITION_KEYS.has(key) });
+      }
+    }
+  }
+
+  return usage;
 }
 
 function extractForeignKeyCallsFromThirdArg(
@@ -358,7 +807,19 @@ function detectTopLevelDirective(program: Program): Directive | undefined {
   return undefined;
 }
 
-export function extractModuleInfo(filePath: string, sourceText: string): ParsedModule {
+const DEFAULT_EMIT_OPTIONS: TypeScriptEmitOptions = {
+  keepsValueImports: false,
+  jsxFactoryNames: ["React"],
+};
+
+const JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
+
+export function extractModuleInfo(
+  filePath: string,
+  sourceText: string,
+  emitOptions: TypeScriptEmitOptions = DEFAULT_EMIT_OPTIONS,
+  browserBuild: BrowserBuildConstants = { typeofWindow: true, nextRuntime: true },
+): ParsedModule {
   const lineStarts = buildLineStarts(sourceText);
   const loc = sourceText.length === 0 ? 0 : lineStarts.length;
 
@@ -379,6 +840,21 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
     }
   }
 
+  const identifierUsage =
+    TYPE_SCRIPT_FILE_RE.test(filePath) && !emitOptions.keepsValueImports
+      ? collectIdentifierUsage(program)
+      : null;
+  if (identifierUsage?.hasJsx) {
+    for (const name of emitOptions.jsxFactoryNames) identifierUsage.value.add(name);
+    for (const comment of parsed.comments) {
+      for (const match of comment.value.matchAll(JSX_PRAGMA_RE)) {
+        if (match[1]) identifierUsage.value.add(match[1]);
+      }
+    }
+  }
+  const isUsedOnlyAsType = (localName: string): boolean =>
+    identifierUsage?.type.has(localName) === true && !identifierUsage.value.has(localName);
+
   // Extract static imports
   const imports: ParsedImport[] = [];
   for (const imp of mod.staticImports) {
@@ -398,12 +874,18 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
           importedName: "default",
           localName: entry.localName.value,
           isType: entry.isType,
+          ...(!entry.isType && isUsedOnlyAsType(entry.localName.value)
+            ? { usedOnlyAsType: true }
+            : {}),
         });
       } else if (kind === "Name" || kind === "Source") {
         bindings.push({
           importedName: entry.importName.name ?? entry.localName.value,
           localName: entry.localName.value,
           isType: entry.isType,
+          ...(!entry.isType && isUsedOnlyAsType(entry.localName.value)
+            ? { usedOnlyAsType: true }
+            : {}),
         });
       }
     }
@@ -418,6 +900,9 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       bindings,
       isNamespace,
       ...(namespaceLocalName ? { namespaceLocalName } : {}),
+      ...(namespaceLocalName !== undefined && isUsedOnlyAsType(namespaceLocalName)
+        ? { namespaceUsedOnlyAsType: true }
+        : {}),
       isSideEffect,
       isTypeOnly,
       line,
@@ -426,13 +911,21 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
 
   // Extract dynamic imports with static string literal specifiers
   const dynamicImports: ParsedDynamicImport[] = [];
+  const droppedRanges =
+    mod.dynamicImports.length > 0 || sourceText.includes("require")
+      ? rangesDroppedFromBrowserBuild(program, browserBuild)
+      : [];
+  const isDroppedFromBrowserBuild = (node: { start: number; end: number }) =>
+    droppedRanges.some(([start, end]) => node.start >= start && node.end <= end);
   for (const dyn of mod.dynamicImports) {
     const rawReq = sourceText.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
     const specifier = unquoteStaticLiteral(rawReq);
     if (specifier) {
+      const dropped = isDroppedFromBrowserBuild(dyn);
       dynamicImports.push({
         specifier,
         line: offsetToLine(lineStarts, dyn.start),
+        ...(dropped ? { droppedFromBrowserBuild: true } : {}),
       });
     }
   }
@@ -524,6 +1017,12 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
   const envKeySet = new Set<string>();
   const prismaCalls: ParsedPrismaCall[] = [];
   const drizzleTables: ParsedDrizzleTable[] = [];
+  const membersByObject = new Map<string, Set<string>>();
+  const addMember = (objectName: string, member: string) => {
+    const set = membersByObject.get(objectName) ?? new Set<string>();
+    set.add(member);
+    membersByObject.set(objectName, set);
+  };
 
   walkAst(program, {
     JSXElement() {
@@ -547,6 +1046,13 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       }
     },
     MemberExpression(node) {
+      if (
+        !node.computed &&
+        node.object.type === "Identifier" &&
+        node.property.type === "Identifier"
+      ) {
+        addMember(node.object.name, node.property.name);
+      }
       // Extract process.env.KEY or process.env["KEY"] (key names ONLY, never values)
       if (
         node.object.type === "MemberExpression" &&
@@ -603,6 +1109,7 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
               isSideEffect: true,
               isTypeOnly: false,
               line: offsetToLine(lineStarts, call.start),
+              ...(isDroppedFromBrowserBuild(call) ? { droppedFromBrowserBuild: true } : {}),
             });
           }
         }
@@ -631,6 +1138,16 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       }
     },
     VariableDeclarator(decl) {
+      if (decl.id.type === "ObjectPattern" && decl.init) {
+        const source = unwrapExpression(decl.init);
+        if (source.type === "Identifier") {
+          for (const prop of decl.id.properties) {
+            if (prop.type === "Property" && !prop.computed && prop.key.type === "Identifier") {
+              addMember(source.name, prop.key.name);
+            }
+          }
+        }
+      }
       if (decl.id.type !== "Identifier" || !decl.init) {
         return;
       }
@@ -696,6 +1213,17 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       });
     },
   });
+
+  for (const imp of imports) {
+    for (const binding of imp.bindings) {
+      const members = membersByObject.get(binding.localName);
+      if (members && members.size > 0) binding.accessedMembers = [...members].sort();
+    }
+    const namespaceMembers = imp.namespaceLocalName && membersByObject.get(imp.namespaceLocalName);
+    if (namespaceMembers && namespaceMembers.size > 0) {
+      imp.namespaceAccessedMembers = [...namespaceMembers].sort();
+    }
+  }
 
   return {
     filePath,

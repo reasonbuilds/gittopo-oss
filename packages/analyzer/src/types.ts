@@ -15,6 +15,9 @@ export interface ImportBinding {
   importedName: string;
   localName: string;
   isType: boolean;
+  usedOnlyAsType?: boolean;
+  /** Members read from a default import, as `local.Name` or `const { Name } = local`. */
+  accessedMembers?: string[];
 }
 
 export interface ParsedImport {
@@ -22,14 +25,21 @@ export interface ParsedImport {
   bindings: ImportBinding[];
   isNamespace: boolean;
   namespaceLocalName?: string;
+  namespaceUsedOnlyAsType?: boolean;
+  /** Members read from the namespace import, as `ns.Name` or `const { Name } = ns`. */
+  namespaceAccessedMembers?: string[];
   isSideEffect: boolean;
   isTypeOnly: boolean;
   line: number;
+  /** A require() call in a branch that the Next.js browser build drops before it resolves imports. */
+  droppedFromBrowserBuild?: boolean;
 }
 
 export interface ParsedDynamicImport {
   specifier: string;
   line: number;
+  /** The import() sits in a branch that the Next.js browser build drops before it resolves imports. */
+  droppedFromBrowserBuild?: boolean;
 }
 
 export interface ParsedReExport {
@@ -72,6 +82,11 @@ export interface ParsedDrizzleTable {
   exported: boolean;
   references: DrizzleForeignKeyRef[];
   line: number;
+}
+
+export interface TypeScriptEmitOptions {
+  keepsValueImports: boolean;
+  jsxFactoryNames: string[];
 }
 
 export interface ParsedModule {

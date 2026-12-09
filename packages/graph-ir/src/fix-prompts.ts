@@ -8,15 +8,21 @@ import {
   type RepoHealthIssueSeverity,
   type RepoHealthScore,
   type TangleWithLinkKinds,
+  describeDatabaseTableUse,
+  describeServerCodeProof,
+  describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
-  extractServerEnvKeys,
+  detectUnconfirmedClientToServerLeaks,
   findHighBlastRadiusHotspots,
+  findServerCodeNodeIds,
   findTanglesWithLinkKinds,
   formatNodeRef,
+  leakCallsDatabase,
   scoreRepoHealth,
 } from "./health-score.js";
 import { GITTOPO_CLI_COMMAND, GITTOPO_SETUP_HINT } from "./install-command.js";
 import type { GraphIR, GraphNode } from "./schema.js";
+import { findServerClientRule } from "./server-code-rule.js";
 
 export interface FixPromptItem {
   id: string;
@@ -91,6 +97,29 @@ function findDirectServerCallers(
   };
 }
 
+function describeImportForPrompt(
+  leak: ClientToServerLeakDetail | undefined,
+  targetRef: string,
+): string {
+  if (!leak) return `imports server exports from \`${targetRef}\``;
+  if (leak.reason === "db_table") return describeDatabaseTableUse(leak);
+  const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
+  const ways: string[] = [];
+  if (names.length > 0) {
+    ways.push(
+      leak.reason === "server_sdk"
+        ? `uses ${formatSymbols(names)} from \`${targetRef}\` at run time`
+        : `imports ${formatSymbols(names)} from \`${targetRef}\``,
+    );
+  }
+  if (leak.symbols.includes("import()")) {
+    ways.push(`loads \`${targetRef}\` with a dynamic import()`);
+  }
+  if (leak.symbols.includes("*")) ways.push(`loads \`${targetRef}\` for its side effects`);
+  if (ways.length === 0) ways.push(`imports \`${targetRef}\``);
+  return ways.join(" and ");
+}
+
 function buildBoundaryLeakPrompt(
   graph: GraphIR,
   nodeMap: Map<string, GraphNode>,
@@ -100,60 +129,39 @@ function buildBoundaryLeakPrompt(
 ): FixPromptItem {
   const sourceRef = leak?.sourceRef ?? issue.affectedFiles[0] ?? "client file";
   const targetRef = leak?.targetRef ?? issue.affectedFiles[1] ?? "server module";
-  const importedText = leak ? formatSymbols(leak.symbols) : "server exports";
   const lineText = formatLineSuffix(leak?.line);
+  const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
+  const callsDatabase = leak ? leakCallsDatabase(leak) : false;
+  const howText = describeImportForPrompt(leak, targetRef);
 
   const riskReasons: string[] = [];
   if (leak?.reason === "db_table") {
     riskReasons.push(
-      `\`${targetRef}\` is a database table definition and cannot be queried directly from browser code.`,
+      `Table \`${tableName}\` (defined in \`${targetRef}\`) can be used only from server code, not from browser code.`,
     );
   } else if (leak?.reason === "api_route") {
     riskReasons.push(
       `\`${targetRef}\` is a server API route handler and should be invoked over HTTP instead of imported directly.`,
     );
   } else if (leak?.reason === "server_sdk") {
-    riskReasons.push(
-      `\`${targetRef}\` is a server-only backend service that cannot run safely in client bundles.`,
-    );
+    const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
+    riskReasons.push(`\`${targetRef}\` can run only on the server. ${reason}`.trim());
   } else {
-    const details: string[] = [];
-    if (leak && leak.targetTables.length > 0) {
-      details.push(`queries tables (${leak.targetTables.join(", ")})`);
-    }
-    if (leak && leak.targetServerEnvKeys.length > 0) {
-      details.push(`reads server env keys (${leak.targetServerEnvKeys.join(", ")})`);
-    }
-    const detailSuffix = details.length > 0 ? `: ${details.join("; ")}` : "";
-    riskReasons.push(`\`${targetRef}\` contains server-only logic${detailSuffix}.`);
+    const proof = leak ? describeServerCodeProof(leak) : [];
+    const detailSuffix = proof.length > 0 ? `: it ${proof.join("; ")}` : "";
+    riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
   }
   riskReasons.push(
-    `Importing it inside \`"use client"\` file \`${sourceRef}\` can break production builds or expose backend code to browsers.`,
+    tableName && callsDatabase
+      ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
+      : tableName
+        ? `Importing table object \`${tableName}\` into \`"use client"\` file \`${sourceRef}\` puts \`${targetRef}\` and the modules it imports into the browser bundle.`
+        : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
   );
 
   const serverCallers = leak
     ? findDirectServerCallers(graph, nodeMap, leak.targetNodeId)
     : { apiRoutes: [], serverActions: [], otherCallers: [] };
-
-  const targetBlast = leak
-    ? computeBlastRadius(graph, {
-        changedNodeIds: [leak.targetNodeId],
-        maxUpstreamHops: 2,
-        maxDownstreamHops: 1,
-        includeUtilities: false,
-      })
-    : null;
-
-  const sharedCallers = targetBlast
-    ? [
-        ...targetBlast.impactedApiRoutes,
-        ...targetBlast.impactedRoutes,
-        ...serverCallers.otherCallers,
-      ]
-        .map((id) => formatNodeRef(nodeMap.get(id), id))
-        .filter((ref) => ref !== sourceRef && ref !== targetRef)
-    : [];
-  const uniqueSharedCallers = [...new Set(sharedCallers)].sort(compareLex).slice(0, 6);
 
   const bridgeSuggestions: string[] = [];
   if (serverCallers.apiRoutes.length > 0) {
@@ -175,17 +183,54 @@ function buildBoundaryLeakPrompt(
   const bridgeInstruction =
     bridgeSuggestions.length > 0
       ? `Route the client call through ${bridgeSuggestions.join(" or ")} (or add a dedicated Server Action / API handler) passing only JSON-serializable arguments.`
-      : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
+      : tableName
+        ? `Move the ${callsDatabase ? "database call" : `code that uses table \`${tableName}\``} into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
+        : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
 
-  const watchOutLines =
-    uniqueSharedCallers.length > 0
+  const directUsers = [
+    ...new Set([
+      ...serverCallers.apiRoutes,
+      ...serverCallers.serverActions,
+      ...serverCallers.otherCallers,
+    ]),
+  ]
+    .filter((ref) => ref !== sourceRef && ref !== targetRef)
+    .sort(compareLex);
+  const shownDirectUsers = directUsers.slice(0, 6).map((c) => `\`${c}\``);
+  if (directUsers.length > 6) shownDirectUsers.push(`${directUsers.length - 6} more`);
+
+  const watchOutLines = tableName
+    ? directUsers.length > 0
       ? [
-          `- \`${targetRef}\` is also used by ${uniqueSharedCallers.map((c) => `\`${c}\``).join(", ")}. Keep its server exports backward-compatible.`,
+          `- Table \`${tableName}\` is also used by ${shownDirectUsers.join(", ")}. Keep those server-side uses working.`,
+        ]
+      : [`- Keep the server-side uses of table \`${tableName}\` working.`]
+    : directUsers.length > 0
+      ? [
+          `- \`${targetRef}\` is also used by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
         ]
       : [`- Keep \`${targetRef}\` working cleanly for all server-side callers.`];
 
+  const refactorSteps = tableName
+    ? [
+        callsDatabase
+          ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
+          : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
+        `2. ${bridgeInstruction}`,
+        `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
+        callsDatabase
+          ? `4. Confirm no \`"use client"\` file calls the database itself.`
+          : `4. Confirm no \`"use client"\` file imports a database table object.`,
+      ]
+    : [
+        `1. Remove the run-time import of \`${targetRef}\` from \`${sourceRef}\`.`,
+        `2. ${bridgeInstruction}`,
+        `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
+        `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,
+      ];
+
   const prompt = [
-    `Fix the client-to-server boundary leak where \`${sourceRef}\` (\`"use client"\`) imports ${importedText} from \`${targetRef}\`${lineText}.`,
+    `Fix the client-to-server boundary leak where \`${sourceRef}\` (\`"use client"\`) ${howText}${lineText}.`,
     "",
     "Why this matters:",
     ...riskReasons.map((r) => `- ${r}`),
@@ -194,10 +239,7 @@ function buildBoundaryLeakPrompt(
     ...watchOutLines,
     "",
     "Refactor steps:",
-    `1. Remove the direct runtime import of \`${targetRef}\` from \`${sourceRef}\`.`,
-    `2. ${bridgeInstruction}`,
-    `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
-    `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,
+    ...refactorSteps,
     "",
     "Verification:",
     "- Run your typecheck, test suite, and production build to confirm client bundling succeeds without regressions.",
@@ -209,7 +251,9 @@ function buildBoundaryLeakPrompt(
     issueId: issue.id,
     severity: issue.severity,
     category: issue.category,
-    title: `Remove server import from client file ${sourceRef}`,
+    title: tableName
+      ? `Remove ${callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
+      : `Remove server import from client file ${sourceRef}`,
     estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
     affectedFiles: issue.affectedFiles,
     prompt,
@@ -547,12 +591,7 @@ function formatCappedInlineList(items: string[], maxItems: number, backtick = tr
 }
 
 function findServerOnlyModules(graph: GraphIR): string[] {
-  const dbQuerySources = new Set<string>();
-  for (const edge of graph.edges) {
-    if (edge.kind === "db_query") {
-      dbQuerySources.add(edge.source);
-    }
-  }
+  const serverCodeIds = findServerCodeNodeIds(graph);
 
   const serverFiles: string[] = [];
   for (const node of graph.nodes) {
@@ -566,11 +605,7 @@ function findServerOnlyModules(graph: GraphIR): string[] {
       continue;
     }
     if (node.directive === "use_client" || node.kind === "server_action") continue;
-    const isServerOnly =
-      node.kind === "api_route" ||
-      node.lane === "data" ||
-      dbQuerySources.has(node.id) ||
-      extractServerEnvKeys(node).length > 0;
+    const isServerOnly = node.kind === "api_route" || serverCodeIds.has(node.id);
     if (isServerOnly) {
       serverFiles.push(node.filePath);
     }
@@ -706,6 +741,10 @@ export function generateCompactAgentContext(
     if (leaks.length > 5) {
       lines.push(`  - Plus ${leaks.length - 5} more boundary leaks.`);
     }
+  }
+  const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
+  if (unconfirmedLeakCount > 0) {
+    lines.push(`- ${describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount)}`);
   }
   lines.push("");
 

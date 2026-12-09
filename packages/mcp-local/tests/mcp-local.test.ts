@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeRepository } from "@gittopo/analyzer";
-import type { GraphIR } from "@gittopo/graph-ir";
+import { type GraphIR, detectClientToServerLeaks, scoreRepoHealth } from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -208,6 +208,177 @@ describe("@gittopo/mcp-local", () => {
     expect(nodeEnvHealth.clientToServerLeaks.some((leak) => leak.target === "lib/utils.ts")).toBe(
       false,
     );
+  });
+
+  it("check_boundary_health and the score use one leak rule and report the same leaks", () => {
+    const withPrismaHelper: GraphIR = {
+      ...fixtureIr,
+      nodes: [
+        ...fixtureIr.nodes,
+        {
+          id: "sdk:prisma",
+          label: "Prisma",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        {
+          id: "file:components/role-badge.tsx",
+          label: "role-badge.tsx",
+          kind: "component",
+          lane: "ui",
+          filePath: "components/role-badge.tsx",
+          directive: "use_client",
+          exportedSymbols: ["RoleBadge"],
+        },
+        {
+          id: "file:lib/workspace-roles.ts",
+          label: "workspace-roles.ts",
+          kind: "service",
+          lane: "domain",
+          filePath: "lib/workspace-roles.ts",
+          exportedSymbols: ["WORKSPACE_ROLES"],
+        },
+      ],
+      edges: [
+        ...fixtureIr.edges,
+        {
+          id: "e-roles-prisma",
+          source: "file:lib/workspace-roles.ts",
+          target: "sdk:prisma",
+          kind: "sdk_call",
+          confidence: "deterministic",
+          symbols: ["WorkspaceRole"],
+        },
+        {
+          id: "e-badge-roles",
+          source: "file:components/role-badge.tsx",
+          target: "file:lib/workspace-roles.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["WORKSPACE_ROLES"],
+        },
+      ],
+    };
+
+    for (const ir of [fixtureIr, withPrismaHelper]) {
+      const health = checkBoundaryHealth({ ir }, { exclude_utilities: true });
+      const score = scoreRepoHealth(ir);
+      const shared = detectClientToServerLeaks(ir);
+      expect(health.clientToServerLeakCount).toBe(score.metrics.clientToServerLeaks);
+      expect(health.clientToServerLeakCount).toBe(shared.length);
+      expect(health.clientToServerLeaks.map((l) => [l.source, l.target, l.reason])).toEqual(
+        shared.map((l) => [l.sourceRef, l.targetRef, l.reason]),
+      );
+    }
+    expect(checkBoundaryHealth({ ir: withPrismaHelper }).clientToServerLeakCount).toBe(
+      checkBoundaryHealth({ ir: fixtureIr }).clientToServerLeakCount,
+    );
+  });
+
+  it("check_boundary_health keeps leaks it cannot confirm in a 1.0.0 map out of the count and the status", () => {
+    const withLeak = (schemaVersion: GraphIR["schemaVersion"]): GraphIR => ({
+      ...fixtureIr,
+      schemaVersion,
+      nodes: [
+        ...fixtureIr.nodes,
+        {
+          id: "file:components/usage-chart.tsx",
+          label: "usage-chart.tsx",
+          kind: "component",
+          lane: "ui",
+          filePath: "components/usage-chart.tsx",
+          directive: "use_client",
+          exportedSymbols: ["UsageChart"],
+        },
+        {
+          id: "file:lib/usage-queries.ts",
+          label: "usage-queries.ts",
+          kind: "service",
+          lane: "domain",
+          filePath: "lib/usage-queries.ts",
+          exportedSymbols: ["UsageRow"],
+          serverOnly: true,
+        },
+      ],
+      edges: [
+        ...fixtureIr.edges,
+        {
+          id: "e-chart-usage",
+          source: "file:components/usage-chart.tsx",
+          target: "file:lib/usage-queries.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["UsageRow"],
+        },
+      ],
+    });
+
+    const base = checkBoundaryHealth({ ir: fixtureIr });
+    const confirmed = checkBoundaryHealth({ ir: withLeak("1.1.0") });
+    expect(confirmed.clientToServerLeakCount).toBe(base.clientToServerLeakCount + 1);
+    expect(confirmed.status).toBe("unhealthy");
+    expect(confirmed.unconfirmedClientToServerLeakCount).toBe(0);
+
+    const old = checkBoundaryHealth({ ir: withLeak("1.0.0") });
+    expect(old.clientToServerLeakCount).toBe(0);
+    expect(old.clientToServerLeaks).toEqual([]);
+    expect(old.status).toBe(base.cycleCount > 0 ? "unhealthy" : "healthy");
+    expect(old.unconfirmedClientToServerLeakCount).toBe(base.clientToServerLeakCount + 1);
+    expect(old.unconfirmedClientToServerLeakNote).toContain("could not be confirmed");
+    expect(scoreRepoHealth(withLeak("1.0.0")).unconfirmedClientToServerLeaks).toBe(
+      old.unconfirmedClientToServerLeakCount,
+    );
+  });
+
+  it("check_boundary_health counts a client file's own database call in a 1.0.0 map as a confirmed leak", () => {
+    const oldMap: GraphIR = {
+      ...fixtureIr,
+      schemaVersion: "1.0.0",
+      nodes: [
+        ...fixtureIr.nodes,
+        {
+          id: "file:components/user-count.tsx",
+          label: "user-count.tsx",
+          kind: "component",
+          lane: "ui",
+          filePath: "components/user-count.tsx",
+          directive: "use_client",
+          exportedSymbols: ["UserCount"],
+        },
+        {
+          id: "table:AuditEvent",
+          label: "AuditEvent",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      edges: [
+        ...fixtureIr.edges,
+        {
+          id: "e-count-audit",
+          source: "file:components/user-count.tsx",
+          target: "table:AuditEvent",
+          kind: "db_query",
+          confidence: "deterministic",
+          symbols: ["auditEvent.count"],
+        },
+      ],
+    };
+
+    const result = checkBoundaryHealth({ ir: oldMap });
+    expect(result.clientToServerLeaks).toEqual([
+      expect.objectContaining({
+        source: "components/user-count.tsx",
+        target: "prisma/schema.prisma",
+        reason: "db_table",
+      }),
+    ]);
+    expect(result.clientToServerLeakCount).toBe(1);
+    expect(result.status).toBe("unhealthy");
+    expect(scoreRepoHealth(oldMap).metrics.clientToServerLeaks).toBe(1);
   });
 
   it("wires all 5 tools onto McpServer and responds cleanly over MCP transport", async () => {

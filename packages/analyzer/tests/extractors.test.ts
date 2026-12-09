@@ -142,6 +142,116 @@ describe("Oxc AST extractor", () => {
     expect(mod.imports[5]?.isTypeOnly).toBe(false);
     expect(mod.imports[5]?.isSideEffect).toBe(true);
   });
+
+  it("marks imports written without `type` but used only in type positions, and keeps them as imports", () => {
+    const source = `
+      "use client";
+      import { Integration, WorkspaceRole, Plan } from "@prisma/client";
+      import * as Server from "../lib/server";
+      import Settings from "../lib/settings";
+      import { Badge, BadgeProps } from "./badge";
+      import { schema } from "../lib/schema";
+      import { unusedHelper } from "../lib/unused";
+
+      type Row = Pick<Integration, "id"> & { plan: Plan };
+      interface Props extends BadgeProps { row: Row; svc?: Server.Service; settings: typeof Settings }
+      const allRoles = Object.values(WorkspaceRole);
+      export const parsed: Integration | null = schema.parse({} as Plan);
+      export function View(props: Props) {
+        return <Badge label={allRoles.join()} />;
+      }
+    `;
+
+    const mod = extractModuleInfo("components/view.tsx", source);
+    const bySpecifier = new Map(mod.imports.map((imp) => [imp.specifier, imp]));
+    const prisma = bySpecifier.get("@prisma/client");
+    const marks = (specifier: string) =>
+      bySpecifier
+        .get(specifier)
+        ?.bindings.map((b) => [b.localName, b.isType, b.usedOnlyAsType === true]);
+    for (const imp of mod.imports) {
+      expect(imp.isTypeOnly).toBe(false);
+    }
+    expect(marks("@prisma/client")).toEqual([
+      ["Integration", false, true],
+      ["WorkspaceRole", false, false],
+      ["Plan", false, true],
+    ]);
+    expect(bySpecifier.get("../lib/server")?.namespaceUsedOnlyAsType).toBe(true);
+    expect(marks("../lib/settings")).toEqual([["Settings", false, true]]);
+    expect(marks("./badge")).toEqual([
+      ["Badge", false, false],
+      ["BadgeProps", false, true],
+    ]);
+    expect(marks("../lib/schema")).toEqual([["schema", false, false]]);
+    expect(marks("../lib/unused")).toEqual([["unusedHelper", false, false]]);
+  });
+
+  it("keeps type-position imports when the compiler keeps value imports, and keeps JSX factory imports", () => {
+    const typePositionClass = `
+      import { BillingClient } from "../lib/billing-client";
+      export function describe(client: BillingClient) { return String(client); }
+    `;
+    expect(
+      extractModuleInfo("lib/describe.ts", typePositionClass).imports[0]?.bindings[0]
+        ?.usedOnlyAsType === true,
+    ).toBe(true);
+    expect(
+      extractModuleInfo("lib/describe.ts", typePositionClass, {
+        keepsValueImports: true,
+        jsxFactoryNames: [],
+      }).imports[0]?.bindings[0]?.usedOnlyAsType === true,
+    ).toBe(false);
+
+    const pragmaFactory = `
+      /** @jsx h */
+      import { h } from "./renderer";
+      export type Node = ReturnType<typeof h>;
+      export const view = <div />;
+    `;
+    expect(
+      extractModuleInfo("components/view.tsx", pragmaFactory, {
+        keepsValueImports: false,
+        jsxFactoryNames: [],
+      }).imports[0]?.bindings[0]?.usedOnlyAsType === true,
+    ).toBe(false);
+
+    const classicReact = `
+      import React from "react";
+      export const View: React.FC = () => <div />;
+    `;
+    expect(
+      extractModuleInfo("components/view.tsx", classicReact).imports[0]?.bindings[0]
+        ?.usedOnlyAsType === true,
+    ).toBe(false);
+    expect(
+      extractModuleInfo("components/view.tsx", classicReact, {
+        keepsValueImports: false,
+        jsxFactoryNames: [],
+      }).imports[0]?.bindings[0]?.usedOnlyAsType === true,
+    ).toBe(true);
+  });
+
+  it("keeps type-position imports as runtime imports in plain JavaScript and in decorated files", () => {
+    const jsMod = extractModuleInfo(
+      "lib/plain.js",
+      `import { Thing } from "./thing"; export const x = 1;`,
+    );
+    expect(jsMod.imports[0]?.bindings[0]?.usedOnlyAsType === true).toBe(false);
+
+    const decorated = extractModuleInfo(
+      "lib/service.ts",
+      `
+        import { Repo } from "./repo";
+        import { Injectable } from "./di";
+        @Injectable()
+        export class Service { constructor(private repo: Repo) {} }
+      `,
+    );
+    expect(
+      decorated.imports.find((i) => i.specifier === "./repo")?.bindings[0]?.usedOnlyAsType,
+    ).toBeUndefined();
+  });
 });
 
 describe("Prisma extractor", () => {

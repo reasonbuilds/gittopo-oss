@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   GRAPH_IR_SCHEMA_VERSION,
+  type GraphEdge,
   type GraphIR,
+  type GraphNode,
   computeHealthGrade,
+  detectClientToServerLeaks,
+  detectUnconfirmedClientToServerLeaks,
   extractServerEnvKeys,
+  findServerClientRule,
+  generateFixPrompts,
+  isNodeModuleWithoutBrowserBuild,
   isPublicOrBundlerEnvKey,
+  isServerClientUse,
   scoreRepoHealth,
 } from "../src/index.js";
 
@@ -497,7 +505,7 @@ describe("scoreRepoHealth", () => {
     expect(serialized).not.toMatch(FORBIDDEN_JARGON_RE);
   });
 
-  it("excludes NODE_ENV and standard bundler/public env keys from client boundary leaks while flagging real server secrets", () => {
+  it("sorts public and bundler env keys from private ones, and never treats reading a private setting as a client boundary leak", () => {
     const publicKeys = [
       "NODE_ENV",
       "NEXT_RUNTIME",
@@ -542,24 +550,17 @@ describe("scoreRepoHealth", () => {
     expect(cleanHealth.score).toBe(100);
     expect(cleanHealth.grade).toBe("A+");
 
-    // Now simulate a helper reading actual server secrets alongside NODE_ENV
+    // A helper that reads a private setting is not proof of server code: shared config files
+    // read such settings in code paths that never run in the browser.
     for (const secretKey of secretKeys) {
-      const leaky = makeCleanGraph();
-      const leakyHelper = leaky.nodes.find((n) => n.id === "file:lib/utils.ts");
-      if (leakyHelper) {
-        leakyHelper.summary = `Env keys: NODE_ENV, NEXT_PUBLIC_APP_URL, ${secretKey}`;
+      const withSecret = makeCleanGraph();
+      const helper = withSecret.nodes.find((n) => n.id === "file:lib/utils.ts");
+      if (helper) {
+        helper.summary = `Env keys: NODE_ENV, NEXT_PUBLIC_APP_URL, ${secretKey}`;
       }
-      expect(extractServerEnvKeys(leakyHelper)).toEqual([secretKey]);
-
-      const leakyHealth = scoreRepoHealth(leaky);
-      expect(leakyHealth.metrics.clientToServerLeaks).toBe(1);
-      expect(leakyHealth.issues[0]).toMatchObject({
-        severity: "critical",
-        category: "boundary_leak",
-        affectedFiles: ["app/checkout/page.tsx", "lib/utils.ts"],
-      });
-      expect(leakyHealth.issues[0]?.summary).toContain(secretKey);
-      expect(leakyHealth.issues[0]?.summary).not.toContain("NODE_ENV");
+      expect(extractServerEnvKeys(helper)).toEqual([secretKey]);
+      expect(detectClientToServerLeaks(withSecret)).toEqual([]);
+      expect(scoreRepoHealth(withSecret).metrics.clientToServerLeaks).toBe(0);
     }
   });
 
@@ -637,7 +638,15 @@ describe("scoreRepoHealth", () => {
       targetCount: number,
       callersPerTarget: number,
     ): GraphIR {
-      const nodes: GraphIR["nodes"] = [];
+      const nodes: GraphIR["nodes"] = [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+      ];
       const edges: GraphIR["edges"] = [];
       for (let t = 0; t < targetCount; t += 1) {
         nodes.push({
@@ -649,6 +658,14 @@ describe("scoreRepoHealth", () => {
           domainId: "domain:billing",
           exportedSymbols: ["getSecret"],
           summary: "Env keys: DATABASE_URL, STRIPE_SECRET_KEY",
+        });
+        edges.push({
+          id: `e-pg-${t}`,
+          source: `file:lib/server-config-${t}.ts`,
+          target: "sdk:postgres",
+          kind: "sdk_call",
+          confidence: "deterministic",
+          symbols: ["Pool"],
         });
         for (let c = 0; c < callersPerTarget; c += 1) {
           const clientId = `file:app/feature-${t}-${c}/page.tsx`;
@@ -1142,5 +1159,840 @@ describe("scoreRepoHealth", () => {
     expect(health.metrics.clientToServerLeaks).toBe(0);
     expect(health.issues.filter((i) => i.category === "cross_domain_tangle")).toEqual([]);
     expect(health.score).toBe(100);
+  });
+});
+
+function codeNode(filePath: string, extra: Partial<GraphNode> = {}): GraphNode {
+  return {
+    id: `file:${filePath}`,
+    label: filePath.split("/").pop() ?? filePath,
+    kind: "service",
+    lane: "domain",
+    filePath,
+    domainId: "domain:shared",
+    exportedSymbols: [],
+    ...extra,
+  };
+}
+
+function edge(
+  source: string,
+  target: string,
+  kind: GraphEdge["kind"],
+  symbols: string[],
+): GraphEdge {
+  return {
+    id: `${source}->${target}:${kind}`,
+    source,
+    target,
+    kind,
+    confidence: "deterministic",
+    symbols,
+    line: 3,
+  };
+}
+
+function graphWith(nodes: GraphNode[], edges: GraphEdge[]): GraphIR {
+  const clean = makeCleanGraph();
+  return {
+    ...clean,
+    nodes: [
+      ...clean.nodes,
+      {
+        id: "sdk:prisma",
+        label: "Prisma",
+        kind: "external_sdk",
+        lane: "external",
+        exportedSymbols: [],
+      },
+      ...nodes,
+    ],
+    edges: [...clean.edges, ...edges],
+  };
+}
+
+describe("client-to-server leaks need proof of server code", () => {
+  const client = "file:components/role-picker.tsx";
+  const clientNode = codeNode("components/role-picker.tsx", {
+    kind: "component",
+    lane: "ui",
+    directive: "use_client",
+  });
+
+  it("does not report a client file that imports a type from the database package, directly or through a types file", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("lib/types.ts", { lane: "data" })],
+      [
+        edge(client, "sdk:prisma", "sdk_call", ["Integration"]),
+        edge("file:lib/types.ts", "sdk:prisma", "sdk_call", ["Integration"]),
+        edge(client, "file:lib/types.ts", "import", ["PLAN_NAMES"]),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph)).toEqual([]);
+    const health = scoreRepoHealth(graph);
+    expect(health.metrics.clientToServerLeaks).toBe(0);
+    expect(health.score).toBe(100);
+  });
+
+  it("does not report a client file that uses an enum from the database package, directly or through a helper", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("lib/workspace-roles.ts")],
+      [
+        edge(client, "sdk:prisma", "sdk_call", ["WorkspaceRole"]),
+        edge("file:lib/workspace-roles.ts", "sdk:prisma", "sdk_call", ["WorkspaceRole"]),
+        edge(client, "file:lib/workspace-roles.ts", "import", ["WORKSPACE_ROLES"]),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph)).toEqual([]);
+    expect(scoreRepoHealth(graph).metrics.clientToServerLeaks).toBe(0);
+  });
+
+  it("reports a client file that calls the database itself or imports a module that calls it", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("lib/user-queries.ts")],
+      [
+        edge(client, "table:subscriptions", "db_query", ["subscription.findMany"]),
+        edge("file:lib/user-queries.ts", "table:subscriptions", "db_query", [
+          "subscription.findFirst",
+        ]),
+        edge(client, "file:lib/user-queries.ts", "import", ["getSubscription"]),
+      ],
+    );
+
+    const leaks = detectClientToServerLeaks(graph);
+    expect(leaks.map((l) => [l.reason, l.targetNodeId, l.targetTables])).toEqual([
+      ["server_module", "file:lib/user-queries.ts", ["subscriptions"]],
+      ["db_table", "table:subscriptions", ["subscriptions"]],
+    ]);
+    expect(scoreRepoHealth(graph).metrics.clientToServerLeaks).toBe(2);
+
+    const prompt = generateFixPrompts(graph).find((p) =>
+      p.affectedFiles.includes("lib/user-queries.ts"),
+    )?.prompt;
+    expect(prompt).toContain("`lib/user-queries.ts` is server code: it queries subscriptions.");
+    expect(prompt).not.toContain("expose backend code");
+  });
+
+  it("reports a client file that imports a module marked server-only, and names the mark as the reason", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("lib/api/errors.ts", { serverOnly: true })],
+      [edge(client, "file:lib/api/errors.ts", "import", ["handleApiError"])],
+    );
+
+    const leaks = detectClientToServerLeaks(graph);
+    expect(leaks).toHaveLength(1);
+    expect(leaks[0]).toMatchObject({
+      reason: "server_module",
+      targetRef: "lib/api/errors.ts",
+      targetServerOnlyMark: true,
+      targetTables: [],
+      targetServerClients: [],
+    });
+    const health = scoreRepoHealth(graph);
+    expect(health.issues[0]?.summary).toContain('imports "server-only"');
+    const prompt = generateFixPrompts(graph)[0]?.prompt;
+    expect(prompt).toContain(
+      '`lib/api/errors.ts` is server code: it can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide).',
+    );
+  });
+
+  it("reports a client file that uses a database client, directly or through a module", () => {
+    const graph = graphWith(
+      [
+        clientNode,
+        codeNode("lib/prisma.ts"),
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+      ],
+      [
+        edge(client, "sdk:postgres", "sdk_call", ["Pool"]),
+        edge("file:lib/prisma.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+        edge(client, "file:lib/prisma.ts", "import", ["prisma"]),
+      ],
+    );
+
+    const leaks = detectClientToServerLeaks(graph);
+    expect(leaks.map((l) => [l.reason, l.targetRef, l.targetServerClients])).toEqual([
+      ["server_sdk", "PostgreSQL", []],
+      ["server_module", "lib/prisma.ts", ["Prisma"]],
+    ]);
+    const prompts = generateFixPrompts(graph);
+    expect(prompts.find((p) => p.affectedFiles.includes("lib/prisma.ts"))?.prompt).toContain(
+      "`lib/prisma.ts` is server code: it uses the server client Prisma.",
+    );
+    expect(prompts.find((p) => p.affectedFiles.includes("PostgreSQL"))?.prompt).toContain(
+      "`PostgreSQL` can run only on the server. PostgreSQL drivers open network connections with database credentials.",
+    );
+  });
+
+  it("does not treat a file as server code because of its folder or lane alone", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("db/enums.ts", { lane: "data" })],
+      [edge(client, "file:db/enums.ts", "import", ["PLAN_TIERS"])],
+    );
+
+    expect(detectClientToServerLeaks(graph)).toEqual([]);
+  });
+
+  it("ignores links marked type-only, but reports the same link when it is used at run time", () => {
+    const typeLink = (e: GraphEdge): GraphEdge => ({ ...e, typeOnly: true });
+    const build = (markTypeOnly: boolean) =>
+      graphWith(
+        [
+          clientNode,
+          codeNode("lib/integrations-list.ts"),
+          {
+            id: "sdk:postgres",
+            label: "PostgreSQL",
+            kind: "external_sdk",
+            lane: "external",
+            exportedSymbols: [],
+          },
+        ],
+        [
+          edge("file:lib/integrations-list.ts", "table:subscriptions", "db_query", [
+            "subscription.findMany",
+          ]),
+          ...[
+            edge(client, "file:lib/integrations-list.ts", "import", [
+              "IntegrationsWithInstallations",
+            ]),
+            edge(client, "sdk:postgres", "sdk_call", ["Pool"]),
+            edge(client, "table:subscriptions", "db_query", ["subscriptions"]),
+          ].map((e) => (markTypeOnly ? typeLink(e) : e)),
+        ],
+      );
+
+    const typeOnlyGraph = build(true);
+    expect(detectClientToServerLeaks(typeOnlyGraph)).toEqual([]);
+    expect(scoreRepoHealth(typeOnlyGraph).metrics.clientToServerLeaks).toBe(0);
+    expect(typeOnlyGraph.edges.filter((e) => e.typeOnly === true)).toHaveLength(3);
+
+    expect(detectClientToServerLeaks(build(false)).map((l) => [l.reason, l.targetRef])).toEqual([
+      ["server_sdk", "PostgreSQL"],
+      ["server_module", "lib/integrations-list.ts"],
+      ["db_table", "subscriptions"],
+    ]);
+  });
+
+  it("does not count a module as server code when its only database client use is type-only", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("lib/db-types.ts")],
+      [
+        {
+          ...edge("file:lib/db-types.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+          typeOnly: true,
+        },
+        edge(client, "file:lib/db-types.ts", "import", ["DEFAULT_PAGE_SIZE"]),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph)).toEqual([]);
+  });
+
+  it.each([
+    ["sdk:nodemailer", "Nodemailer", "createTransport"],
+    ["sdk:knex", "Knex", "knex"],
+    ["sdk:sqlite", "SQLite", "Database"],
+  ])("reports a client file that uses %s directly or through a module", (sdkId, label, symbol) => {
+    const graph = graphWith(
+      [
+        clientNode,
+        codeNode("lib/server-client.ts"),
+        { id: sdkId, label, kind: "external_sdk", lane: "external", exportedSymbols: [] },
+      ],
+      [
+        edge("file:lib/server-client.ts", sdkId, "sdk_call", [symbol]),
+        edge(client, "file:lib/server-client.ts", "import", ["send"]),
+        edge(client, sdkId, "sdk_call", [symbol]),
+      ],
+    );
+
+    expect(
+      detectClientToServerLeaks(graph).map((l) => [l.reason, l.targetRef, l.targetServerClients]),
+    ).toEqual([
+      ["server_sdk", label, []],
+      ["server_module", "lib/server-client.ts", [label]],
+    ]);
+  });
+
+  it("does not report a client file that calls a Server Action file, even one that queries the database", () => {
+    const graph = graphWith(
+      [
+        clientNode,
+        codeNode("app/actions/save.ts", {
+          kind: "server_action",
+          lane: "api",
+          directive: "use_server",
+        }),
+      ],
+      [
+        edge("file:app/actions/save.ts", "table:subscriptions", "db_query", [
+          "subscription.update",
+        ]),
+        edge("file:app/actions/save.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+        edge(client, "file:app/actions/save.ts", "import", ["saveRole"]),
+        edge(client, "file:app/actions/save.ts", "server_action_call", ["saveRole"]),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph)).toEqual([]);
+    expect(scoreRepoHealth(graph).metrics.clientToServerLeaks).toBe(0);
+  });
+
+  it("gives every reported leak a title, severity, and summary that name its proof", () => {
+    const graph = graphWith(
+      [clientNode, codeNode("lib/user-queries.ts")],
+      [
+        edge("file:lib/user-queries.ts", "table:subscriptions", "db_query", [
+          "subscription.findFirst",
+        ]),
+        edge("file:lib/user-queries.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+        edge(client, "file:lib/user-queries.ts", "import", ["getSubscription"]),
+      ],
+    );
+
+    const issue = scoreRepoHealth(graph).issues.find((i) => i.category === "boundary_leak");
+    expect(issue).toMatchObject({
+      severity: "critical",
+      title: "Client file imports server code: components/role-picker.tsx -> lib/user-queries.ts",
+      summary:
+        '"use client" file components/role-picker.tsx imports lib/user-queries.ts, which is server code: it queries subscriptions and uses the server client Prisma. Loading it at run time puts that server code in the browser bundle.',
+      impactCount: 3,
+    });
+  });
+
+  it("never scores, counts, or gives repair steps for leaks it cannot confirm in a format 1.0.0 map", () => {
+    const build = (schemaVersion: GraphIR["schemaVersion"]) => ({
+      ...graphWith(
+        [clientNode, codeNode("lib/user-queries.ts")],
+        [
+          edge("file:lib/user-queries.ts", "table:subscriptions", "db_query", [
+            "subscription.findFirst",
+          ]),
+          edge(client, "file:lib/user-queries.ts", "import", ["SubscriptionRow"]),
+        ],
+      ),
+      schemaVersion,
+    });
+
+    const oldMap = build("1.0.0");
+    expect(detectClientToServerLeaks(oldMap)).toEqual([]);
+    expect(detectUnconfirmedClientToServerLeaks(oldMap).map((l) => l.targetRef)).toEqual([
+      "lib/user-queries.ts",
+    ]);
+    const oldHealth = scoreRepoHealth(oldMap);
+    expect(oldHealth.score).toBe(100);
+    expect(oldHealth.metrics.clientToServerLeaks).toBe(0);
+    expect(oldHealth.unconfirmedClientToServerLeaks).toBe(1);
+    expect(oldHealth.issues.filter((i) => i.category === "boundary_leak")).toEqual([]);
+    expect(oldHealth.summary).toContain(
+      "1 possible client-to-server leak could not be confirmed, because this map was made by an older GitTopo version that did not mark imports used only as types. Analyse the repository again to know.",
+    );
+    expect(generateFixPrompts(oldMap)).toEqual([]);
+
+    const newMap = build("1.1.0");
+    expect(detectUnconfirmedClientToServerLeaks(newMap)).toEqual([]);
+    const newHealth = scoreRepoHealth(newMap);
+    expect(newHealth.unconfirmedClientToServerLeaks).toBe(0);
+    expect(newHealth.metrics.clientToServerLeaks).toBe(1);
+    expect(newHealth.score).toBe(85);
+    expect(newHealth.summary).not.toContain("could not be confirmed");
+  });
+
+  it("describes a dynamic import, a side-effect import, and a direct database call truthfully", () => {
+    const graph = graphWith(
+      [
+        clientNode,
+        codeNode("components/loader.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        codeNode("components/stats.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        codeNode("lib/db.ts"),
+        {
+          id: "table:User",
+          label: "User",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+        edge(client, "file:lib/db.ts", "import", ["import()"]),
+        edge("file:components/loader.tsx", "file:lib/db.ts", "import", ["*"]),
+        edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+      ],
+    );
+
+    const issues = scoreRepoHealth(graph).issues.filter((i) => i.category === "boundary_leak");
+    const byClient = new Map(issues.map((i) => [i.affectedFiles[0], i]));
+    expect(byClient.get("components/role-picker.tsx")?.summary).toBe(
+      '"use client" file components/role-picker.tsx loads lib/db.ts with a dynamic import(), which is server code: it uses the server client Prisma. Loading it at run time puts that server code in the browser bundle.',
+    );
+    expect(byClient.get("components/loader.tsx")?.summary).toBe(
+      '"use client" file components/loader.tsx loads lib/db.ts for its side effects, which is server code: it uses the server client Prisma. Loading it at run time puts that server code in the browser bundle.',
+    );
+    expect(byClient.get("components/stats.tsx")).toMatchObject({
+      title: "Client file uses a database table: components/stats.tsx -> User",
+      summary:
+        '"use client" file components/stats.tsx calls the database itself on table User (defined in prisma/schema.prisma). Database tables can be used only from server code.',
+    });
+    for (const issue of issues) {
+      expect(issue.summary).not.toMatch(/imports (import\(\)|\*) from/);
+    }
+
+    const prompts = generateFixPrompts(graph);
+    const promptFor = (file: string) =>
+      prompts.find((p) => p.affectedFiles[0] === file)?.prompt.split("\n")[0];
+    expect(promptFor("components/role-picker.tsx")).toBe(
+      'Fix the client-to-server boundary leak where `components/role-picker.tsx` (`"use client"`) loads `lib/db.ts` with a dynamic import() (line 3).',
+    );
+    expect(promptFor("components/loader.tsx")).toBe(
+      'Fix the client-to-server boundary leak where `components/loader.tsx` (`"use client"`) loads `lib/db.ts` for its side effects (line 3).',
+    );
+    expect(promptFor("components/stats.tsx")).toBe(
+      'Fix the client-to-server boundary leak where `components/stats.tsx` (`"use client"`) calls the database itself on table User (defined in prisma/schema.prisma) (line 3).',
+    );
+  });
+
+  it("keeps the leak summary to 3 tables and 2 server clients, as the plan's limits table says", () => {
+    const tables = ["accounts", "invoices", "plans", "users"];
+    const clients = [
+      ["sdk:postgres", "PostgreSQL"],
+      ["sdk:redis", "Redis"],
+      ["sdk:kafka", "Kafka"],
+    ];
+    const graph = graphWith(
+      [
+        clientNode,
+        codeNode("lib/billing.ts"),
+        ...clients.map(([id, label]) => ({
+          id: id as string,
+          label: label as string,
+          kind: "external_sdk" as const,
+          lane: "external" as const,
+          exportedSymbols: [],
+        })),
+      ],
+      [
+        ...tables.map((t) => edge("file:lib/billing.ts", `table:${t}`, "db_query", [`${t}.find`])),
+        ...clients.map(([id]) =>
+          edge("file:lib/billing.ts", id as string, "sdk_call", ["connect"]),
+        ),
+        edge(client, "file:lib/billing.ts", "import", ["charge"]),
+      ],
+    );
+
+    const summary = scoreRepoHealth(graph).issues.find(
+      (i) => i.category === "boundary_leak",
+    )?.summary;
+    expect(summary).toContain(
+      "it queries accounts, invoices, and plans and uses the server client Kafka, PostgreSQL, and 1 more.",
+    );
+  });
+});
+
+describe("the rule that decides what proves server code", () => {
+  it("counts a run-time use of each database, queue, and mail client, and of Node-only clients", () => {
+    for (const sdkId of [
+      "sdk:kafka",
+      "sdk:amqp",
+      "sdk:sendgrid",
+      "sdk:clickhouse",
+      "sdk:firebase-admin",
+      "sdk:elasticsearch",
+      "sdk:twilio",
+      "sdk:resend",
+      "sdk:postmark",
+      "sdk:upstash-redis",
+      "sdk:nodemailer",
+      "sdk:knex",
+      "sdk:sqlite",
+    ]) {
+      expect(isServerClientUse(sdkId, ["anything"])).toBe(true);
+      expect(findServerClientRule(sdkId)?.source.length).toBeGreaterThan(0);
+    }
+    expect(isServerClientUse("sdk:stripe", ["Stripe"])).toBe(false);
+    expect(isServerClientUse("sdk:firebase", ["initializeApp"])).toBe(false);
+  });
+
+  it("counts only the client exports of Prisma, Drizzle, and Kysely, including Prisma's driver adapters", () => {
+    expect(isServerClientUse("sdk:prisma", ["PrismaClient"])).toBe(true);
+    expect(isServerClientUse("sdk:prisma", ["PrismaPg"])).toBe(true);
+    expect(isServerClientUse("sdk:prisma", ["PrismaPlanetScale"])).toBe(true);
+    expect(isServerClientUse("sdk:prisma", ["WorkspaceRole", "Prisma"])).toBe(false);
+    expect(isServerClientUse("sdk:drizzle", ["drizzle"])).toBe(true);
+    expect(isServerClientUse("sdk:drizzle", ["eq", "and"])).toBe(false);
+    expect(isServerClientUse("sdk:kysely", ["Kysely"])).toBe(true);
+    expect(isServerClientUse("sdk:kysely", ["sql"])).toBe(false);
+  });
+
+  it("counts Node modules that browser builds cannot provide, and not the ones they replace", () => {
+    for (const specifier of [
+      "fs",
+      "node:fs",
+      "fs/promises",
+      "net",
+      "node:tls",
+      "child_process",
+      "node:sqlite",
+      "worker_threads",
+    ]) {
+      expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(true);
+    }
+    for (const specifier of [
+      "path",
+      "node:path",
+      "crypto",
+      "buffer",
+      "events",
+      "url",
+      "sqlite",
+      "react",
+    ]) {
+      expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(false);
+    }
+  });
+
+  it("counts Node sub-paths and console that the browser build cannot provide", () => {
+    for (const specifier of [
+      "stream/promises",
+      "timers/promises",
+      "util/types",
+      "path/posix",
+      "path/win32",
+      "assert/strict",
+      "stream/web",
+      "stream/consumers",
+      "console",
+      "node:stream/promises",
+      "node:console",
+      "_stream_readable",
+      "fs/promises",
+    ]) {
+      expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(true);
+    }
+    for (const specifier of ["stream", "timers", "util", "assert", "path", "console-log"]) {
+      expect(isNodeModuleWithoutBrowserBuild(specifier)).toBe(false);
+    }
+  });
+
+  it("confirms a client file's own database call in a format 1.0.0 map, and keeps leaks through an import unconfirmed", () => {
+    const client = "file:components/role-picker.tsx";
+    const clientNode = codeNode("components/role-picker.tsx", {
+      kind: "component",
+      lane: "ui",
+      directive: "use_client",
+    });
+    const userTable: GraphNode = {
+      id: "table:User",
+      label: "User",
+      kind: "db_table",
+      lane: "data",
+      filePath: "prisma/schema.prisma",
+      exportedSymbols: [],
+    };
+    const usersTable: GraphNode = {
+      id: "table:users",
+      label: "users",
+      kind: "db_table",
+      lane: "data",
+      filePath: "db/schema.ts",
+      exportedSymbols: [],
+    };
+    const oldMap: GraphIR = {
+      ...graphWith(
+        [
+          clientNode,
+          codeNode("components/stats.tsx", {
+            kind: "component",
+            lane: "ui",
+            directive: "use_client",
+          }),
+          codeNode("lib/user-queries.ts"),
+          userTable,
+          usersTable,
+        ],
+        [
+          edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+          edge(client, "table:users", "db_query", ["users"]),
+          edge("file:lib/user-queries.ts", "table:User", "db_query", ["user.findMany"]),
+          edge(client, "file:lib/user-queries.ts", "import", ["getUsers"]),
+        ],
+      ),
+      schemaVersion: "1.0.0",
+    };
+
+    expect(detectClientToServerLeaks(oldMap).map((l) => [l.sourceRef, l.targetRef])).toEqual([
+      ["components/stats.tsx", "prisma/schema.prisma"],
+    ]);
+    expect(
+      detectUnconfirmedClientToServerLeaks(oldMap).map((l) => [l.sourceRef, l.targetRef]),
+    ).toEqual([
+      ["components/role-picker.tsx", "db/schema.ts"],
+      ["components/role-picker.tsx", "lib/user-queries.ts"],
+    ]);
+    const health = scoreRepoHealth(oldMap);
+    expect(health.metrics.clientToServerLeaks).toBe(1);
+    expect(health.unconfirmedClientToServerLeaks).toBe(2);
+    expect(health.score).toBeLessThan(100);
+    expect(health.issues.filter((i) => i.category === "boundary_leak")).toMatchObject([
+      { title: "Client file uses a database table: components/stats.tsx -> User" },
+    ]);
+    expect(generateFixPrompts(oldMap).map((p) => p.affectedFiles[0])).toContain(
+      "components/stats.tsx",
+    );
+  });
+
+  it("does not tell a client that only imports a table object that it calls the database", () => {
+    const graph = graphWith(
+      [
+        codeNode("components/users.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        {
+          id: "table:users",
+          label: "users",
+          kind: "db_table",
+          lane: "data",
+          filePath: "lib/db/schema.ts",
+          exportedSymbols: [],
+        },
+      ],
+      [edge("file:components/users.tsx", "table:users", "db_query", ["users"])],
+    );
+
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/users.tsx",
+    );
+    expect(prompt?.title).toBe(
+      "Remove database table import from client file components/users.tsx",
+    );
+    const lines = prompt?.prompt.split("\n") ?? [];
+    expect(lines[0]).toBe(
+      'Fix the client-to-server boundary leak where `components/users.tsx` (`"use client"`) imports the database table users (defined in lib/db/schema.ts) (line 3).',
+    );
+    expect(lines).toContain(
+      '- Importing table object `users` into `"use client"` file `components/users.tsx` puts `lib/db/schema.ts` and the modules it imports into the browser bundle.',
+    );
+    expect(lines.filter((l) => /^\d\. /.test(l))).toEqual([
+      "1. Remove the import of table object `users` from `components/users.tsx`.",
+      '2. Move the code that uses table `users` into a dedicated API route handler or `"use server"` Server Action, and call that from `components/users.tsx` with plain JSON-serializable arguments.',
+      "3. Give `components/users.tsx` the data it needs as props or as the return value of that server call.",
+      '4. Confirm no `"use client"` file imports a database table object.',
+    ]);
+    expect(prompt?.prompt).not.toMatch(/calls? the database|database call|database client/);
+  });
+
+  it("says how many files it leaves out of the list of other users of a table", () => {
+    const users = Array.from({ length: 8 }, (_, i) => `lib/q${i}.ts`);
+    const graph = graphWith(
+      [
+        codeNode("components/stats.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        ...users.map((u) => codeNode(u)),
+        {
+          id: "table:User",
+          label: "User",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      [
+        edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+        ...users.map((u) => edge(`file:${u}`, "table:User", "db_query", ["user.findMany"])),
+      ],
+    );
+
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/stats.tsx",
+    );
+    expect(prompt?.prompt.split("\n")).toContain(
+      "- Table `User` is also used by `lib/q0.ts`, `lib/q1.ts`, `lib/q2.ts`, `lib/q3.ts`, `lib/q4.ts`, `lib/q5.ts`, 2 more. Keep those server-side uses working.",
+    );
+  });
+
+  it("names only files that use the server code itself, and never calls an import through a local file direct", () => {
+    const graph = graphWith(
+      [
+        codeNode("app/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("components/c.tsx", { kind: "component", lane: "ui", directive: "use_client" }),
+        codeNode("lib/db.ts"),
+      ],
+      [
+        edge("file:app/page.tsx", "file:components/c.tsx", "import", ["C"]),
+        { ...edge("file:components/c.tsx", "sdk:prisma", "sdk_call", ["PrismaClient"]), line: 2 },
+        edge("file:lib/db.ts", "sdk:prisma", "sdk_call", ["PrismaClient"]),
+      ],
+    );
+
+    const prompt =
+      generateFixPrompts(graph).find((p) => p.affectedFiles[0] === "components/c.tsx")?.prompt ??
+      "";
+    const lines = prompt.split("\n");
+    expect(lines[0]).toBe(
+      'Fix the client-to-server boundary leak where `components/c.tsx` (`"use client"`) uses `PrismaClient` from `Prisma` at run time (line 2).',
+    );
+    expect(lines).toContain(
+      "- `Prisma` is also used by `lib/db.ts`. Keep its server exports backward-compatible.",
+    );
+    expect(lines).toContain("1. Remove the run-time import of `Prisma` from `components/c.tsx`.");
+    expect(prompt).not.toContain("app/page.tsx");
+    expect(prompt).not.toMatch(/\bdirect(ly)? (runtime )?import/);
+  });
+
+  it("checks a client route file in a test, story or fixture folder, because a route is shipped", () => {
+    const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const graph = graphWith(
+      [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        codeNode("lib/db.ts"),
+        codeNode("app/stories/page.tsx", client),
+        codeNode("app/stories/page.ts", client),
+        codeNode("app/stories/forbidden.tsx", client),
+        codeNode("app/fixtures/forbidden.ts", client),
+        codeNode("app/test/unauthorized.js", client),
+        codeNode("app/test/layout.tsx", client),
+        codeNode("src/app/test/page.tsx", client),
+        codeNode("pages/fixtures/index.tsx", client),
+        codeNode("components/button.stories.tsx", client),
+        codeNode("tests/helpers/render.tsx", client),
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        ...[
+          "app/stories/page.tsx",
+          "app/stories/page.ts",
+          "app/stories/forbidden.tsx",
+          "app/fixtures/forbidden.ts",
+          "app/test/unauthorized.js",
+          "app/test/layout.tsx",
+          "src/app/test/page.tsx",
+          "pages/fixtures/index.tsx",
+          "components/button.stories.tsx",
+          "tests/helpers/render.tsx",
+        ].map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "app/fixtures/forbidden.ts",
+      "app/stories/forbidden.tsx",
+      "app/stories/page.ts",
+      "app/stories/page.tsx",
+      "app/test/layout.tsx",
+      "app/test/unauthorized.js",
+      "pages/fixtures/index.tsx",
+      "src/app/test/page.tsx",
+    ]);
+  });
+
+  it("skips an app inside a test or fixture folder, and a page in a private folder, because they are not shipped", () => {
+    const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const files = [
+      "fixtures/next-saas-demo/app/checkout/page.tsx",
+      "__tests__/app/page.tsx",
+      "e2e/demo/pages/index.tsx",
+      "app/stories/_parts/page.tsx",
+      "apps/web/app/mocks/error.jsx",
+    ];
+    const graph = graphWith(
+      [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        codeNode("lib/db.ts"),
+        ...files.map((f) => codeNode(f, client)),
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        ...files.map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "apps/web/app/mocks/error.jsx",
+    ]);
+  });
+
+  it("gives true repair steps for a client file's own database call", () => {
+    const graph = graphWith(
+      [
+        codeNode("lib/users.ts"),
+        codeNode("app/stats/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("components/stats.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        {
+          id: "table:User",
+          label: "User",
+          kind: "db_table",
+          lane: "data",
+          filePath: "prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+      ],
+      [
+        edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+        edge("file:lib/users.ts", "table:User", "db_query", ["user.findMany"]),
+        edge("file:app/stats/page.tsx", "file:components/stats.tsx", "import", ["Stats"]),
+      ],
+    );
+
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/stats.tsx",
+    );
+    expect(prompt?.title).toBe("Remove database call from client file components/stats.tsx");
+    const lines = prompt?.prompt.split("\n") ?? [];
+    expect(lines).toContain(
+      '- Calling the database inside `"use client"` file `components/stats.tsx` puts that database call and the database client it uses into the browser bundle.',
+    );
+    expect(lines.filter((l) => /^\d\. /.test(l))).toEqual([
+      "1. Remove the direct use of table `User` from `components/stats.tsx`.",
+      '2. Move the database call into a dedicated API route handler or `"use server"` Server Action, and call that from `components/stats.tsx` with plain JSON-serializable arguments.',
+      "3. Give `components/stats.tsx` the data it needs as props or as the return value of that server call.",
+      '4. Confirm no `"use client"` file calls the database itself.',
+    ]);
+    expect(lines).toContain(
+      "- Table `User` is also used by `lib/users.ts`. Keep those server-side uses working.",
+    );
+    const afterFirstLine = lines.slice(1).join("\n");
+    expect(afterFirstLine).not.toContain("Loading it");
+    expect(afterFirstLine).not.toContain("import type");
+    expect(afterFirstLine).not.toMatch(/(wrapper around|imports|from) `prisma\/schema\.prisma`/);
   });
 });

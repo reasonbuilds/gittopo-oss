@@ -246,6 +246,42 @@ export const EXTERNAL_SDK_REGISTRY: ReadonlyArray<ExternalSdkDefinition> = [
     packages: ["typeorm"],
   },
   {
+    id: "sdk:knex",
+    label: "Knex",
+    category: "database",
+    packages: ["knex"],
+  },
+  {
+    id: "sdk:sqlite",
+    label: "SQLite",
+    category: "database",
+    packages: ["better-sqlite3", "sqlite3", "sqlite"],
+  },
+  {
+    id: "sdk:sequelize",
+    label: "Sequelize",
+    category: "database",
+    packages: ["sequelize"],
+  },
+  {
+    id: "sdk:mssql",
+    label: "SQL Server",
+    category: "database",
+    packages: ["mssql", "tedious"],
+  },
+  {
+    id: "sdk:oracle",
+    label: "Oracle Database",
+    category: "database",
+    packages: ["oracledb"],
+  },
+  {
+    id: "sdk:clickhouse",
+    label: "ClickHouse",
+    category: "database",
+    packages: ["@clickhouse/client"],
+  },
+  {
     id: "sdk:convex",
     label: "Convex",
     category: "database",
@@ -255,8 +291,14 @@ export const EXTERNAL_SDK_REGISTRY: ReadonlyArray<ExternalSdkDefinition> = [
     id: "sdk:firebase",
     label: "Firebase",
     category: "database",
-    packages: ["firebase", "firebase-admin"],
+    packages: ["firebase"],
     prefixes: ["@firebase/"],
+  },
+  {
+    id: "sdk:firebase-admin",
+    label: "Firebase Admin",
+    category: "database",
+    packages: ["firebase-admin"],
   },
 
   // Caching, Queues & Workflows
@@ -283,6 +325,18 @@ export const EXTERNAL_SDK_REGISTRY: ReadonlyArray<ExternalSdkDefinition> = [
     label: "BullMQ",
     category: "queue",
     packages: ["bullmq"],
+  },
+  {
+    id: "sdk:kafka",
+    label: "Kafka",
+    category: "queue",
+    packages: ["kafkajs"],
+  },
+  {
+    id: "sdk:amqp",
+    label: "RabbitMQ (AMQP)",
+    category: "queue",
+    packages: ["amqplib"],
   },
   {
     id: "sdk:inngest",

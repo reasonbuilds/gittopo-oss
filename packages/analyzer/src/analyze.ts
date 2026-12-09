@@ -1,4 +1,4 @@
-import { readFile, realpath } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   type EdgeConfidence,
@@ -9,7 +9,10 @@ import {
   type GraphNode,
   applyUtilityScoring,
   canonicalizeGraphIR,
+  isNodeModuleWithoutBrowserBuild,
+  isServerClientUse,
   parseGraphIR,
+  serverClientExports,
 } from "@gittopo/graph-ir";
 import manifest from "../package.json" with { type: "json" };
 import { BarrelSymbolResolver } from "./barrel-resolver.js";
@@ -19,13 +22,14 @@ import { extractModuleInfo } from "./oxc-extractor.js";
 import { extractPrismaSchema } from "./prisma-extractor.js";
 import { redactGraphIR } from "./redactor.js";
 import { ModuleResolver } from "./resolver.js";
-import { scanRepositoryFiles } from "./scanner.js";
+import { BABEL_CONFIG_FILES, scanRepositoryFiles } from "./scanner.js";
 import { matchExternalSdk } from "./sdk-registry.js";
 import { extractSqlSchema } from "./sql-extractor.js";
 import type {
   AnalyzeRepositoryOptions,
   ExtractedForeignKey,
   ExtractedTable,
+  ParsedImport,
   ParsedModule,
 } from "./types.js";
 
@@ -41,6 +45,7 @@ interface EdgeAccumulator {
   confidence: EdgeConfidence;
   symbols: Set<string>;
   line?: number;
+  typeOnly: boolean;
 }
 
 function addEdge(
@@ -52,6 +57,7 @@ function addEdge(
     confidence: EdgeConfidence;
     symbol: string;
     line?: number;
+    typeOnly?: boolean;
   },
 ): void {
   if (params.source === params.target) return;
@@ -62,6 +68,7 @@ function addEdge(
   const existing = edges.get(id);
   if (existing) {
     existing.symbols.add(cleanSymbol);
+    existing.typeOnly = existing.typeOnly && params.typeOnly === true;
     if (params.confidence === "deterministic") {
       existing.confidence = "deterministic";
     }
@@ -76,7 +83,45 @@ function addEdge(
       confidence: params.confidence,
       symbols: new Set([cleanSymbol]),
       ...(params.line !== undefined ? { line: params.line } : {}),
+      typeOnly: params.typeOnly === true,
     });
+  }
+}
+
+/** True when the import keeps code at run time: it is not declared or used only as a type. */
+function isRuntimeImport(imp: ParsedImport): boolean {
+  if (imp.isTypeOnly) return false;
+  if (imp.isSideEffect) return true;
+  if (imp.isNamespace && imp.namespaceUsedOnlyAsType !== true) return true;
+  return imp.bindings.some((b) => !b.isType && b.usedOnlyAsType !== true);
+}
+
+/** Server client exports (such as PrismaClient) read from a default or namespace import. */
+function serverClientMembers(sdkId: string, members: string[] | undefined): string[] {
+  const exports = serverClientExports(sdkId);
+  if (!exports || !members) return [];
+  return members.filter((m) => exports.includes(m));
+}
+
+/**
+ * True when a folder above the analyzed root, up to the repository root (the first folder that
+ * holds `.git`, or the file system root when there is none), has a Babel config. A Next.js app
+ * there would build the analyzed files with Babel.
+ */
+async function babelConfigAboveRoot(rootDir: string): Promise<boolean> {
+  const exists = (file: string) =>
+    access(file).then(
+      () => true,
+      () => false,
+    );
+  let dir = rootDir;
+  while (true) {
+    const parent = path.dirname(dir);
+    if (await exists(path.join(dir, ".git"))) return false;
+    if (parent === dir) return false;
+    dir = parent;
+    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path.join(dir, name))));
+    if (hits.some(Boolean)) return true;
   }
 }
 
@@ -88,32 +133,28 @@ function buildEnvSummary(envKeys: string[]): string | undefined {
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
 
-function hasRuntimePrismaSymbol(specifier: string, symbols: string[]): boolean {
-  if (specifier !== "@prisma/client" && !specifier.startsWith("@prisma/client/")) {
-    return true;
-  }
-  return symbols.some(
-    (sym) =>
-      sym === "PrismaClient" ||
-      sym === "default" ||
-      sym === "*" ||
-      sym === "prisma" ||
-      sym.startsWith("@prisma/") ||
-      /(?:Client|Adapter|Extension|Accelerate|Pool|Driver|Engine)/.test(sym) ||
-      /^[a-z]/.test(sym),
-  );
-}
-
 export async function analyzeRepository(options: AnalyzeRepositoryOptions): Promise<GraphIR> {
   const resolvedInput = path.resolve(options.rootDir);
   const rootDir = await realpath(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
 
+  const moduleResolver = await ModuleResolver.create(
+    rootDir,
+    scanned.codeFiles,
+    scanned.packageJsonFiles,
+  );
+
   // Step 1: Parse all TS/JS code files via Oxc
   const modules = new Map<string, ParsedModule>();
+  const usesBabel = scanned.babelConfigFiles.length > 0 || (await babelConfigAboveRoot(rootDir));
   for (const relPath of scanned.codeFiles) {
     const sourceText = await readFile(path.join(rootDir, relPath), "utf8");
-    const parsed = extractModuleInfo(relPath, sourceText);
+    const parsed = extractModuleInfo(
+      relPath,
+      sourceText,
+      moduleResolver.typeScriptEmitOptions(relPath),
+      { typeofWindow: !usesBabel, nextRuntime: !usesBabel },
+    );
     modules.set(relPath, parsed);
   }
 
@@ -136,13 +177,85 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     }
   }
 
-  // Step 3: Build oxc-resolver + workspace map & 2-pass barrel symbol resolver
-  const moduleResolver = await ModuleResolver.create(
-    rootDir,
-    scanned.codeFiles,
-    scanned.packageJsonFiles,
-  );
+  // Step 3: 2-pass barrel symbol resolver over the oxc-resolver + workspace map
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
+
+  // Run-time re-exports from external packages, such as `export { PrismaClient } from "@prisma/client"`
+  const externalReExports = new Map<string, Map<string, string[]>>();
+  const externalStarExports = new Map<string, Array<{ specifier: string; alias?: string }>>();
+  for (const [filePath, mod] of modules) {
+    for (const re of mod.reExports) {
+      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external") continue;
+      const exportsOwnImport = mod.imports.some(
+        (imp) =>
+          imp.specifier === re.specifier &&
+          imp.bindings.some((b) => b.importedName === re.importedName),
+      );
+      if (exportsOwnImport) continue;
+      const named = externalReExports.get(filePath) ?? new Map<string, string[]>();
+      named.set(re.exportedName, [re.specifier, re.importedName]);
+      externalReExports.set(filePath, named);
+    }
+    for (const star of mod.starExports) {
+      if (star.isType || moduleResolver.resolve(filePath, star.specifier).kind !== "external")
+        continue;
+      const stars = externalStarExports.get(filePath) ?? [];
+      stars.push({
+        specifier: star.specifier,
+        ...(star.namespaceAlias ? { alias: star.namespaceAlias } : {}),
+      });
+      externalStarExports.set(filePath, stars);
+    }
+  }
+
+  /**
+   * The external package export that a local file passes on under `name`: a named or default
+   * re-export, `export * as name`, or `export *`, also through local re-export files of any
+   * length. `importedName` is "*" for a whole-package namespace; `viaFile` is the file that
+   * re-exports the package.
+   */
+  type ReExportedPackageExport = {
+    sdk: { id: string; label: string };
+    importedName: string;
+    viaFile: string;
+  };
+  const findReExportedPackageExport = (
+    filePath: string,
+    name: string,
+    visited = new Set<string>(),
+  ): ReExportedPackageExport[] => {
+    const key = `${filePath}::${name}`;
+    if (visited.has(key)) return [];
+    visited.add(key);
+    const named = externalReExports.get(filePath)?.get(name);
+    if (named) {
+      const [specifier, importedName] = named;
+      const sdk = specifier ? matchExternalSdk(specifier) : undefined;
+      return sdk && importedName ? [{ sdk, importedName, viaFile: filePath }] : [];
+    }
+    const mod = modules.get(filePath);
+    const localReExport = mod?.reExports.find((re) => re.exportedName === name && !re.isType);
+    if (localReExport) {
+      const target = moduleResolver.resolve(filePath, localReExport.specifier);
+      return target.kind === "internal"
+        ? findReExportedPackageExport(target.filePath, localReExport.importedName, visited)
+        : [];
+    }
+    const found: ReExportedPackageExport[] = [];
+    for (const star of externalStarExports.get(filePath) ?? []) {
+      if (star.alias !== undefined ? star.alias !== name : name === "default") continue;
+      const sdk = matchExternalSdk(star.specifier);
+      if (sdk)
+        found.push({ sdk, importedName: star.alias !== undefined ? "*" : name, viaFile: filePath });
+    }
+    if (name !== "default") {
+      for (const star of barrelResolver.getEntry(filePath)?.starExports ?? []) {
+        if (star.isType || star.namespaceAlias) continue;
+        found.push(...findReExportedPackageExport(star.targetFile, name, visited));
+      }
+    }
+    return found;
+  };
 
   // Step 4: Extract Drizzle schemas (resolved across imports & barrels)
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
@@ -175,6 +288,20 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     const classification = classifyCodeFile(mod, isPureBarrel);
     const nodeId = `file:${filePath}`;
     const envSummary = buildEnvSummary(mod.envKeys);
+    const hasServerOnlyMark =
+      mod.imports.some(
+        (imp) =>
+          (imp.specifier === "server-only" && imp.isSideEffect) ||
+          (isNodeModuleWithoutBrowserBuild(imp.specifier) &&
+            isRuntimeImport(imp) &&
+            !imp.droppedFromBrowserBuild),
+      ) ||
+      mod.dynamicImports.some(
+        (dyn) => !dyn.droppedFromBrowserBuild && isNodeModuleWithoutBrowserBuild(dyn.specifier),
+      ) ||
+      [...mod.reExports, ...mod.starExports].some(
+        (re) => !re.isType && isNodeModuleWithoutBrowserBuild(re.specifier),
+      );
 
     if (classification.kind === "server_action") {
       serverActionFileSet.add(filePath);
@@ -203,6 +330,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         ? { httpMethods: mod.httpMethods }
         : {}),
       ...(classification.isUtility ? { isUtility: true } : {}),
+      ...(hasServerOnlyMark ? { serverOnly: true } : {}),
       ...(envSummary ? { summary: envSummary } : {}),
     };
 
@@ -255,6 +383,43 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
 
+    /**
+     * A run-time use of a server client export taken through a local re-export file, such as
+     * `new PrismaClient()` where PrismaClient comes from `export * from "@prisma/client"`.
+     */
+    const addServerClientUseThroughReExport = (
+      source: string,
+      linkedFile: string,
+      originFile: string,
+      originName: string,
+      localName: string,
+      accessedMembers: string[] | undefined,
+      line: number,
+    ) => {
+      for (const { sdk, importedName, viaFile } of findReExportedPackageExport(
+        originFile,
+        originName,
+      )) {
+        // The client's link to a file that re-exports such a package is already a leak of that file.
+        if (viaFile === linkedFile && serverClientExports(sdk.id) === undefined) continue;
+        const base = importedName === "default" || importedName === "*" ? localName : importedName;
+        const symbols = [base, ...serverClientMembers(sdk.id, accessedMembers)];
+        if (!isServerClientUse(sdk.id, symbols)) continue;
+        ensureExternalSdkNode(sdk);
+        for (const symbol of symbols) {
+          addEdge(edges, {
+            source,
+            target: sdk.id,
+            kind: "sdk_call",
+            confidence: "deterministic",
+            symbol,
+            line,
+            typeOnly: false,
+          });
+        }
+      }
+    };
+
     // 8a. Static imports (2-pass symbol-level barrel bypass; ignore type-only imports!)
     for (const imp of mod.imports) {
       if (imp.isTypeOnly) {
@@ -284,7 +449,23 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               confidence: "deterministic",
               symbol: imp.namespaceLocalName ?? "*",
               line: imp.line,
+              typeOnly: imp.namespaceUsedOnlyAsType === true,
             });
+          }
+        }
+
+        if (imp.isNamespace && imp.namespaceUsedOnlyAsType !== true) {
+          for (const member of imp.namespaceAccessedMembers ?? []) {
+            const origin = barrelResolver.resolveSymbolOrigin(resolved.filePath, member);
+            addServerClientUseThroughReExport(
+              sourceNodeId,
+              resolved.filePath,
+              origin.filePath,
+              origin.symbolName,
+              member,
+              undefined,
+              imp.line,
+            );
           }
         }
 
@@ -307,7 +488,20 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               confidence: "deterministic",
               symbol: binding.importedName === "default" ? binding.localName : binding.importedName,
               line: imp.line,
+              typeOnly: binding.usedOnlyAsType === true,
             });
+          }
+
+          if (binding.usedOnlyAsType !== true) {
+            addServerClientUseThroughReExport(
+              sourceNodeId,
+              origin.filePath,
+              origin.filePath,
+              origin.symbolName,
+              binding.localName,
+              binding.accessedMembers,
+              imp.line,
+            );
           }
 
           // If the resolved origin symbol is a Drizzle table, emit a direct db_query edge!
@@ -322,6 +516,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               confidence: "deterministic",
               symbol: origin.symbolName,
               line: imp.line,
+              typeOnly: binding.usedOnlyAsType === true,
             });
           }
         }
@@ -330,22 +525,26 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         if (sdk) {
           const symbols =
             runtimeBindings.length > 0
-              ? runtimeBindings.map((b) =>
-                  b.importedName === "default" ? b.localName : b.importedName,
-                )
-              : [imp.namespaceLocalName ?? resolved.packageName];
-
-          // Skip type/enum-only `@prisma/client` imports (e.g. `import { User, Role, Prisma } from "@prisma/client"`
-          // in shared `lib/types.ts`) when the file neither imports a runtime Prisma client/driver symbol nor runs Prisma queries.
-          if (
-            sdk.id === "sdk:prisma" &&
-            !imp.isNamespace &&
-            !imp.isSideEffect &&
-            mod.prismaCalls.length === 0 &&
-            !hasRuntimePrismaSymbol(imp.specifier, symbols)
-          ) {
-            continue;
-          }
+              ? runtimeBindings.flatMap((b) => [
+                  {
+                    name: b.importedName === "default" ? b.localName : b.importedName,
+                    typeOnly: b.usedOnlyAsType === true,
+                  },
+                  ...serverClientMembers(sdk.id, b.accessedMembers).map((name) => ({
+                    name,
+                    typeOnly: b.usedOnlyAsType === true,
+                  })),
+                ])
+              : [
+                  {
+                    name: imp.namespaceLocalName ?? resolved.packageName,
+                    typeOnly: imp.namespaceUsedOnlyAsType === true,
+                  },
+                  ...serverClientMembers(sdk.id, imp.namespaceAccessedMembers).map((name) => ({
+                    name,
+                    typeOnly: imp.namespaceUsedOnlyAsType === true,
+                  })),
+                ];
 
           ensureExternalSdkNode(sdk);
 
@@ -355,12 +554,37 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               target: sdk.id,
               kind: "sdk_call",
               confidence: "deterministic",
-              symbol: sym,
+              symbol: sym.name,
               line: imp.line,
+              typeOnly: sym.typeOnly,
             });
           }
         }
       }
+    }
+
+    // 8a'. Run-time re-exports of a package whose every run-time use is server code (such as
+    // `export { Pool } from "pg"` or `export * from "pg"`): loading this file loads the package.
+    // Packages with browser-safe exports (Prisma, Drizzle, Kysely) are judged by the names a
+    // client takes through the re-export instead.
+    for (const re of [
+      ...mod.reExports.map((r) => ({ ...r, symbol: r.importedName })),
+      ...mod.starExports.map((r) => ({ ...r, symbol: "*" })),
+    ]) {
+      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external") continue;
+      const sdk = matchExternalSdk(re.specifier);
+      if (!sdk || serverClientExports(sdk.id) !== undefined || !isServerClientUse(sdk.id, []))
+        continue;
+      ensureExternalSdkNode(sdk);
+      addEdge(edges, {
+        source: sourceNodeId,
+        target: sdk.id,
+        kind: "sdk_call",
+        confidence: "deterministic",
+        symbol: re.symbol,
+        line: re.line,
+        typeOnly: false,
+      });
     }
 
     // 8b. Dynamic imports
@@ -474,6 +698,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     confidence: acc.confidence,
     symbols: [...acc.symbols],
     ...(acc.line !== undefined ? { line: acc.line } : {}),
+    ...(acc.typeOnly ? { typeOnly: true } : {}),
   }));
 
   const domains = buildDomains(nodes);

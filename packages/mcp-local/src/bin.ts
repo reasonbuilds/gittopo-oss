@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,10 +119,19 @@ export async function startStdioMcpServer(argv: string[] = process.argv.slice(2)
   await server.connect(transport);
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function isEntrypointFile(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) {
+    return false;
+  }
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (isEntrypoint) {
+if (isEntrypointFile()) {
   startStdioMcpServer().catch((err: unknown) => {
     process.stderr.write(
       `gittopo-mcp fatal error: ${err instanceof Error ? err.message : String(err)}\n`,

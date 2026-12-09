@@ -83,7 +83,7 @@ Replace the example paths after `--changed` with files from your map. Run `node 
 
 `blast` and the local `get_blast_radius` tool follow callers and dependencies until neither walk finds another node. The existing shared-helper filter still applies unless you request `--include-utilities` (or `include_utilities`). Use `--hops` to limit caller steps or `--downstream-hops` to limit dependency steps. In the tool, use `max_hops` or `downstream_hops`. Each limit applies only to its own direction. The report shows the limit and whether it stopped the walk before it followed all connections in that direction. In JSON, see `hopLimits`.
 
-A whole folder name or a filename without its last extension can raise risk to `high`. Matching ignores case. For example, `auth/login.ts` and `auth.ts` match, but `author-card.tsx` does not. The [sensitive names and the reason for each](packages/graph-ir/src/blast-radius.ts) are listed in `sensitiveNames`. Other risk signals, such as an affected table, still count.
+Risk can rise to `high` when a sensitive word appears in a folder or a filename without its last extension. Matching ignores case after finding word boundaries. Dots, dashes, underscores, other nonletters and changes from lowercase to uppercase separate words. For example, `auth.service.ts`, `stripe-client.ts` and `useAuth.ts` match, but `author-card.tsx` does not. The plural `sessions` matches only a whole folder name or filename stem, so `sessions/store.ts` matches and `sessions-list/page.tsx` does not. The [sensitive names and the reason for each](packages/graph-ir/src/blast-radius.ts) are listed in `sensitiveNames`. Other risk signals, such as an affected table, still count.
 
 ---
 

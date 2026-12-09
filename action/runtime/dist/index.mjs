@@ -128,32 +128,48 @@ function detectCycles(ir, options = {}) {
 }
 
 // ../packages/graph-ir/dist/blast-radius.js
-var sensitiveNames = /* @__PURE__ */ new Set([
-  "auth",
+var sensitiveNames = /* @__PURE__ */ new Map([
+  ["auth", "word"],
   // Checks identity and access.
-  "middleware",
+  ["authentication", "word"],
+  // Verifies identity.
+  ["authorization", "word"],
+  // Decides what an identity may access.
+  ["authn", "word"],
+  // Short name for authentication.
+  ["authz", "word"],
+  // Short name for authorization.
+  ["middleware", "word"],
   // Applies request checks before handlers run.
-  "proxy",
+  ["middlewares", "word"],
+  // Names a collection of middleware handlers.
+  ["proxy", "word"],
   // Forwards requests across trust boundaries.
-  "billing",
+  ["billing", "word"],
   // Determines customer charges.
-  "payment",
+  ["payment", "word"],
   // Handles money transfers.
-  "payments",
+  ["payments", "word"],
   // Names a collection of payment handlers.
-  "stripe",
+  ["stripe", "word"],
   // Integrates with the payment processor.
-  "security",
+  ["security", "word"],
   // Enforces security controls.
-  "rbac",
+  ["rbac", "word"],
   // Grants access based on roles.
-  "session"
+  ["session", "word"],
   // Maintains signed-in user state.
+  ["sessions", "name"]
+  // A sessions module or directory manages sessions. A sessions-list page need not.
 ]);
 function hasSensitiveName(filePath) {
-  const parts = filePath.toLowerCase().split("/");
-  const fileName = parts.pop() ?? "";
-  return sensitiveNames.has(fileName.replace(/\.[^.]*$/, "")) || parts.some((directory) => sensitiveNames.has(directory));
+  return filePath.split(/[/\\]/).some((part, i, parts) => {
+    const name = i === parts.length - 1 ? part.replace(/\.[^.]+$/, "") : part;
+    if (sensitiveNames.has(name.toLowerCase()))
+      return true;
+    const words = name.replace(new RegExp("(\\p{Ll})(\\p{Lu})", "gu"), "$1 $2").replace(new RegExp("(\\p{Lu})(\\p{Lu}\\p{Ll})", "gu"), "$1 $2").toLowerCase().split(/[^\p{L}]+/u);
+    return words.some((word) => sensitiveNames.get(word) === "word");
+  });
 }
 function compareLex2(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -216,9 +232,23 @@ function computeBlastRadius(ir, options) {
         queue.push({ id: next, hops: hops + 1 });
       }
     }
-    return () => maxHops === void 0 ? void 0 : {
-      maxHops,
-      truncated: frontier.some((edges) => edges.some((edge) => !visited.has(edge[endpoint]) || !subgraphEdgeIdSet.has(edge.id)))
+    return () => {
+      if (maxHops === void 0)
+        return void 0;
+      for (const edges of frontier) {
+        for (const edge of edges) {
+          if (!subgraphEdgeIdSet.has(edge.id))
+            return { maxHops, truncated: true };
+          const next = edge[endpoint];
+          if (visited.has(next))
+            continue;
+          visited.add(next);
+          const covered = adjacency.get(next);
+          if (covered)
+            frontier.push(covered);
+        }
+      }
+      return { maxHops, truncated: false };
     };
   }
   const upstreamLimit = walk("upstream", options.maxUpstreamHops);

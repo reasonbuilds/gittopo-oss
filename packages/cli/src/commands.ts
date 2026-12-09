@@ -235,14 +235,13 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     return 1;
   }
 
-  const hops = parsed.values.hops;
-  const downstreamHops = parsed.values["downstream-hops"];
+  const hops = Number.parseInt(String(parsed.values.hops ?? "3"), 10);
+  const downstreamHops = Number.parseInt(String(parsed.values["downstream-hops"] ?? "1"), 10);
   if (
-    [hops, downstreamHops].some(
-      (n) =>
-        n !== undefined &&
-        !(typeof n === "string" && /^\d+$/.test(n) && Number.isFinite(Number(n))),
-    )
+    !Number.isFinite(hops) ||
+    hops < 0 ||
+    !Number.isFinite(downstreamHops) ||
+    downstreamHops < 0
   ) {
     io.stderr("Error: --hops and --downstream-hops must be non-negative integers");
     return 1;
@@ -291,8 +290,8 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
 
   const result = computeBlastRadius(ir, {
     changedNodeIds: [...matchedIds],
-    ...(hops !== undefined && { maxUpstreamHops: Number(hops) }),
-    ...(downstreamHops !== undefined && { maxDownstreamHops: Number(downstreamHops) }),
+    ...(parsed.values.hops !== undefined && { maxUpstreamHops: hops }),
+    ...(parsed.values["downstream-hops"] !== undefined && { maxDownstreamHops: downstreamHops }),
     includeUtilities: Boolean(parsed.values["include-utilities"]),
   });
 

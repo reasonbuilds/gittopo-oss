@@ -16,26 +16,36 @@ export interface BlastRadiusOptions {
   includeUtilities?: boolean;
 }
 
-const sensitiveNames = new Set([
-  "auth", // Checks identity and access.
-  "middleware", // Applies request checks before handlers run.
-  "proxy", // Forwards requests across trust boundaries.
-  "billing", // Determines customer charges.
-  "payment", // Handles money transfers.
-  "payments", // Names a collection of payment handlers.
-  "stripe", // Integrates with the payment processor.
-  "security", // Enforces security controls.
-  "rbac", // Grants access based on roles.
-  "session", // Maintains signed-in user state.
+const sensitiveNames = new Map<string, "word" | "name">([
+  ["auth", "word"], // Checks identity and access.
+  ["authentication", "word"], // Verifies identity.
+  ["authorization", "word"], // Decides what an identity may access.
+  ["authn", "word"], // Short name for authentication.
+  ["authz", "word"], // Short name for authorization.
+  ["middleware", "word"], // Applies request checks before handlers run.
+  ["middlewares", "word"], // Names a collection of middleware handlers.
+  ["proxy", "word"], // Forwards requests across trust boundaries.
+  ["billing", "word"], // Determines customer charges.
+  ["payment", "word"], // Handles money transfers.
+  ["payments", "word"], // Names a collection of payment handlers.
+  ["stripe", "word"], // Integrates with the payment processor.
+  ["security", "word"], // Enforces security controls.
+  ["rbac", "word"], // Grants access based on roles.
+  ["session", "word"], // Maintains signed-in user state.
+  ["sessions", "name"], // A sessions module or directory manages sessions. A sessions-list page need not.
 ]);
 
 function hasSensitiveName(filePath: string): boolean {
-  const parts = filePath.toLowerCase().split("/");
-  const fileName = parts.pop() ?? "";
-  return (
-    sensitiveNames.has(fileName.replace(/\.[^.]*$/, "")) ||
-    parts.some((directory) => sensitiveNames.has(directory))
-  );
+  return filePath.split(/[/\\]/).some((part, i, parts) => {
+    const name = i === parts.length - 1 ? part.replace(/\.[^.]+$/, "") : part;
+    if (sensitiveNames.has(name.toLowerCase())) return true;
+    const words = name
+      .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+      .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
+      .toLowerCase()
+      .split(/[^\p{L}]+/u);
+    return words.some((word) => sensitiveNames.get(word) === "word");
+  });
 }
 
 function compareLex(a: string, b: string): number {
@@ -109,15 +119,20 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
         queue.push({ id: next, hops: hops + 1 });
       }
     }
-    return () =>
-      maxHops === undefined
-        ? undefined
-        : {
-            maxHops,
-            truncated: frontier.some((edges) =>
-              edges.some((edge) => !visited.has(edge[endpoint]) || !subgraphEdgeIdSet.has(edge.id)),
-            ),
-          };
+    return () => {
+      if (maxHops === undefined) return undefined;
+      for (const edges of frontier) {
+        for (const edge of edges) {
+          if (!subgraphEdgeIdSet.has(edge.id)) return { maxHops, truncated: true };
+          const next = edge[endpoint];
+          if (visited.has(next)) continue;
+          visited.add(next);
+          const covered = adjacency.get(next);
+          if (covered) frontier.push(covered);
+        }
+      }
+      return { maxHops, truncated: false };
+    };
   }
 
   const upstreamLimit = walk("upstream", options.maxUpstreamHops);

@@ -144,6 +144,22 @@ describe("Blast-radius BFS and PR architecture diff", () => {
       "security.ts",
       "rbac.ts",
       "session.ts",
+      "auth.config.ts",
+      "auth.test/helpers.ts",
+      "auth-helper.ts",
+      "auth_utils.ts",
+      "stripe-app/route.ts",
+      "lib/checkout-session.ts",
+      "AuthContext.tsx",
+      "useAuth.ts",
+      "checkRBACPolicy.ts",
+      "src/authentication/login.ts",
+      "src/authorization/policy.ts",
+      "src/authn/verify.ts",
+      "src/authz/policy.ts",
+      "middlewares/cors.ts",
+      "sessions/index.ts",
+      "lib/sessions.ts",
     ]) {
       expect(risk(path), path).toBe("high");
     }
@@ -155,8 +171,13 @@ describe("Blast-radius BFS and PR architecture diff", () => {
       "lib/stripes.ts",
       "docs/authoring/guide.ts",
       "src/securityquestions.ts",
-      "auth-helper.ts",
-      "auth.test/helpers.ts",
+      "author.config.ts",
+      "lib/authors_utils.ts",
+      "AuthorContext.tsx",
+      "checkStripeletPolicy.ts",
+      "middlewaresque/cors.ts",
+      "authorizationsample/index.ts",
+      "lib/sessions-list.ts",
     ]) {
       expect(risk(path), path).toBe("low");
     }
@@ -242,6 +263,18 @@ describe("Blast-radius BFS and PR architecture diff", () => {
       upstream: { maxHops: 1, truncated: false },
       downstream: { maxHops: 1, truncated: false },
     });
+    const zeroDependencies = () =>
+      computeBlastRadius(ir, { changedNodeIds: ["file:lib/auth.ts"], maxDownstreamHops: 0 });
+    expect(zeroDependencies().hopLimits?.downstream?.truncated).toBe(false);
+    ir.edges.push({
+      id: "e3",
+      source: "file:lib/billing.ts",
+      target: "table:subscriptions",
+      kind: "db_query",
+      confidence: "deterministic",
+      symbols: [],
+    });
+    expect(zeroDependencies().hopLimits?.downstream?.truncated).toBe(true);
   });
 
   it("computes upstream callers and downstream data/SDK touchpoints with exact hop distances", () => {

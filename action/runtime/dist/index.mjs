@@ -10412,6 +10412,21 @@ async function analyzeRepositoryWithCoverage(options) {
     ...acc.typeOnly ? { typeOnly: true } : {}
   }));
   const domains = buildDomains(nodes);
+  const coverage = {
+    skippedFolders: scanned.skippedFolders,
+    ignoredFiles: scanned.ignoredFiles,
+    skippedLinks: scanned.skippedLinks,
+    otherTypeFiles: scanned.otherTypeFiles,
+    unparsedFiles: [...modules.values()].filter((mod) => mod.parseErrors !== void 0).map((mod) => mod.filePath),
+    unreadableFiles: [...new Set(unreadableFiles)].sort(),
+    unreadableFolders: scanned.unreadableFolders,
+    unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
+    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
+    unmatchedPackages: [...unmatchedPackages].sort(),
+    stoppedChains: barrelResolver.stoppedChainCount(),
+    ignoredFolders: scanned.ignoredFolders
+  };
+  const recordedCounts = Object.fromEntries(Object.entries(runCoverageCounts(coverage)).filter(([, count]) => count > 0));
   let ir = {
     schemaVersion: GRAPH_IR_SCHEMA_VERSION,
     repo: {
@@ -10428,7 +10443,8 @@ async function analyzeRepositoryWithCoverage(options) {
       totalFiles: scanned.codeFiles.length + scanned.prismaFiles.length + scanned.sqlFiles.length,
       totalNodes: nodes.length,
       totalEdges: edgeList.length,
-      truncated: scanned.truncated
+      truncated: scanned.truncated,
+      ...recordedCounts
     },
     domains,
     nodes,
@@ -10439,20 +10455,6 @@ async function analyzeRepositoryWithCoverage(options) {
     ir = redactGraphIR(ir);
   }
   ir = canonicalizeGraphIR(ir);
-  const coverage = {
-    skippedFolders: scanned.skippedFolders,
-    ignoredFiles: scanned.ignoredFiles,
-    skippedLinks: scanned.skippedLinks,
-    otherTypeFiles: scanned.otherTypeFiles,
-    unparsedFiles: [...modules.values()].filter((mod) => mod.parseErrors !== void 0).map((mod) => mod.filePath),
-    unreadableFiles: [...new Set(unreadableFiles)].sort(),
-    unreadableFolders: scanned.unreadableFolders,
-    unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
-    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
-    unmatchedPackages: [...unmatchedPackages].sort(),
-    stoppedChains: barrelResolver.stoppedChainCount(),
-    ignoredFolders: scanned.ignoredFolders
-  };
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });
   return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles, coverage };

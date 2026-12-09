@@ -50,12 +50,13 @@ it("puts the counts of the run in the result and the step summary", async () => 
     outFile,
   });
   const written = JSON.parse(await readFile(outFile, "utf8"));
-  expect(Object.keys(written.stats).sort()).toEqual([
-    "totalEdges",
-    "totalFiles",
-    "totalNodes",
-    "truncated",
-  ]);
+  expect(written.stats).toMatchObject({
+    skippedFolders: 1,
+    unparsedFiles: 1,
+    unmatchedPackages: 1,
+  });
+  expect(Object.keys(written.stats)).toHaveLength(7);
+  expect(JSON.stringify(written)).not.toContain("lettuce-http");
   expect(result.coverageNotices).toEqual(NOTICES);
   for (const notice of NOTICES) expect(result.stepSummary).toContain(`- ${notice}`);
   expect(result.warnings.join("\n")).not.toContain("not read");

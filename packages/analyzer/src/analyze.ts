@@ -8,11 +8,13 @@ import {
   type GraphIR,
   type GraphNode,
   type RunCoverage,
+  type RunCoverageCounts,
   applyUtilityScoring,
   canonicalizeGraphIR,
   isNodeModuleWithoutBrowserBuild,
   isServerClientUse,
   parseGraphIR,
+  runCoverageCounts,
   serverClientExports,
 } from "@gittopo/graph-ir";
 import manifest from "../package.json" with { type: "json" };
@@ -821,6 +823,26 @@ export async function analyzeRepositoryWithCoverage(
 
   const domains = buildDomains(nodes);
 
+  const coverage: RunCoverage = {
+    skippedFolders: scanned.skippedFolders,
+    ignoredFiles: scanned.ignoredFiles,
+    skippedLinks: scanned.skippedLinks,
+    otherTypeFiles: scanned.otherTypeFiles,
+    unparsedFiles: [...modules.values()]
+      .filter((mod) => mod.parseErrors !== undefined)
+      .map((mod) => mod.filePath),
+    unreadableFiles: [...new Set(unreadableFiles)].sort(),
+    unreadableFolders: scanned.unreadableFolders,
+    unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
+    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
+    unmatchedPackages: [...unmatchedPackages].sort(),
+    stoppedChains: barrelResolver.stoppedChainCount(),
+    ignoredFolders: scanned.ignoredFolders,
+  };
+  const recordedCounts = Object.fromEntries(
+    Object.entries(runCoverageCounts(coverage)).filter(([, count]) => count > 0),
+  ) as Partial<RunCoverageCounts>;
+
   let ir: GraphIR = {
     schemaVersion: GRAPH_IR_SCHEMA_VERSION,
     repo: {
@@ -838,6 +860,7 @@ export async function analyzeRepositoryWithCoverage(
       totalNodes: nodes.length,
       totalEdges: edgeList.length,
       truncated: scanned.truncated,
+      ...recordedCounts,
     },
     domains,
     nodes,
@@ -854,22 +877,6 @@ export async function analyzeRepositoryWithCoverage(
 
   // Deterministic canonicalization + strict zero-trust schema validation
   ir = canonicalizeGraphIR(ir);
-  const coverage: RunCoverage = {
-    skippedFolders: scanned.skippedFolders,
-    ignoredFiles: scanned.ignoredFiles,
-    skippedLinks: scanned.skippedLinks,
-    otherTypeFiles: scanned.otherTypeFiles,
-    unparsedFiles: [...modules.values()]
-      .filter((mod) => mod.parseErrors !== undefined)
-      .map((mod) => mod.filePath),
-    unreadableFiles: [...new Set(unreadableFiles)].sort(),
-    unreadableFolders: scanned.unreadableFolders,
-    unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
-    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
-    unmatchedPackages: [...unmatchedPackages].sort(),
-    stoppedChains: barrelResolver.stoppedChainCount(),
-    ignoredFolders: scanned.ignoredFolders,
-  };
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });
   return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles, coverage };

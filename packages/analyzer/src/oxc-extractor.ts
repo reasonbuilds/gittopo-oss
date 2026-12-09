@@ -117,10 +117,15 @@ function unwrapExpression(expr: Expression): Expression {
   return current;
 }
 
-function extractApiPathFromArg(arg: Expression): string | null {
+interface FetchTarget {
+  path: string;
+  host?: string;
+}
+
+function extractFetchTargetFromArg(arg: Expression): FetchTarget | null {
   const expr = unwrapExpression(arg);
   if (expr.type === "Literal" && typeof expr.value === "string") {
-    return normalizeApiPath(expr.value);
+    return normalizeFetchTarget(expr.value);
   }
   if (expr.type === "TemplateLiteral") {
     const parts: string[] = [];
@@ -131,33 +136,351 @@ function extractApiPathFromArg(arg: Expression): string | null {
         parts.push(":param");
       }
     }
-    return normalizeApiPath(parts.join(""));
+    return normalizeFetchTarget(parts.join(""));
   }
   return null;
 }
 
-function normalizeApiPath(rawUrl: string): string | null {
-  let candidate = rawUrl.trim();
-  if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+function cleanFetchPath(raw: string): string | null {
+  let candidate = raw;
+  const queryIdx = candidate.indexOf("?");
+  if (queryIdx !== -1) candidate = candidate.slice(0, queryIdx);
+  const hashIdx = candidate.indexOf("#");
+  if (hashIdx !== -1) candidate = candidate.slice(0, hashIdx);
+  if (!candidate.startsWith("/")) return null;
+  return candidate.replace(/\/+$/, "") || "/";
+}
+
+/**
+ * A root-relative path is a candidate for a route handler in this repository.
+ * An absolute address keeps its host. The caller links that path only when the
+ * repository names the host as this application's own origin. A path whose
+ * host is an expression, or that does not start at the root, is not a candidate.
+ */
+const FETCH_PARAM = "__gittopo_param__";
+
+function normalizeFetchTarget(rawUrl: string): FetchTarget | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("//")) return normalizeFetchTarget(`https:${trimmed}`);
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    const schemeEnd = trimmed.indexOf("://") + 3;
+    const rest = trimmed.slice(schemeEnd);
+    let hostEnd = rest.length;
+    for (const mark of ["/", "?", "#"]) {
+      const at = rest.indexOf(mark);
+      if (at !== -1 && at < hostEnd) hostEnd = at;
+    }
+    const hostPart = rest.slice(0, hostEnd);
+    if (!hostPart || hostPart.includes(":param")) return null;
     try {
-      const parsed = new URL(candidate);
-      candidate = parsed.pathname;
+      const parsed = new URL(trimmed.replaceAll(":param", FETCH_PARAM));
+      const path = cleanFetchPath(parsed.pathname.replaceAll(FETCH_PARAM, ":param"));
+      if (!path) return null;
+      return { path, host: parsed.host.toLowerCase() };
     } catch {
       return null;
     }
   }
-  const queryIdx = candidate.indexOf("?");
-  if (queryIdx !== -1) {
-    candidate = candidate.slice(0, queryIdx);
+  if (!trimmed.startsWith("/")) return null;
+  const path = cleanFetchPath(trimmed);
+  return path ? { path } : null;
+}
+
+function isLayoutFile(filePath: string): boolean {
+  return /(?:^|\/)app\/(?:.*\/)?layout\.(?:t|j)sx?$/i.test(filePath);
+}
+
+function isNextConfigFile(filePath: string): boolean {
+  return /(?:^|\/)next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(filePath);
+}
+
+interface ConfigScope {
+  parent?: ConfigScope;
+  start: number;
+  end: number;
+  bindings: { name: string; init: Expression; start: number }[];
+}
+
+function isScopeNode(type: string): boolean {
+  return (
+    type === "BlockStatement" ||
+    type === "StaticBlock" ||
+    type === "CatchClause" ||
+    type === "FunctionDeclaration" ||
+    type === "FunctionExpression" ||
+    type === "ArrowFunctionExpression"
+  );
+}
+
+function collectConfigScopes(program: Program): ConfigScope[] {
+  const scopes: ConfigScope[] = [];
+  const root: ConfigScope = { start: program.start, end: program.end, bindings: [] };
+  scopes.push(root);
+
+  const visit = (node: unknown, scope: ConfigScope): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, scope);
+      return;
+    }
+    const rec = node as { type?: string; start?: number; end?: number };
+    if (typeof rec.type !== "string" || rec.start === undefined || rec.end === undefined) return;
+    let next = scope;
+    if (isScopeNode(rec.type) && rec.type !== "Program") {
+      next = { parent: scope, start: rec.start, end: rec.end, bindings: [] };
+      scopes.push(next);
+    }
+    if (rec.type === "VariableDeclarator") {
+      const decl = node as {
+        id?: { type?: string; name?: string };
+        init?: Expression | null;
+        start: number;
+      };
+      if (decl.id?.type === "Identifier" && decl.id.name && decl.init) {
+        scope.bindings.push({ name: decl.id.name, init: decl.init, start: decl.start });
+      }
+    }
+    for (const value of Object.values(node as object)) visit(value, next);
+  };
+  visit(program, root);
+  return scopes;
+}
+
+function scopeAt(scopes: ConfigScope[], pos: number): ConfigScope {
+  let best = scopes[0];
+  if (!best) return { start: 0, end: 0, bindings: [] };
+  for (const scope of scopes) {
+    if (scope.start <= pos && pos <= scope.end && scope.start >= best.start) best = scope;
   }
-  const hashIdx = candidate.indexOf("#");
-  if (hashIdx !== -1) {
-    candidate = candidate.slice(0, hashIdx);
+  return best;
+}
+
+function lookupBinding(scope: ConfigScope, name: string, at: number): Expression | null {
+  let current: ConfigScope | undefined = scope;
+  while (current) {
+    let found: Expression | null = null;
+    let foundAt = -1;
+    for (const binding of current.bindings) {
+      if (binding.name === name && binding.start < at && binding.start >= foundAt) {
+        found = binding.init;
+        foundAt = binding.start;
+      }
+    }
+    if (found) return found;
+    current = current.parent;
   }
-  if (!candidate.startsWith("/api/") && candidate !== "/api") {
+  return null;
+}
+
+function literalConfigString(
+  expr: Expression,
+  scopes: ConfigScope[],
+  seen = new Set<Expression>(),
+): string | null {
+  if (seen.has(expr)) return null;
+  seen.add(expr);
+  const node = unwrapExpression(expr);
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("");
+  }
+  if (node.type === "Identifier") {
+    const init = lookupBinding(scopeAt(scopes, node.start), node.name, node.start);
+    return init ? literalConfigString(init, scopes, seen) : null;
+  }
+  if (
+    node.type === "NewExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === "URL"
+  ) {
+    const first = node.arguments[0];
+    const second = node.arguments[1];
+    const firstLit =
+      first && first.type !== "SpreadElement" ? literalConfigString(first, scopes, seen) : null;
+    const secondLit =
+      second && second.type !== "SpreadElement" ? literalConfigString(second, scopes, seen) : null;
+    if (firstLit && /^https?:\/\//i.test(firstLit)) return firstLit;
+    if (firstLit && secondLit && /^https?:\/\//i.test(secondLit)) {
+      try {
+        return new URL(firstLit, secondLit).href;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function propertyName(prop: { key: Node; computed: boolean }): string | null {
+  if (prop.computed) return null;
+  if (prop.key.type === "Identifier") return prop.key.name;
+  if (prop.key.type === "Literal" && typeof prop.key.value === "string") return prop.key.value;
+  return null;
+}
+
+function objectFromValue(
+  expr: Expression,
+  scopes: ConfigScope[],
+  seen = new Set<Expression>(),
+): Expression[] {
+  if (seen.has(expr)) return [];
+  seen.add(expr);
+  const node = unwrapExpression(expr);
+  if (node.type === "ObjectExpression") return [node];
+  if (node.type === "Identifier") {
+    const init = lookupBinding(scopeAt(scopes, node.start), node.name, node.start);
+    return init ? objectFromValue(init, scopes, seen) : [];
+  }
+  if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
+    return objectFromValue(node.body, scopes, seen);
+  }
+  const body =
+    node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression"
+      ? node.body
+      : null;
+  if (!body || body.type !== "BlockStatement") return [];
+  return directReturnObjects(body, scopes, seen);
+}
+
+function directReturnObjects(
+  body: { body: unknown[] },
+  scopes: ConfigScope[],
+  seen: Set<Expression>,
+): Expression[] {
+  const returns: Expression[] = [];
+  const stack: unknown[] = [...body.body];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const rec = current as { type?: string; argument?: Expression | null };
+    if (
+      rec.type === "FunctionDeclaration" ||
+      rec.type === "FunctionExpression" ||
+      rec.type === "ArrowFunctionExpression"
+    ) {
+      continue;
+    }
+    if (rec.type === "ReturnStatement" && rec.argument) {
+      returns.push(...objectFromValue(rec.argument, scopes, seen));
+      continue;
+    }
+    for (const value of Object.values(current as object)) {
+      if (value && typeof value === "object") stack.push(value);
+    }
+  }
+  return returns;
+}
+
+function extractAppConfig(
+  program: Program,
+  filePath: string,
+): { hosts: string[]; basePath?: string } {
+  const scopes = collectConfigScopes(program);
+  const hosts = new Set<string>();
+  const prefixes = new Set<string>();
+  const wantHosts = isLayoutFile(filePath);
+  const wantBase = isNextConfigFile(filePath);
+
+  const readObject = (expr: Expression) => {
+    if (expr.type !== "ObjectExpression") return;
+    for (const prop of expr.properties) {
+      if (prop.type !== "Property" || prop.kind === "get" || prop.kind === "set" || !prop.value) {
+        continue;
+      }
+      const key = propertyName(prop);
+      const raw = literalConfigString(prop.value, scopes);
+      if (key === "metadataBase" && wantHosts) {
+        const host = raw ? httpHost(raw) : null;
+        if (host) hosts.add(host);
+      }
+      if (key === "basePath" && wantBase) {
+        const prefix = raw ? normalizeConfiguredBasePath(raw) : undefined;
+        if (prefix) prefixes.add(prefix);
+      }
+    }
+  };
+
+  const readValue = (expr: Expression) => {
+    for (const object of objectFromValue(expr, scopes)) readObject(object);
+  };
+
+  for (const stmt of program.body) {
+    if (wantBase && stmt.type === "ExportDefaultDeclaration") {
+      const declaration = stmt.declaration;
+      if (declaration.type === "FunctionDeclaration" && declaration.body) {
+        for (const object of directReturnObjects(declaration.body, scopes, new Set())) {
+          readObject(object);
+        }
+      } else if (
+        declaration.type !== "FunctionDeclaration" &&
+        declaration.type !== "ClassDeclaration" &&
+        !declaration.type.startsWith("TS")
+      ) {
+        readValue(declaration as Expression);
+      }
+    }
+    if (wantHosts && stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+      const declaration = stmt.declaration;
+      if (declaration.type === "VariableDeclaration") {
+        for (const decl of declaration.declarations) {
+          if (decl.id.type === "Identifier" && decl.id.name === "metadata" && decl.init) {
+            readValue(decl.init);
+          }
+        }
+      }
+      if (
+        declaration.type === "FunctionDeclaration" &&
+        declaration.id?.name === "generateMetadata" &&
+        declaration.body
+      ) {
+        for (const object of directReturnObjects(declaration.body, scopes, new Set())) {
+          readObject(object);
+        }
+      }
+    }
+    if (
+      wantBase &&
+      stmt.type === "ExpressionStatement" &&
+      stmt.expression.type === "AssignmentExpression"
+    ) {
+      const left = stmt.expression.left;
+      if (
+        left.type === "MemberExpression" &&
+        !left.computed &&
+        left.object.type === "Identifier" &&
+        left.object.name === "module" &&
+        left.property.type === "Identifier" &&
+        left.property.name === "exports"
+      ) {
+        readValue(stmt.expression.right);
+      }
+    }
+  }
+
+  const basePath = prefixes.size === 1 ? [...prefixes][0] : undefined;
+  return { hosts: [...hosts].sort(), ...(basePath ? { basePath } : {}) };
+}
+
+function httpHost(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.host.toLowerCase();
+  } catch {
     return null;
   }
-  return candidate.replace(/\/+$/, "") || "/api";
+}
+
+function normalizeConfiguredBasePath(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.includes("://")) return undefined;
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || undefined;
 }
 
 function extractStringLiteral(node: Node | null | undefined): string | null {
@@ -1159,11 +1482,12 @@ export function extractModuleInfo(
       if (isFetchCall) {
         const firstArg = call.arguments[0];
         if (firstArg && firstArg.type !== "SpreadElement") {
-          const apiPath = extractApiPathFromArg(firstArg);
-          if (apiPath) {
+          const target = extractFetchTargetFromArg(firstArg);
+          if (target) {
             fetchCalls.push({
-              path: apiPath,
+              path: target.path,
               line: offsetToLine(lineStarts, call.start),
+              ...(target.host ? { host: target.host } : {}),
             });
           }
         }
@@ -1334,6 +1658,11 @@ export function extractModuleInfo(
     },
   );
 
+  const appConfig =
+    isLayoutFile(filePath) || isNextConfigFile(filePath)
+      ? extractAppConfig(program, filePath)
+      : undefined;
+
   return {
     filePath,
     loc,
@@ -1360,6 +1689,9 @@ export function extractModuleInfo(
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,
+    ...(appConfig && appConfig.hosts.length > 0 ? { originHosts: appConfig.hosts } : {}),
+    ...(appConfig?.basePath ? { configuredBasePath: appConfig.basePath } : {}),
+    ...(isNextConfigFile(filePath) ? { hasNextConfig: true } : {}),
     ...(parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}),
   };
 }

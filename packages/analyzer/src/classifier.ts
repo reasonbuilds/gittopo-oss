@@ -78,12 +78,13 @@ function deriveAppAndInnerPath(filePath: string): {
 }
 
 export function extractApiRoutePattern(filePath: string): string | undefined {
-  const appMatch = filePath.match(/(?:^|\/)app\/(.*)\/route\.(?:t|j)sx?$/i);
-  if (appMatch?.[1]) {
-    const segments = appMatch[1]
+  const appMatch = filePath.match(/(?:^|\/)app\/(.*\/)?route\.(?:t|j)sx?$/i);
+  if (appMatch) {
+    const segments = (appMatch[1] ?? "")
       .split("/")
       .filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
-    return `/${segments.join("/")}`;
+    const joined = segments.join("/");
+    return joined ? `/${joined}` : "/";
   }
 
   const pagesMatch = filePath.match(/(?:^|\/)pages\/(api\/.+)\.(?:t|j)sx?$/i);

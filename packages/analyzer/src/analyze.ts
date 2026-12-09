@@ -68,6 +68,75 @@ function compareSqlMigrationOrder(a: string, b: string): number {
 const LIVE_SECRET_GUARD =
   /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
+/** Hide a key-shaped name. The link that carried the name stays. */
+function maskSecretDisplayName(symbol: string): string {
+  const masked = symbol.replace(
+    /(?:\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})[A-Za-z0-9_+/=-]*)|-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
+    "[redacted]",
+  );
+  const cleaned = masked.trim();
+  return cleaned.length > 0 ? cleaned : "[redacted]";
+}
+
+function directoryOf(filePath: string): string {
+  const slash = filePath.lastIndexOf("/");
+  return slash === -1 ? "" : filePath.slice(0, slash);
+}
+
+function nearestBasePath(
+  routeFile: string,
+  configs: ReadonlyMap<string, string>,
+): string | undefined {
+  let dir = directoryOf(routeFile);
+  for (;;) {
+    const found = configs.get(dir);
+    if (found !== undefined) return found;
+    if (dir === "") return undefined;
+    const slash = dir.lastIndexOf("/");
+    dir = slash === -1 ? "" : dir.slice(0, slash);
+  }
+}
+
+function withBasePath(basePath: string | undefined, pattern: string): string {
+  if (!basePath) return pattern;
+  const rest = pattern === "/" ? "" : pattern;
+  return `${basePath}${rest}`;
+}
+
+/** Project directory of a root `app/layout` file, or null when the layout is nested. */
+function rootLayoutProject(layoutFile: string): string | null {
+  const src = layoutFile.match(/^(?:(.+)\/)?src\/app\/layout\.(?:t|j)sx?$/i);
+  if (src) return src[1] ?? "";
+  const root = layoutFile.match(/^(?:(.+)\/)?app\/layout\.(?:t|j)sx?$/i);
+  if (root) return root[1] ?? "";
+  return null;
+}
+
+function routeCoveredByLayout(routeFile: string, layoutFile: string): boolean {
+  const project = rootLayoutProject(layoutFile);
+  if (project !== null) {
+    if (project === "") {
+      return !routeFile.startsWith("apps/") && !routeFile.startsWith("packages/");
+    }
+    return routeFile === project || routeFile.startsWith(`${project}/`);
+  }
+  const dir = directoryOf(layoutFile);
+  const routeDir = directoryOf(routeFile);
+  return routeDir === dir || routeDir.startsWith(`${dir}/`);
+}
+
+function routeClaimsHost(
+  routeFile: string,
+  host: string,
+  layouts: ReadonlyArray<{ filePath: string; hosts: ReadonlySet<string> }>,
+): boolean {
+  for (const layout of layouts) {
+    if (!routeCoveredByLayout(routeFile, layout.filePath)) continue;
+    if (layout.hosts.has(host)) return true;
+  }
+  return false;
+}
+
 interface EdgeAccumulator {
   source: string;
   target: string;
@@ -91,8 +160,9 @@ function addEdge(
   },
 ): void {
   if (params.source === params.target) return;
-  const cleanSymbol = params.symbol.trim();
-  if (!cleanSymbol || LIVE_SECRET_GUARD.test(cleanSymbol)) return;
+  const rawSymbol = params.symbol.trim();
+  if (!rawSymbol) return;
+  const cleanSymbol = maskSecretDisplayName(rawSymbol);
 
   const id = `${params.source}->${params.target}:${params.kind}`;
   const existing = edges.get(id);
@@ -373,7 +443,7 @@ export async function analyzeRepositoryWithCoverage(
 
   // Step 6: Classify all code files into GraphNodes + build Next.js API route URL table
   const nodeMap = new Map<string, GraphNode>();
-  const apiRoutes: Array<{ nodeId: string; pattern: string }> = [];
+  const apiRoutes: Array<{ nodeId: string; pattern: string; filePath: string }> = [];
   const serverActionFileSet = new Set<string>();
 
   for (const [filePath, mod] of modules) {
@@ -401,12 +471,18 @@ export async function analyzeRepositoryWithCoverage(
     }
 
     if (classification.kind === "api_route" && classification.apiRoutePattern) {
-      apiRoutes.push({ nodeId, pattern: classification.apiRoutePattern });
+      apiRoutes.push({
+        nodeId,
+        pattern: classification.apiRoutePattern,
+        filePath,
+      });
     }
 
-    const exportedSymbols = mod.allExportedSymbols.filter(
-      (s) => s.length > 0 && !LIVE_SECRET_GUARD.test(s),
-    );
+    const exportedSymbols = [
+      ...new Set(
+        mod.allExportedSymbols.filter((s) => s.length > 0).map((s) => maskSecretDisplayName(s)),
+      ),
+    ].sort();
 
     const node: GraphNode = {
       id: nodeId,
@@ -472,6 +548,17 @@ export async function analyzeRepositoryWithCoverage(
     }
   };
 
+  const basePaths = new Map<string, string>();
+  const layoutHosts: { filePath: string; hosts: ReadonlySet<string> }[] = [];
+  for (const [configPath, configMod] of modules) {
+    if (configMod.hasNextConfig) {
+      basePaths.set(directoryOf(configPath), configMod.configuredBasePath ?? "");
+    }
+    if (configMod.originHosts && configMod.originHosts.length > 0) {
+      layoutHosts.push({ filePath: configPath, hosts: new Set(configMod.originHosts) });
+    }
+  }
+
   // Step 8: Emit file -> file (with 2-pass barrel bypass!), file -> server_action,
   // file -> api_route (fetch), file -> db_table (Prisma & Drizzle), and file -> external_sdk edges
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
@@ -519,21 +606,18 @@ export async function analyzeRepositoryWithCoverage(
       if (client || relational || prismaDelegateToTableId.has(model)) possible.add(call.start);
       if (table) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
-        if (!LIVE_SECRET_GUARD.test(symbol)) {
-          linked.add(call.start);
-          addEdge(edges, {
-            source: sourceNodeId,
-            target: table,
-            kind: "db_query",
-            confidence: origin?.conditional ? "inferred" : "deterministic",
-            symbol,
-            line: call.line,
-          });
-        }
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table,
+          kind: "db_query",
+          confidence: origin?.conditional ? "inferred" : "deterministic",
+          symbol,
+          line: call.line,
+        });
       }
       for (const relationalTable of relationalTables) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
-        if (LIVE_SECRET_GUARD.test(symbol)) continue;
         linked.add(call.start);
         addEdge(edges, {
           source: sourceNodeId,
@@ -832,10 +916,17 @@ export async function analyzeRepositoryWithCoverage(
       }
     }
 
-    // 8d. Inferred fetch('/api/...') route_call edges
+    // 8d. fetch() calls matched to route handlers this run found
     for (const fetchCall of mod.fetchCalls) {
       for (const apiRoute of apiRoutes) {
-        if (matchApiRouteUrl(fetchCall.path, apiRoute.pattern)) {
+        if (fetchCall.host && !routeClaimsHost(apiRoute.filePath, fetchCall.host, layoutHosts)) {
+          continue;
+        }
+        const pattern = withBasePath(
+          nearestBasePath(apiRoute.filePath, basePaths),
+          apiRoute.pattern,
+        );
+        if (matchApiRouteUrl(fetchCall.path, pattern)) {
           addEdge(edges, {
             source: sourceNodeId,
             target: apiRoute.nodeId,

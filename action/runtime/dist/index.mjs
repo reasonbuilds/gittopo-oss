@@ -5547,10 +5547,11 @@ function deriveAppAndInnerPath(filePath) {
   };
 }
 function extractApiRoutePattern(filePath) {
-  const appMatch = filePath.match(/(?:^|\/)app\/(.*)\/route\.(?:t|j)sx?$/i);
-  if (appMatch?.[1]) {
-    const segments = appMatch[1].split("/").filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
-    return `/${segments.join("/")}`;
+  const appMatch = filePath.match(/(?:^|\/)app\/(.*\/)?route\.(?:t|j)sx?$/i);
+  if (appMatch) {
+    const segments = (appMatch[1] ?? "").split("/").filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
+    const joined = segments.join("/");
+    return joined ? `/${joined}` : "/";
   }
   const pagesMatch = filePath.match(/(?:^|\/)pages\/(api\/.+)\.(?:t|j)sx?$/i);
   if (pagesMatch?.[1]) {
@@ -7533,10 +7534,10 @@ function unwrapExpression(expr) {
   }
   return current;
 }
-function extractApiPathFromArg(arg) {
+function extractFetchTargetFromArg(arg) {
   const expr = unwrapExpression(arg);
   if (expr.type === "Literal" && typeof expr.value === "string") {
-    return normalizeApiPath(expr.value);
+    return normalizeFetchTarget(expr.value);
   }
   if (expr.type === "TemplateLiteral") {
     const parts = [];
@@ -7547,32 +7548,292 @@ function extractApiPathFromArg(arg) {
         parts.push(":param");
       }
     }
-    return normalizeApiPath(parts.join(""));
+    return normalizeFetchTarget(parts.join(""));
   }
   return null;
 }
-function normalizeApiPath(rawUrl) {
-  let candidate = rawUrl.trim();
-  if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+function cleanFetchPath(raw) {
+  let candidate = raw;
+  const queryIdx = candidate.indexOf("?");
+  if (queryIdx !== -1)
+    candidate = candidate.slice(0, queryIdx);
+  const hashIdx = candidate.indexOf("#");
+  if (hashIdx !== -1)
+    candidate = candidate.slice(0, hashIdx);
+  if (!candidate.startsWith("/"))
+    return null;
+  return candidate.replace(/\/+$/, "") || "/";
+}
+var FETCH_PARAM = "__gittopo_param__";
+function normalizeFetchTarget(rawUrl) {
+  const trimmed = rawUrl.trim();
+  if (!trimmed)
+    return null;
+  if (trimmed.startsWith("//"))
+    return normalizeFetchTarget(`https:${trimmed}`);
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    const schemeEnd = trimmed.indexOf("://") + 3;
+    const rest = trimmed.slice(schemeEnd);
+    let hostEnd = rest.length;
+    for (const mark of ["/", "?", "#"]) {
+      const at = rest.indexOf(mark);
+      if (at !== -1 && at < hostEnd)
+        hostEnd = at;
+    }
+    const hostPart = rest.slice(0, hostEnd);
+    if (!hostPart || hostPart.includes(":param"))
+      return null;
     try {
-      const parsed = new URL(candidate);
-      candidate = parsed.pathname;
+      const parsed = new URL(trimmed.replaceAll(":param", FETCH_PARAM));
+      const path11 = cleanFetchPath(parsed.pathname.replaceAll(FETCH_PARAM, ":param"));
+      if (!path11)
+        return null;
+      return { path: path11, host: parsed.host.toLowerCase() };
     } catch {
       return null;
     }
   }
-  const queryIdx = candidate.indexOf("?");
-  if (queryIdx !== -1) {
-    candidate = candidate.slice(0, queryIdx);
+  if (!trimmed.startsWith("/"))
+    return null;
+  const path10 = cleanFetchPath(trimmed);
+  return path10 ? { path: path10 } : null;
+}
+function isLayoutFile(filePath) {
+  return /(?:^|\/)app\/(?:.*\/)?layout\.(?:t|j)sx?$/i.test(filePath);
+}
+function isNextConfigFile(filePath) {
+  return /(?:^|\/)next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(filePath);
+}
+function isScopeNode(type) {
+  return type === "BlockStatement" || type === "StaticBlock" || type === "CatchClause" || type === "FunctionDeclaration" || type === "FunctionExpression" || type === "ArrowFunctionExpression";
+}
+function collectConfigScopes(program) {
+  const scopes = [];
+  const root = { start: program.start, end: program.end, bindings: [] };
+  scopes.push(root);
+  const visit = (node, scope) => {
+    if (!node || typeof node !== "object")
+      return;
+    if (Array.isArray(node)) {
+      for (const item of node)
+        visit(item, scope);
+      return;
+    }
+    const rec = node;
+    if (typeof rec.type !== "string" || rec.start === void 0 || rec.end === void 0)
+      return;
+    let next = scope;
+    if (isScopeNode(rec.type) && rec.type !== "Program") {
+      next = { parent: scope, start: rec.start, end: rec.end, bindings: [] };
+      scopes.push(next);
+    }
+    if (rec.type === "VariableDeclarator") {
+      const decl = node;
+      if (decl.id?.type === "Identifier" && decl.id.name && decl.init) {
+        scope.bindings.push({ name: decl.id.name, init: decl.init, start: decl.start });
+      }
+    }
+    for (const value of Object.values(node))
+      visit(value, next);
+  };
+  visit(program, root);
+  return scopes;
+}
+function scopeAt(scopes, pos) {
+  let best = scopes[0];
+  if (!best)
+    return { start: 0, end: 0, bindings: [] };
+  for (const scope of scopes) {
+    if (scope.start <= pos && pos <= scope.end && scope.start >= best.start)
+      best = scope;
   }
-  const hashIdx = candidate.indexOf("#");
-  if (hashIdx !== -1) {
-    candidate = candidate.slice(0, hashIdx);
+  return best;
+}
+function lookupBinding(scope, name, at) {
+  let current = scope;
+  while (current) {
+    let found = null;
+    let foundAt = -1;
+    for (const binding of current.bindings) {
+      if (binding.name === name && binding.start < at && binding.start >= foundAt) {
+        found = binding.init;
+        foundAt = binding.start;
+      }
+    }
+    if (found)
+      return found;
+    current = current.parent;
   }
-  if (!candidate.startsWith("/api/") && candidate !== "/api") {
+  return null;
+}
+function literalConfigString(expr, scopes, seen = /* @__PURE__ */ new Set()) {
+  if (seen.has(expr))
+    return null;
+  seen.add(expr);
+  const node = unwrapExpression(expr);
+  if (node.type === "Literal" && typeof node.value === "string")
+    return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("");
+  }
+  if (node.type === "Identifier") {
+    const init = lookupBinding(scopeAt(scopes, node.start), node.name, node.start);
+    return init ? literalConfigString(init, scopes, seen) : null;
+  }
+  if (node.type === "NewExpression" && node.callee.type === "Identifier" && node.callee.name === "URL") {
+    const first = node.arguments[0];
+    const second = node.arguments[1];
+    const firstLit = first && first.type !== "SpreadElement" ? literalConfigString(first, scopes, seen) : null;
+    const secondLit = second && second.type !== "SpreadElement" ? literalConfigString(second, scopes, seen) : null;
+    if (firstLit && /^https?:\/\//i.test(firstLit))
+      return firstLit;
+    if (firstLit && secondLit && /^https?:\/\//i.test(secondLit)) {
+      try {
+        return new URL(firstLit, secondLit).href;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+function propertyName2(prop) {
+  if (prop.computed)
+    return null;
+  if (prop.key.type === "Identifier")
+    return prop.key.name;
+  if (prop.key.type === "Literal" && typeof prop.key.value === "string")
+    return prop.key.value;
+  return null;
+}
+function objectFromValue(expr, scopes, seen = /* @__PURE__ */ new Set()) {
+  if (seen.has(expr))
+    return [];
+  seen.add(expr);
+  const node = unwrapExpression(expr);
+  if (node.type === "ObjectExpression")
+    return [node];
+  if (node.type === "Identifier") {
+    const init = lookupBinding(scopeAt(scopes, node.start), node.name, node.start);
+    return init ? objectFromValue(init, scopes, seen) : [];
+  }
+  if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
+    return objectFromValue(node.body, scopes, seen);
+  }
+  const body = node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" ? node.body : null;
+  if (!body || body.type !== "BlockStatement")
+    return [];
+  return directReturnObjects(body, scopes, seen);
+}
+function directReturnObjects(body, scopes, seen) {
+  const returns = [];
+  const stack = [...body.body];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object")
+      continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const rec = current;
+    if (rec.type === "FunctionDeclaration" || rec.type === "FunctionExpression" || rec.type === "ArrowFunctionExpression") {
+      continue;
+    }
+    if (rec.type === "ReturnStatement" && rec.argument) {
+      returns.push(...objectFromValue(rec.argument, scopes, seen));
+      continue;
+    }
+    for (const value of Object.values(current)) {
+      if (value && typeof value === "object")
+        stack.push(value);
+    }
+  }
+  return returns;
+}
+function extractAppConfig(program, filePath) {
+  const scopes = collectConfigScopes(program);
+  const hosts = /* @__PURE__ */ new Set();
+  const prefixes = /* @__PURE__ */ new Set();
+  const wantHosts = isLayoutFile(filePath);
+  const wantBase = isNextConfigFile(filePath);
+  const readObject = (expr) => {
+    if (expr.type !== "ObjectExpression")
+      return;
+    for (const prop of expr.properties) {
+      if (prop.type !== "Property" || prop.kind === "get" || prop.kind === "set" || !prop.value) {
+        continue;
+      }
+      const key = propertyName2(prop);
+      const raw = literalConfigString(prop.value, scopes);
+      if (key === "metadataBase" && wantHosts) {
+        const host = raw ? httpHost(raw) : null;
+        if (host)
+          hosts.add(host);
+      }
+      if (key === "basePath" && wantBase) {
+        const prefix = raw ? normalizeConfiguredBasePath(raw) : void 0;
+        if (prefix)
+          prefixes.add(prefix);
+      }
+    }
+  };
+  const readValue = (expr) => {
+    for (const object of objectFromValue(expr, scopes))
+      readObject(object);
+  };
+  for (const stmt of program.body) {
+    if (wantBase && stmt.type === "ExportDefaultDeclaration") {
+      const declaration = stmt.declaration;
+      if (declaration.type === "FunctionDeclaration" && declaration.body) {
+        for (const object of directReturnObjects(declaration.body, scopes, /* @__PURE__ */ new Set())) {
+          readObject(object);
+        }
+      } else if (declaration.type !== "FunctionDeclaration" && declaration.type !== "ClassDeclaration" && !declaration.type.startsWith("TS")) {
+        readValue(declaration);
+      }
+    }
+    if (wantHosts && stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+      const declaration = stmt.declaration;
+      if (declaration.type === "VariableDeclaration") {
+        for (const decl of declaration.declarations) {
+          if (decl.id.type === "Identifier" && decl.id.name === "metadata" && decl.init) {
+            readValue(decl.init);
+          }
+        }
+      }
+      if (declaration.type === "FunctionDeclaration" && declaration.id?.name === "generateMetadata" && declaration.body) {
+        for (const object of directReturnObjects(declaration.body, scopes, /* @__PURE__ */ new Set())) {
+          readObject(object);
+        }
+      }
+    }
+    if (wantBase && stmt.type === "ExpressionStatement" && stmt.expression.type === "AssignmentExpression") {
+      const left = stmt.expression.left;
+      if (left.type === "MemberExpression" && !left.computed && left.object.type === "Identifier" && left.object.name === "module" && left.property.type === "Identifier" && left.property.name === "exports") {
+        readValue(stmt.expression.right);
+      }
+    }
+  }
+  const basePath = prefixes.size === 1 ? [...prefixes][0] : void 0;
+  return { hosts: [...hosts].sort(), ...basePath ? { basePath } : {} };
+}
+function httpHost(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:")
+      return null;
+    return url.host.toLowerCase();
+  } catch {
     return null;
   }
-  return candidate.replace(/\/+$/, "") || "/api";
+}
+function normalizeConfiguredBasePath(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.includes("://"))
+    return void 0;
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || void 0;
 }
 function extractStringLiteral(node) {
   if (!node)
@@ -8322,11 +8583,12 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       if (isFetchCall) {
         const firstArg = call.arguments[0];
         if (firstArg && firstArg.type !== "SpreadElement") {
-          const apiPath = extractApiPathFromArg(firstArg);
-          if (apiPath) {
+          const target = extractFetchTargetFromArg(firstArg);
+          if (target) {
             fetchCalls.push({
-              path: apiPath,
-              line: offsetToLine(lineStarts, call.start)
+              path: target.path,
+              line: offsetToLine(lineStarts, call.start),
+              ...target.host ? { host: target.host } : {}
             });
           }
         }
@@ -8481,6 +8743,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       }
     ] : [];
   });
+  const appConfig = isLayoutFile(filePath) || isNextConfigFile(filePath) ? extractAppConfig(program, filePath) : void 0;
   return {
     filePath,
     loc,
@@ -8507,6 +8770,9 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,
+    ...appConfig && appConfig.hosts.length > 0 ? { originHosts: appConfig.hosts } : {},
+    ...appConfig?.basePath ? { configuredBasePath: appConfig.basePath } : {},
+    ...isNextConfigFile(filePath) ? { hasNextConfig: true } : {},
     ...parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}
   };
 }
@@ -10429,12 +10695,70 @@ function compareSqlMigrationOrder(a, b) {
   return 0;
 }
 var LIVE_SECRET_GUARD = /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+function maskSecretDisplayName(symbol) {
+  const masked = symbol.replace(/(?:\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})[A-Za-z0-9_+/=-]*)|-----BEGIN [A-Z ]*PRIVATE KEY-----/g, "[redacted]");
+  const cleaned = masked.trim();
+  return cleaned.length > 0 ? cleaned : "[redacted]";
+}
+function directoryOf(filePath) {
+  const slash = filePath.lastIndexOf("/");
+  return slash === -1 ? "" : filePath.slice(0, slash);
+}
+function nearestBasePath(routeFile, configs) {
+  let dir = directoryOf(routeFile);
+  for (; ; ) {
+    const found = configs.get(dir);
+    if (found !== void 0)
+      return found;
+    if (dir === "")
+      return void 0;
+    const slash = dir.lastIndexOf("/");
+    dir = slash === -1 ? "" : dir.slice(0, slash);
+  }
+}
+function withBasePath(basePath, pattern) {
+  if (!basePath)
+    return pattern;
+  const rest = pattern === "/" ? "" : pattern;
+  return `${basePath}${rest}`;
+}
+function rootLayoutProject(layoutFile) {
+  const src = layoutFile.match(/^(?:(.+)\/)?src\/app\/layout\.(?:t|j)sx?$/i);
+  if (src)
+    return src[1] ?? "";
+  const root = layoutFile.match(/^(?:(.+)\/)?app\/layout\.(?:t|j)sx?$/i);
+  if (root)
+    return root[1] ?? "";
+  return null;
+}
+function routeCoveredByLayout(routeFile, layoutFile) {
+  const project = rootLayoutProject(layoutFile);
+  if (project !== null) {
+    if (project === "") {
+      return !routeFile.startsWith("apps/") && !routeFile.startsWith("packages/");
+    }
+    return routeFile === project || routeFile.startsWith(`${project}/`);
+  }
+  const dir = directoryOf(layoutFile);
+  const routeDir = directoryOf(routeFile);
+  return routeDir === dir || routeDir.startsWith(`${dir}/`);
+}
+function routeClaimsHost(routeFile, host, layouts) {
+  for (const layout of layouts) {
+    if (!routeCoveredByLayout(routeFile, layout.filePath))
+      continue;
+    if (layout.hosts.has(host))
+      return true;
+  }
+  return false;
+}
 function addEdge(edges, params) {
   if (params.source === params.target)
     return;
-  const cleanSymbol = params.symbol.trim();
-  if (!cleanSymbol || LIVE_SECRET_GUARD.test(cleanSymbol))
+  const rawSymbol = params.symbol.trim();
+  if (!rawSymbol)
     return;
+  const cleanSymbol = maskSecretDisplayName(rawSymbol);
   const id = `${params.source}->${params.target}:${params.kind}`;
   const existing = edges.get(id);
   if (existing) {
@@ -10662,9 +10986,15 @@ async function analyzeRepositoryWithCoverage(options) {
       serverActionFileSet.add(filePath);
     }
     if (classification.kind === "api_route" && classification.apiRoutePattern) {
-      apiRoutes.push({ nodeId, pattern: classification.apiRoutePattern });
+      apiRoutes.push({
+        nodeId,
+        pattern: classification.apiRoutePattern,
+        filePath
+      });
     }
-    const exportedSymbols = mod.allExportedSymbols.filter((s) => s.length > 0 && !LIVE_SECRET_GUARD.test(s));
+    const exportedSymbols = [
+      ...new Set(mod.allExportedSymbols.filter((s) => s.length > 0).map((s) => maskSecretDisplayName(s)))
+    ].sort();
     const node = {
       id: nodeId,
       label: classification.label,
@@ -10719,6 +11049,16 @@ async function analyzeRepositoryWithCoverage(options) {
       });
     }
   };
+  const basePaths = /* @__PURE__ */ new Map();
+  const layoutHosts = [];
+  for (const [configPath, configMod] of modules) {
+    if (configMod.hasNextConfig) {
+      basePaths.set(directoryOf(configPath), configMod.configuredBasePath ?? "");
+    }
+    if (configMod.originHosts && configMod.originHosts.length > 0) {
+      layoutHosts.push({ filePath: configPath, hosts: new Set(configMod.originHosts) });
+    }
+  }
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
   databaseOrigins.connectImportedCalls();
   let unlinkedDatabaseCalls = 0;
@@ -10753,22 +11093,18 @@ async function analyzeRepositoryWithCoverage(options) {
         possible.add(call.start);
       if (table) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
-        if (!LIVE_SECRET_GUARD.test(symbol)) {
-          linked.add(call.start);
-          addEdge(edges, {
-            source: sourceNodeId,
-            target: table,
-            kind: "db_query",
-            confidence: origin?.conditional ? "inferred" : "deterministic",
-            symbol,
-            line: call.line
-          });
-        }
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table,
+          kind: "db_query",
+          confidence: origin?.conditional ? "inferred" : "deterministic",
+          symbol,
+          line: call.line
+        });
       }
       for (const relationalTable of relationalTables) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
-        if (LIVE_SECRET_GUARD.test(symbol))
-          continue;
         linked.add(call.start);
         addEdge(edges, {
           source: sourceNodeId,
@@ -11005,7 +11341,11 @@ async function analyzeRepositoryWithCoverage(options) {
     }
     for (const fetchCall of mod.fetchCalls) {
       for (const apiRoute of apiRoutes) {
-        if (matchApiRouteUrl(fetchCall.path, apiRoute.pattern)) {
+        if (fetchCall.host && !routeClaimsHost(apiRoute.filePath, fetchCall.host, layoutHosts)) {
+          continue;
+        }
+        const pattern = withBasePath(nearestBasePath(apiRoute.filePath, basePaths), apiRoute.pattern);
+        if (matchApiRouteUrl(fetchCall.path, pattern)) {
           addEdge(edges, {
             source: sourceNodeId,
             target: apiRoute.nodeId,

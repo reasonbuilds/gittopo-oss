@@ -41,6 +41,31 @@ function buildGraph(nodeIds: string[], edgePairs: Array<[string, string, EdgeKin
 }
 
 describe("Tarjan SCC cycle detection", () => {
+  it("reports an import loop through a file under shared/", () => {
+    const ir = buildGraph(
+      ["file:lib/orders.ts", "file:lib/shared/money.ts"],
+      [
+        ["file:lib/orders.ts", "file:lib/shared/money.ts"],
+        ["file:lib/shared/money.ts", "file:lib/orders.ts"],
+      ],
+    );
+    const money = ir.nodes.find((node) => node.id === "file:lib/shared/money.ts");
+    if (money) {
+      money.kind = "utility";
+      money.isUtility = true;
+      money.filePath = "lib/shared/money.ts";
+    }
+    const orders = ir.nodes.find((node) => node.id === "file:lib/orders.ts");
+    if (orders) orders.filePath = "lib/orders.ts";
+
+    const report = detectCycles(ir, { excludeUtilities: true });
+    const health = scoreRepoHealth(ir);
+
+    expect(report.cycles).toEqual([["file:lib/orders.ts", "file:lib/shared/money.ts"]]);
+    expect(health.score).toBeLessThan(100);
+    expect(health.metrics.circularDeps).toBe(1);
+  });
+
   it("reports zero cycles for an acyclic DAG", () => {
     const ir = buildGraph(
       ["a", "b", "c", "d"],

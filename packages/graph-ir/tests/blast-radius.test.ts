@@ -122,6 +122,62 @@ function makeCheckoutIR(): GraphIR {
 }
 
 describe("Blast-radius BFS and PR architecture diff", () => {
+  it("keeps a page that reaches the changed file through a helper and rates it medium", () => {
+    const ir = makeCheckoutIR();
+    ir.nodes = [
+      {
+        id: "file:core.ts",
+        label: "core.ts",
+        kind: "service",
+        lane: "domain",
+        filePath: "core.ts",
+        exportedSymbols: ["run"],
+      },
+      {
+        id: "file:shared/wrap.ts",
+        label: "wrap.ts",
+        kind: "utility",
+        lane: "domain",
+        filePath: "shared/wrap.ts",
+        isUtility: true,
+        exportedSymbols: ["wrap"],
+      },
+      {
+        id: "file:app/pay/page.tsx",
+        label: "pay/page.tsx",
+        kind: "route",
+        lane: "ui",
+        filePath: "app/pay/page.tsx",
+        exportedSymbols: ["default"],
+      },
+    ];
+    ir.edges = [
+      {
+        id: "wrap->core",
+        source: "file:shared/wrap.ts",
+        target: "file:core.ts",
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["run"],
+      },
+      {
+        id: "page->wrap",
+        source: "file:app/pay/page.tsx",
+        target: "file:shared/wrap.ts",
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["wrap"],
+      },
+    ];
+    ir.stats = { totalFiles: 3, totalNodes: 3, totalEdges: 2, truncated: false };
+
+    const blast = computeBlastRadius(ir, { changedNodeIds: ["file:core.ts"] });
+
+    expect(blast.subgraphNodeIds).toContain("file:app/pay/page.tsx");
+    expect(blast.impactedRoutes).toEqual(["file:app/pay/page.tsx"]);
+    expect(blast.riskLevel).toBe("medium");
+  });
+
   it("rates complete sensitive names high, not words that start the same way", () => {
     const ir = makeCheckoutIR();
     const risk = (filePath: string) => {

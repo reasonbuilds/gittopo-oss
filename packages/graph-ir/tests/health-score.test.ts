@@ -453,7 +453,7 @@ describe("scoreRepoHealth", () => {
       clientToServerLeaks: 0,
       circularDeps: 0,
       highBlastRadiusFiles: 0,
-      crossDomainEdges: 2,
+      crossDomainEdges: 3,
       totalFiles: 6,
       totalRoutes: 3,
       totalTables: 1,

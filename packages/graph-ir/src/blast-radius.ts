@@ -82,8 +82,6 @@ export function describeTableQueryEvidence(
 }
 
 export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): BlastRadiusResult {
-  const includeUtilities = options.includeUtilities ?? false;
-
   const nodeMap = new Map<string, GraphNode>();
   for (const node of ir.nodes) {
     nodeMap.set(node.id, node);
@@ -92,7 +90,6 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
   const changedNodeIds = [...new Set(options.changedNodeIds)]
     .filter((id) => nodeMap.has(id))
     .sort(compareLex);
-  const changed = new Set(changedNodeIds);
 
   const forwardAdj = new Map<string, GraphEdge[]>();
   const reverseAdj = new Map<string, GraphEdge[]>();
@@ -104,14 +101,6 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     const srcNode = nodeMap.get(edge.source);
     const tgtNode = nodeMap.get(edge.target);
     if (!srcNode || !tgtNode) continue;
-
-    if (!includeUtilities) {
-      const srcIsUtil = srcNode.isUtility === true || srcNode.kind === "utility";
-      const tgtIsUtil = tgtNode.isUtility === true || tgtNode.kind === "utility";
-      if ((srcIsUtil || tgtIsUtil) && !changed.has(edge.source) && !changed.has(edge.target)) {
-        continue;
-      }
-    }
 
     if (edge.typeOnly === true) {
       const tList = typeReverseAdj.get(edge.target) ?? [];

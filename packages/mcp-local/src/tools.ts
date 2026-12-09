@@ -23,6 +23,7 @@ import {
   parseGraphIR,
   projectSemanticZoom,
   runCoverageNotices,
+  sharedHelperIds,
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 
@@ -959,11 +960,7 @@ export function checkBoundaryHealth(
   // Coupling analysis (in-degree + out-degree)
   const excludedIds = new Set<string>();
   if (excludeUtilities) {
-    for (const node of ctx.ir.nodes) {
-      if (node.isUtility === true || node.kind === "utility") {
-        excludedIds.add(node.id);
-      }
-    }
+    for (const id of sharedHelperIds(ctx.ir)) excludedIds.add(id);
   }
 
   const inDegrees = new Map<string, number>();

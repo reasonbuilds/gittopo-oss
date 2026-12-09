@@ -36,6 +36,7 @@ import {
   parseGraphIR,
   runCoverageNotices,
   scoreRepoHealth,
+  sharedHelperIds,
 } from "@gittopo/graph-ir";
 import { detectRepoMetadata } from "./git-meta.js";
 
@@ -111,7 +112,7 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number, unlinkedDatabaseCalls:
   ).length;
   const tables = ir.nodes.filter((n) => n.kind === "db_table").length;
   const sdks = ir.nodes.filter((n) => n.kind === "external_sdk").length;
-  const utilities = ir.nodes.filter((n) => n.isUtility === true || n.kind === "utility").length;
+  const utilities = sharedHelperIds(ir).size;
   const likely = likelyQuerySummary(ir);
 
   return [

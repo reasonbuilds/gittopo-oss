@@ -149,10 +149,11 @@ describe("Blast-radius BFS and PR architecture diff", () => {
       "auth-helper.ts",
       "auth_utils.ts",
       "stripe-app/route.ts",
-      "lib/checkout-session.ts",
+      "session-checkout.ts",
       "AuthContext.tsx",
-      "useAuth.ts",
-      "checkRBACPolicy.ts",
+      "authguard.ts",
+      "AUTHPROVIDER.ts",
+      "rbac-policy.ts",
       "src/authentication/login.ts",
       "src/authorization/policy.ts",
       "src/authn/verify.ts",
@@ -160,26 +161,43 @@ describe("Blast-radius BFS and PR architecture diff", () => {
       "middlewares/cors.ts",
       "sessions/index.ts",
       "lib/sessions.ts",
+      "app/sessions-list/page.tsx",
+      "lib/sessions.server.ts",
+      "src/securityquestions.ts",
+      "middlewaresque/cors.ts",
+      "authorizationsample/index.ts",
+      "lib/sessions-list.ts",
+      "authors/stripe-webhook.ts",
     ]) {
       expect(risk(path), path).toBe("high");
     }
     for (const path of [
       "src/components/author-card.tsx",
       "lib/authors.ts",
-      "app/sessions-list/page.tsx",
       "test/proxyquire-helper.ts",
       "lib/stripes.ts",
       "docs/authoring/guide.ts",
-      "src/securityquestions.ts",
       "author.config.ts",
       "lib/authors_utils.ts",
       "AuthorContext.tsx",
       "checkStripeletPolicy.ts",
-      "middlewaresque/cors.ts",
-      "authorizationsample/index.ts",
-      "lib/sessions-list.ts",
+      "app/agent-session.ts",
+      "src\\session-list\\icon.ts",
     ]) {
       expect(risk(path), path).toBe("low");
+    }
+    for (const [exception, sensitive] of [
+      ["author2.ts", "authorize2.ts"],
+      ["authors[list].tsx", "authorized[guard].ts"],
+      ["authoring(guide).tsx", "authority(access).ts"],
+      ["authored-by.ts", "authenticated-user.ts"],
+      ["AUTHORSHIP.ts", "AUTHORIZER.ts"],
+      ["stripes\\pattern.ts", "stripewebhook\\handler.ts"],
+      ["striped-table.tsx", "stripebilling.ts"],
+      ["proxyquireHelper.ts", "proxyagent.ts"],
+    ] as const) {
+      expect(risk(exception), exception).toBe("low");
+      expect(risk(sensitive), sensitive).toBe("high");
     }
   });
 

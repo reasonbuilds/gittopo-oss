@@ -16,35 +16,38 @@ export interface BlastRadiusOptions {
   includeUtilities?: boolean;
 }
 
-const sensitiveNames = new Map<string, "word" | "name">([
-  ["auth", "word"], // Checks identity and access.
-  ["authentication", "word"], // Verifies identity.
-  ["authorization", "word"], // Decides what an identity may access.
-  ["authn", "word"], // Short name for authentication.
-  ["authz", "word"], // Short name for authorization.
-  ["middleware", "word"], // Applies request checks before handlers run.
-  ["middlewares", "word"], // Names a collection of middleware handlers.
-  ["proxy", "word"], // Forwards requests across trust boundaries.
-  ["billing", "word"], // Determines customer charges.
-  ["payment", "word"], // Handles money transfers.
-  ["payments", "word"], // Names a collection of payment handlers.
-  ["stripe", "word"], // Integrates with the payment processor.
-  ["security", "word"], // Enforces security controls.
-  ["rbac", "word"], // Grants access based on roles.
-  ["session", "word"], // Maintains signed-in user state.
-  ["sessions", "name"], // A sessions module or directory manages sessions. A sessions-list page need not.
+const sensitivePrefixes = [
+  "auth", // Checks identity and access.
+  "middleware", // Applies request checks before handlers run.
+  "proxy", // Forwards requests across trust boundaries.
+  "billing", // Determines customer charges.
+  "payment", // Handles money transfers, including payments modules.
+  "stripe", // Integrates with the payment processor.
+  "security", // Enforces security controls.
+  "rbac", // Grants access based on roles.
+  "session", // Maintains signed-in user state.
+];
+const sensitivePrefix = new RegExp(`^(${sensitivePrefixes.join("|")})`, "i");
+
+const firstWordExceptions = new Set([
+  "author", // A person who wrote something.
+  "authors", // A list of writers.
+  "authoring", // The activity of writing.
+  "authored", // Describes who wrote something.
+  "authorship", // Attribution of written work.
+  "stripes", // A visual pattern.
+  "striped", // Describes a striped appearance.
+  "proxyquire", // A test helper for replacing dependencies.
 ]);
 
 function hasSensitiveName(filePath: string): boolean {
-  return filePath.split(/[/\\]/).some((part, i, parts) => {
-    const name = i === parts.length - 1 ? part.replace(/\.[^.]+$/, "") : part;
-    if (sensitiveNames.has(name.toLowerCase())) return true;
-    const words = name
-      .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
-      .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
-      .toLowerCase()
-      .split(/[^\p{L}]+/u);
-    return words.some((word) => sensitiveNames.get(word) === "word");
+  return filePath.split("/").some((part) => {
+    if (!sensitivePrefix.test(part)) return false;
+    const [firstWord] = part.split(
+      /[^\p{L}]|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u,
+      1,
+    );
+    return !firstWordExceptions.has(firstWord?.toLowerCase() ?? "");
   });
 }
 

@@ -2,6 +2,8 @@ export {
   type BlastRadiusOptions,
   computeBlastRadius,
   computePrArchitectureDiff,
+  describeQueryRisk,
+  describeTableQueryEvidence,
 } from "./blast-radius.js";
 export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
 export {
@@ -84,6 +86,7 @@ export {
   type RepoMeta,
   RepoMetaSchema,
   type RiskLevel,
+  type TableQueryEvidence,
   type ZoomLevel,
   type ZoomQuery,
 } from "./schema.js";

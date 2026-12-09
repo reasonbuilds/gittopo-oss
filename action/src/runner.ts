@@ -8,13 +8,14 @@ import {
   type RiskLevel,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
+  describeQueryRisk,
   detectCycles,
   fileLimitNotice,
   parseGraphIR,
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 import { requestGitHubOidcToken } from "./oidc.js";
-import { type PullRequestChanges, changedFileRisk } from "./pr-risk.js";
+import { type PullRequestChanges, changedFileImpact } from "./pr-risk.js";
 import { readResponseText, serverReason } from "./response.js";
 import { ACTION_USER_AGENT } from "./user-agent.js";
 
@@ -56,6 +57,7 @@ export interface ZeroTrustActionOutputs {
   riskLevel: RiskLevel | "unknown";
   droppedCodeFiles: number;
   baseDroppedCodeFiles?: number;
+  queryRiskNote?: string;
   mapUrl: string;
 }
 
@@ -164,27 +166,32 @@ export function prepareUploadPayload(payload: unknown): PreparedUploadPayload {
   };
 }
 
-function computeActionRiskLevel(
+function computeActionRisk(
   ir: GraphIR,
   options: ZeroTrustActionOptions,
-): ZeroTrustActionOutputs["riskLevel"] {
-  if (options.pullRequest) {
-    if ("warning" in options.pullRequest) return "unknown";
-    const levels = [
-      options.pullRequest.ancestorRisk,
-      changedFileRisk(ir, options.pullRequest.files),
-    ];
-    return levels.includes("high")
-      ? "high"
-      : levels.includes("medium")
-        ? "medium"
-        : levels.includes("low")
-          ? "low"
-          : "unknown";
-  }
-  return options.changedFiles
-    ? (changedFileRisk(ir, options.changedFiles) ?? "unknown")
-    : "unknown";
+): Pick<ZeroTrustActionOutputs, "riskLevel" | "queryRiskNote"> {
+  const pr = options.pullRequest;
+  if (pr && "warning" in pr) return { riskLevel: "unknown" };
+  const changed = pr?.files ?? options.changedFiles;
+  const current = changed && changedFileImpact(ir, changed);
+  const levels = [pr?.ancestorRisk, current?.riskLevel];
+  const riskLevel = levels.includes("high")
+    ? "high"
+    : levels.includes("medium")
+      ? "medium"
+      : levels.includes("low")
+        ? "low"
+        : "unknown";
+  if (
+    riskLevel === "unknown" ||
+    (!current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === undefined)
+  )
+    return { riskLevel };
+  const depends =
+    (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) &&
+    (current?.riskLevel !== riskLevel ||
+      current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
+  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
 }
 
 export function renderActionStepSummary(params: {
@@ -219,6 +226,7 @@ export function renderActionStepSummary(params: {
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
+    ...(outputs.queryRiskNote ? [outputs.queryRiskNote] : []),
     ...(params.riskNote
       ? [
           `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`,
@@ -392,7 +400,8 @@ export async function runZeroTrustAction(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed,
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
-  const riskLevel = computeActionRiskLevel(analyzed, options);
+  const risk = computeActionRisk(analyzed, options);
+  const { riskLevel } = risk;
   const riskWarning =
     options.pullRequest && "warning" in options.pullRequest
       ? options.pullRequest.warning
@@ -418,7 +427,7 @@ export async function runZeroTrustAction(
     nodeCount: prepared.ir.stats.totalNodes,
     edgeCount: prepared.ir.stats.totalEdges,
     cycleCount: cycles.cycles.length,
-    riskLevel,
+    ...risk,
     droppedCodeFiles,
     ...(baseLimit ? { baseDroppedCodeFiles: baseLimit.droppedCodeFiles } : {}),
     mapUrl: "",

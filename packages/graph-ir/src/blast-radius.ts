@@ -7,6 +7,7 @@ import type {
   NodeImpact,
   PrArchitectureDiff,
   RiskLevel,
+  TableQueryEvidence,
 } from "./schema.js";
 
 export interface BlastRadiusOptions {
@@ -55,6 +56,30 @@ function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+export function describeQueryRisk(
+  riskLevel: RiskLevel,
+  riskDependsOnLikelyQueries: boolean,
+): string {
+  return riskDependsOnLikelyQueries
+    ? `The ${riskLevel} risk level depends on a likely database query that is not proven.`
+    : `Likely database queries are not proven. Other evidence is enough for the ${riskLevel} risk level.`;
+}
+
+export function describeTableQueryEvidence(
+  evidence: TableQueryEvidence | undefined,
+  tableId: string,
+): string | undefined {
+  if (!evidence) return undefined;
+  const likelyOnly = evidence.likelyOnlyTableIds.includes(tableId);
+  const direct = evidence.links.filter((link) => link.tableId === tableId);
+  if (direct.some((link) => link.confidence === "likely")) {
+    return likelyOnly && !direct.some((link) => link.confidence === "certain")
+      ? "Likely database query, not proven"
+      : "Includes a likely database query, not proven";
+  }
+  return likelyOnly ? "Reached through a likely database query, not proven" : undefined;
+}
+
 export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): BlastRadiusResult {
   const includeUtilities = options.includeUtilities ?? false;
 
@@ -70,6 +95,8 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
 
   const forwardAdj = new Map<string, GraphEdge[]>();
   const reverseAdj = new Map<string, GraphEdge[]>();
+  const queryEdges = new Map<string, GraphEdge>();
+  let hasLikelyQuery = false;
 
   for (const edge of ir.edges) {
     const srcNode = nodeMap.get(edge.source);
@@ -91,8 +118,54 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     const rList = reverseAdj.get(edge.target) ?? [];
     rList.push(edge);
     reverseAdj.set(edge.target, rList);
+
+    if (edge.kind === "db_query" && tgtNode.kind === "db_table") {
+      queryEdges.set(edge.id, edge);
+      if (edge.confidence === "inferred") hasLikelyQuery = true;
+    }
   }
 
+  const measure = (excluded?: Set<string>) =>
+    measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
+  const result = measure();
+  if (!hasLikelyQuery || !result.impactedTables.length) return result;
+
+  const links: TableQueryEvidence["links"] = [];
+  const likelyEdges = new Set<string>();
+  for (const edgeId of result.subgraphEdgeIds) {
+    const edge = queryEdges.get(edgeId);
+    if (!edge) continue;
+    const likely = edge.confidence === "inferred";
+    if (likely) likelyEdges.add(edgeId);
+    links.push({
+      edgeId,
+      sourceId: edge.source,
+      tableId: edge.target,
+      confidence: likely ? "likely" : "certain",
+    });
+  }
+  if (!likelyEdges.size) return result;
+
+  const independent = measure(likelyEdges);
+  const independentTables = new Set(independent.impactedTables);
+  const riskDependsOnLikelyQueries = result.riskLevel !== independent.riskLevel;
+  result.tableQueryEvidence = {
+    links,
+    likelyOnlyTableIds: result.impactedTables.filter((id) => !independentTables.has(id)),
+    riskDependsOnLikelyQueries,
+    riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries),
+  };
+  return result;
+}
+
+function measureImpact(
+  nodeMap: Map<string, GraphNode>,
+  changedNodeIds: string[],
+  options: BlastRadiusOptions,
+  forwardAdj: Map<string, GraphEdge[]>,
+  reverseAdj: Map<string, GraphEdge[]>,
+  excluded?: Set<string>,
+): BlastRadiusResult {
   const impactByNodeId: Record<string, NodeImpact> = Object.create(null);
   const subgraphEdgeIdSet = new Set<string>();
 
@@ -114,6 +187,7 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
         continue;
       }
       for (const edge of edges) {
+        if (excluded?.has(edge.id)) continue;
         subgraphEdgeIdSet.add(edge.id);
         const next = edge[endpoint];
         if (visited.has(next)) continue;
@@ -126,6 +200,7 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
       if (maxHops === undefined) return undefined;
       for (const edges of frontier) {
         for (const edge of edges) {
+          if (excluded?.has(edge.id)) continue;
           if (!subgraphEdgeIdSet.has(edge.id)) return { maxHops, truncated: true };
           const next = edge[endpoint];
           if (visited.has(next)) continue;
@@ -274,6 +349,13 @@ export function computePrArchitectureDiff(
     ...baseBlast,
     riskLevel,
   };
+  if (introducedCycles.length > 0 && blastRadius.tableQueryEvidence?.riskDependsOnLikelyQueries) {
+    blastRadius.tableQueryEvidence = {
+      ...blastRadius.tableQueryEvidence,
+      riskDependsOnLikelyQueries: false,
+      riskNote: describeQueryRisk(riskLevel, false),
+    };
+  }
 
   const shouldComment =
     riskLevel !== "low" ||

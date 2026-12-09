@@ -1,6 +1,14 @@
 import { computeBlastRadius } from "./blast-radius.js";
 import { detectCycles, isSourceImport } from "./cycles.js";
-import type { BlastRadiusResult, EdgeKind, GraphEdge, GraphIR, GraphNode } from "./schema.js";
+import type {
+  BlastRadiusResult,
+  EdgeConfidence,
+  EdgeKind,
+  GraphEdge,
+  GraphIR,
+  GraphNode,
+  TableQueryEvidence,
+} from "./schema.js";
 import { findServerClientRule, isServerClientUse } from "./server-code-rule.js";
 
 export type HealthGrade = "A+" | "A" | "B" | "C" | "D" | "F";
@@ -22,10 +30,13 @@ export interface RepoHealthIssue {
   affectedFiles: string[];
   impactCount: number;
   pointsDeducted: number;
+  likelyOnly?: true;
 }
 
 export interface RepoHealthMetrics {
   clientToServerLeaks: number;
+  /** Included in clientToServerLeaks. The only evidence is a likely database query. */
+  likelyClientToServerLeaks?: number;
   circularDeps: number;
   highBlastRadiusFiles: number;
   crossDomainEdges: number;
@@ -60,6 +71,11 @@ export interface ClientToServerLeakDetail {
   symbols: string[];
   line?: number;
   targetTables: string[];
+  /** Tables with at least one likely query, even when another query is proven. */
+  likelyTargetTables?: string[];
+  /** The only evidence for this leak is one or more likely database queries. */
+  likelyOnly?: true;
+  queryNote?: string;
   targetServerClients: string[];
   targetServerOnlyMark: boolean;
 }
@@ -74,6 +90,8 @@ export interface HighBlastRadiusDetail {
   impactedRoutes: string[];
   impactedApiRoutes: string[];
   impactedTables: string[];
+  /** Table ids correspond to the labels in impactedTables, in the same order. */
+  tableQueryEvidence?: TableQueryEvidence & { impactedTableIds: string[] };
   impactedExternals: string[];
   directCallers: string[];
   crossedDomains: string[];
@@ -92,6 +110,7 @@ export interface CrossDomainTangleDetail {
     targetRef: string;
     symbols: string[];
     line?: number;
+    likelyQuery?: true;
   }>;
   affectedFiles: string[];
 }
@@ -424,8 +443,13 @@ function isRuntimeServerClientUse(edge: GraphEdge): boolean {
   );
 }
 
+interface TableQueries {
+  certain: Set<string>;
+  likely: Set<string>;
+}
+
 interface ServerCodeEvidence {
-  tablesBySource: Map<string, Set<string>>;
+  tablesBySource: Map<string, TableQueries>;
   serverClientsBySource: Map<string, Set<string>>;
 }
 
@@ -433,15 +457,18 @@ function collectServerCodeEvidence(
   graph: GraphIR,
   nodeMap: Map<string, GraphNode>,
 ): ServerCodeEvidence {
-  const tablesBySource = new Map<string, Set<string>>();
+  const tablesBySource = new Map<string, TableQueries>();
   const serverClientsBySource = new Map<string, Set<string>>();
   for (const edge of graph.edges) {
     if (edge.typeOnly === true) continue;
     if (edge.kind === "db_query") {
       const tableLabel = nodeMap.get(edge.target)?.label ?? edge.target.replace(/^table:/, "");
-      const set = tablesBySource.get(edge.source) ?? new Set<string>();
-      set.add(tableLabel);
-      tablesBySource.set(edge.source, set);
+      const tables = tablesBySource.get(edge.source) ?? {
+        certain: new Set<string>(),
+        likely: new Set<string>(),
+      };
+      tables[edge.confidence === "inferred" ? "likely" : "certain"].add(tableLabel);
+      tablesBySource.set(edge.source, tables);
     } else if (isRuntimeServerClientUse(edge)) {
       const set = serverClientsBySource.get(edge.source) ?? new Set<string>();
       set.add(nodeMap.get(edge.target)?.label ?? edge.target);
@@ -451,28 +478,33 @@ function collectServerCodeEvidence(
   return { tablesBySource, serverClientsBySource };
 }
 
-function hasServerCodeProof(node: GraphNode, evidence: ServerCodeEvidence): boolean {
-  return (
-    node.serverOnly === true ||
-    evidence.tablesBySource.has(node.id) ||
-    evidence.serverClientsBySource.has(node.id)
-  );
+function serverCodeConfidence(
+  node: GraphNode,
+  evidence: ServerCodeEvidence,
+): EdgeConfidence | undefined {
+  const tables = evidence.tablesBySource.get(node.id);
+  if (node.serverOnly || evidence.serverClientsBySource.has(node.id) || tables?.certain.size)
+    return "deterministic";
+  return tables?.likely.size ? "inferred" : undefined;
 }
 
 /**
- * Ids of files proven to be server code: they query the database, use a database, queue, or
- * mail client at run time, or import "server-only". Types and enums from a database package,
- * private setting names, and folder names are not proof. "use server" files are Server Action
- * files, which client files may import, so they are not treated as leaks.
+ * Evidence from table queries, runtime server clients, and server-only marks.
+ * A module with only inferred queries is likely server code, not proven server code.
  */
-export function findServerCodeNodeIds(graph: GraphIR): Set<string> {
+export function findServerCodeConfidence(graph: GraphIR): Map<string, EdgeConfidence> {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  const ids = new Set<string>();
+  const byId = new Map<string, EdgeConfidence>();
   for (const node of graph.nodes) {
-    if (hasServerCodeProof(node, evidence)) ids.add(node.id);
+    const confidence = serverCodeConfidence(node, evidence);
+    if (confidence) byId.set(node.id, confidence);
   }
-  return ids;
+  return byId;
+}
+
+export function findServerCodeNodeIds(graph: GraphIR): Set<string> {
+  return new Set(findServerCodeConfidence(graph).keys());
 }
 
 /** Maps at format 1.0.0 were written before type-only links were marked, so a link there may be type-only. */
@@ -481,8 +513,8 @@ export function marksTypeOnlyLinks(graph: GraphIR): boolean {
 }
 
 /**
- * Client-to-server leaks proven by the map. In a map that does not mark type-only links (format
- * 1.0.0), only the client file's own database calls are proven, because no import is involved.
+ * Client-to-server findings that count in the score, including likely-only queries.
+ * For maps without type-only marks (1.0.0), only the client file's own database calls count.
  */
 export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
   const marked = marksTypeOnlyLinks(graph);
@@ -515,10 +547,20 @@ function isOwnDatabaseCall(edge: GraphEdge): boolean {
 interface FoundClientToServerLeak {
   leak: ClientToServerLeakDetail;
   isOwnDatabaseCall: boolean;
+  importsTable: boolean;
 }
 
 export function describeUnconfirmedClientToServerLeaks(count: number): string {
   return `${pluralize(count, "possible client-to-server leak")} could not be confirmed, because this map was made by an older GitTopo version that did not mark imports used only as types. Analyse the repository again to know.`;
+}
+
+function describeLikelyQueries(likely: string[], certain: Set<string> | undefined): string {
+  const note =
+    likely.length === 1
+      ? `The query to ${likely[0]} is likely, not proven.`
+      : `The queries to ${joinList(likely)} are likely, not proven.`;
+  const both = likely.filter((table) => certain?.has(table));
+  return both.length ? `${note} There is also a proven query to ${joinList(both)}.` : note;
 }
 
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
@@ -548,7 +590,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
       reason = "db_table";
     } else if (tgt.kind === "api_route") {
       reason = "api_route";
-    } else if (hasServerCodeProof(tgt, evidence)) {
+    } else if (serverCodeConfidence(tgt, evidence)) {
       reason = "server_module";
     }
 
@@ -559,6 +601,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const symbols = [...new Set(edge.symbols)].sort(compareLex);
     if (found) {
       const existing = found.leak;
+      found.importsTable ||= reason === "db_table" && edge.kind === "import";
       existing.symbols = [...new Set([...existing.symbols, ...symbols])].sort(compareLex);
       if (edge.line !== undefined && (existing.line === undefined || edge.line < existing.line)) {
         existing.line = edge.line;
@@ -567,10 +610,11 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
       continue;
     }
 
-    const targetTables =
-      tgt.kind === "db_table"
-        ? [tgt.label]
-        : [...(evidence.tablesBySource.get(tgt.id) ?? new Set<string>())].sort(compareLex);
+    const direct = tgt.kind === "db_table";
+    const queries = evidence.tablesBySource.get(direct ? src.id : tgt.id);
+    const targetTables = direct
+      ? [tgt.label]
+      : [...new Set([...(queries?.certain ?? []), ...(queries?.likely ?? [])])].sort(compareLex);
     const targetServerClients = [
       ...(evidence.serverClientsBySource.get(tgt.id) ?? new Set<string>()),
     ].sort(compareLex);
@@ -590,7 +634,34 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
         targetServerOnlyMark: tgt.serverOnly === true,
       },
       isOwnDatabaseCall: isOwnDatabaseCall(edge),
+      importsTable: reason === "db_table" && edge.kind === "import",
     });
+  }
+
+  for (const { leak, importsTable } of leakByPair.values()) {
+    const direct = leak.reason === "db_table";
+    const queries = evidence.tablesBySource.get(direct ? leak.sourceNodeId : leak.targetNodeId);
+    if (!queries?.likely.size) continue;
+    const likelyTargets = leak.targetTables.filter((table) => queries.likely.has(table));
+    if (!likelyTargets.length) continue;
+    leak.likelyTargetTables = likelyTargets;
+    const provenImport = direct && importsTable && marksTypeOnlyLinks(graph);
+    leak.queryNote = describeLikelyQueries(likelyTargets, queries.certain);
+    if (provenImport) leak.queryNote += " The file also imports the table at run time.";
+    const onlyLikely = direct
+      ? !provenImport && !likelyTargets.some((table) => queries.certain.has(table))
+      : leak.reason === "server_module" &&
+        !leak.targetServerOnlyMark &&
+        !leak.targetServerClients.length &&
+        !queries.certain.size;
+    if (onlyLikely) {
+      leak.likelyOnly = true;
+      leak.queryNote += " This is the only evidence of a leak.";
+    } else if (leak.reason === "server_module") {
+      const proof = describeServerCodeProof(leak);
+      if (proof.length)
+        leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
+    }
   }
 
   return [...leakByPair.values()].sort(
@@ -705,6 +776,14 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
       impactedRoutes,
       impactedApiRoutes,
       impactedTables,
+      ...(blast.tableQueryEvidence
+        ? {
+            tableQueryEvidence: {
+              ...blast.tableQueryEvidence,
+              impactedTableIds: blast.impactedTables,
+            },
+          }
+        : {}),
       impactedExternals,
       directCallers,
       crossedDomains: blast.crossedDomains,
@@ -829,6 +908,9 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
       affectedFileSet.add(targetRef);
       return {
         kind: edge.kind,
+        ...(edge.kind === "db_query" && edge.confidence === "inferred"
+          ? { likelyQuery: true as const }
+          : {}),
         sourceRef,
         targetRef,
         symbols: [...new Set(edge.symbols)].sort(compareLex),
@@ -868,8 +950,11 @@ export function describeServerCodeProof(
       ? items
       : [...items.slice(0, max), `${items.length - max} more`];
   const proof: string[] = [];
-  if (leak.targetTables.length > 0) {
-    proof.push(`queries ${joinList(capped(leak.targetTables, limits.tables))}`);
+  const certainTables = leak.targetTables.filter(
+    (table) => !leak.likelyTargetTables?.includes(table),
+  );
+  if (certainTables.length > 0) {
+    proof.push(`queries ${joinList(capped(certainTables, limits.tables))}`);
   }
   if (leak.targetServerClients.length > 0) {
     proof.push(
@@ -903,6 +988,9 @@ export function leakCallsDatabase(leak: ClientToServerLeakDetail): boolean {
 
 export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string {
   const table = leak.targetTables[0] ?? leak.targetRef;
+  if (leak.queryNote) {
+    return `${leak.likelyOnly ? "may use" : "uses"} the database table ${table} (defined in ${leak.targetRef})`;
+  }
   if (leakCallsDatabase(leak)) {
     return `calls the database itself on table ${table} (defined in ${leak.targetRef})`;
   }
@@ -911,24 +999,37 @@ export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string
 
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}. Database tables can be used only from server code.`;
+    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} Database tables can be used only from server code.`;
   }
   if (leak.reason === "api_route") {
-    return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.`;
+    return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
   }
   if (leak.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
     return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} at run time. ${reason}`.trim();
   }
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
-  return `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}, which is server code: it ${joinList(proof)}. Loading it at run time puts that server code in the browser bundle.`;
+  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}`;
+  const risk = "Loading it at run time puts that server code in the browser bundle.";
+  if (leak.queryNote)
+    return `${introduction}. ${leak.queryNote}${leak.likelyOnly ? "" : ` ${risk}`}`;
+  return `${introduction}, which is server code: it ${joinList(proof)}. ${risk}`;
 }
 
 function buildBoundaryLeakTitle(leak: ClientToServerLeakDetail): string {
+  if (leak.likelyOnly) {
+    return `Possible client-to-server leak: ${leak.sourceRef} -> ${leak.targetRef}`;
+  }
   if (leak.reason === "db_table") {
     return `Client file uses a database table: ${leak.sourceRef} -> ${leak.targetTables[0] ?? leak.targetRef}`;
   }
   return `Client file imports server code: ${leak.sourceRef} -> ${leak.targetRef}`;
+}
+
+function describeHotspotTableCount(hotspot: HighBlastRadiusDetail): string {
+  const count = pluralize(hotspot.impactedTables.length, "database table");
+  const likely = hotspot.tableQueryEvidence?.likelyOnlyTableIds.length;
+  return likely ? `${count} (${likely} based only on likely queries, not proven)` : count;
 }
 
 function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
@@ -940,7 +1041,7 @@ function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
     highlights.push(pluralize(hotspot.impactedApiRoutes.length, "API endpoint"));
   }
   if (hotspot.impactedTables.length > 0) {
-    highlights.push(pluralize(hotspot.impactedTables.length, "database table"));
+    highlights.push(describeHotspotTableCount(hotspot));
   }
 
   const examples: string[] = [
@@ -958,7 +1059,13 @@ function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
 function buildHealthSummary(metrics: RepoHealthMetrics): string {
   const parts: string[] = [];
   if (metrics.clientToServerLeaks > 0) {
-    parts.push(pluralize(metrics.clientToServerLeaks, "client-to-server boundary leak"));
+    const likely = metrics.likelyClientToServerLeaks ?? 0;
+    const certain = metrics.clientToServerLeaks - likely;
+    if (certain) parts.push(pluralize(certain, "client-to-server boundary leak"));
+    if (likely)
+      parts.push(
+        `${pluralize(likely, "possible client-to-server boundary leak")} based only on likely queries (not proven)`,
+      );
   }
   if (metrics.circularDeps > 0) {
     parts.push(pluralize(metrics.circularDeps, "circular import loop"));
@@ -1045,6 +1152,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       category: "boundary_leak",
       title: buildBoundaryLeakTitle(leak),
       summary: buildBoundaryLeakSummary(leak),
+      ...(leak.likelyOnly ? { likelyOnly: true } : {}),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
       impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,
       pointsDeducted,
@@ -1100,7 +1208,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       surfaceParts.push(pluralize(hotspot.impactedApiRoutes.length, "API endpoint"));
     }
     if (hotspot.impactedTables.length > 0) {
-      surfaceParts.push(pluralize(hotspot.impactedTables.length, "database table"));
+      surfaceParts.push(describeHotspotTableCount(hotspot));
     }
     const titleDetail =
       surfaceParts.length > 0
@@ -1174,8 +1282,10 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   const score = Math.max(0, Math.min(100, Math.round(100 - totalDeduction)));
   const grade = computeHealthGrade(score);
 
+  const likelyClientToServerLeaks = leaks.filter((leak) => leak.likelyOnly).length;
   const metrics: RepoHealthMetrics = {
     clientToServerLeaks: leaks.length,
+    ...(likelyClientToServerLeaks ? { likelyClientToServerLeaks } : {}),
     circularDeps: cycleReport.cycles.length,
     highBlastRadiusFiles: hotspots.length,
     crossDomainEdges: crossDomainEdgeCount,

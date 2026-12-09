@@ -1,6 +1,6 @@
 # GitTopo
 
-**Google Maps for any codebase — deterministic Oxc AST, semantic zoom, zero LLM edge hallucinations, live PR blast radius & MCP.**
+**Explore a codebase as a map, follow connections between files, and see what a pull request affects.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/reasonbuilds/gittopo-oss/actions/workflows/ci.yml/badge.svg)](https://github.com/reasonbuilds/gittopo-oss/actions/workflows/ci.yml)
@@ -9,7 +9,7 @@
 
 GitTopo turns any TypeScript, JavaScript, or Next.js repository into a deterministic architectural map you can zoom like Google Maps, query from AI coding agents over MCP, and diff on every pull request—without uploading a single line of private source code.
 
-- **Zero hallucinated edges:** Every import, route, API endpoint, server action, Prisma/Drizzle/SQL table, and external SDK dependency is extracted deterministically with `oxc-parser` + `oxc-resolver`.
+- **Source-based connections:** GitTopo reads source files. A database query link is certain when the code shows which client and table it uses. A likely link reaches the code that makes the client but has a step GitTopo cannot prove. A matching table name or a table import alone gives no query link.
 - **Google-Maps semantic zoom (`L0`–`L3`):** Enforces a hard `<= 150` mounted node budget with gravity-sink utility demotion (`cn`, `logger`, `env`), eliminating hairball diagrams on 50k+ LOC monorepos.
 - **Deterministic PR blast radius & cycle detection:** N-hop upstream/downstream BFS impact analysis and Tarjan SCC circular dependency checks run locally, in CI, or on GitHub PRs.
 - **Zero-trust private CI:** Run the MIT GitHub Action inside your own runner—`0 bytes` of source code leave your environment, and only sanitized `GraphIR` metadata is uploaded via short-lived GitHub OIDC.
@@ -35,6 +35,12 @@ Add a live architecture map badge to your README:
 ---
 
 ## Command Line Tool
+
+For Prisma, the map follows a [client import](https://www.prisma.io/docs/orm/prisma-client/setup-and-configuration/generating-prisma-client) to a model in the schema. This includes [custom model methods](https://www.prisma.io/docs/orm/prisma-client/client-extensions/model) and the client passed to an [interactive transaction](https://www.prisma.io/docs/orm/prisma-client/queries/transactions#interactive-transactions). If a cache or helper can supply another value, a trace to the client constructor can support a likely link, not a proven one. Likely links count toward scores and change risk. Reports say when a result uses one.
+
+Some real Prisma client forms give no link yet: a helper that makes the client once and keeps it in a module variable, a client read from a field of a class instance outside its class, a client wrapped in a `Proxy`, a helper that passes the client to a callback, a client taken from a parameter default, and a client imported from the `edge`, `default` or `wasm` entry of a generated `prisma-client-js` folder. The analysis report counts each such call as a possible database call without a table link.
+
+For Drizzle, GitTopo distinguishes [defining a table](https://orm.drizzle.team/docs/sql-schema-declaration) from passing it to a [select](https://orm.drizzle.team/docs/select), [join](https://orm.drizzle.team/docs/joins), [count](https://orm.drizzle.team/docs/query-utils), [insert](https://orm.drizzle.team/docs/insert), [update](https://orm.drizzle.team/docs/update), or [delete](https://orm.drizzle.team/docs/delete) on a traced client. Displaying a table or using its type is not a query. The analysis report counts recognized calls it could not link, including [Prisma raw queries](https://www.prisma.io/docs/orm/prisma-client/using-raw-sql/raw-queries) and [Drizzle raw queries](https://orm.drizzle.team/docs/goodies). It does not guess a table from raw SQL, or a database client from a type annotation.
 
 Score any local repository, write a short architecture summary for coding agents, simulate blast radius before opening a PR, or gate CI on circular dependencies.
 

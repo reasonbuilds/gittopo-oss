@@ -9,6 +9,7 @@ export interface AnalyzeRepositoryOptions {
   ref?: string;
   redact?: boolean;
   maxFiles?: number;
+  onReport?: (report: { unlinkedDatabaseCalls: number }) => void;
 }
 
 export interface ImportBinding {
@@ -63,10 +64,33 @@ export interface ParsedFetchCall {
 }
 
 export interface ParsedPrismaCall {
+  start: number;
+  client?: DatabaseRef;
+  delegate?: DatabaseRef;
   modelDelegate: string;
   operation: string;
   line: number;
 }
+
+export interface DatabasePath {
+  specifier: string;
+  name: string;
+  steps: string[];
+  conditional?: true;
+  localTable?: string;
+  commonJS?: true;
+}
+
+export type DatabaseRef =
+  | DatabasePath
+  | { kind: "member"; object: DatabaseRef; name: string }
+  | { kind: "invoke"; callee: DatabaseRef; args: (DatabaseRef | undefined)[]; construct: boolean }
+  | { kind: "record"; fields: Map<string, DatabaseRef> }
+  | { kind: "function"; params: number[]; result?: DatabaseRef; async?: true }
+  | { kind: "await"; value: DatabaseRef }
+  | { kind: "parameter"; id: number }
+  | { kind: "choice"; values: DatabaseRef[] }
+  | { kind: "callback"; callee: DatabaseRef; index: number };
 
 export interface DrizzleForeignKeyRef {
   columnName: string;
@@ -106,7 +130,21 @@ export interface ParsedModule {
   fetchCalls: ParsedFetchCall[];
   envKeys: string[];
   prismaCalls: ParsedPrismaCall[];
+  rawDatabaseCalls: { client: DatabaseRef; library: "prisma" | "drizzle"; start: number }[];
+  databaseExports: Map<string, DatabaseRef>;
+  commonJSValue?: DatabaseRef;
+  databaseArguments: Map<number, DatabaseRef[]>;
+  importedDatabaseCalls: Extract<DatabaseRef, { kind: "invoke" }>[];
+  parameterReceivers: Map<number, DatabaseRef>;
+  drizzleCalls: {
+    receiver?: DatabaseRef;
+    table?: DatabaseRef;
+    operation: string;
+    line: number;
+    start: number;
+  }[];
   drizzleTables: ParsedDrizzleTable[];
+  schemaFactoryRefs: DatabaseRef[];
 }
 
 export interface ExtractedTable {

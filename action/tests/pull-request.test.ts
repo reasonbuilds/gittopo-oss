@@ -16,7 +16,7 @@ afterEach(async () => {
 async function history(
   caller: boolean,
   shallow?: "head" | "both",
-  change: "deletion" | "mixed" | "docs" | "sql" | "newPayment" = "deletion",
+  change: "deletion" | "mixed" | "docs" | "sql" | "newPayment" | "removeLikelyQuery" = "deletion",
   sha256 = false,
 ) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-pr-risk-"));
@@ -26,6 +26,11 @@ async function history(
   const source = path.join(tmp, "source");
   git(tmp, "init", "-q", ...(sha256 ? ["--object-format=sha256"] : []), source);
   const module = "export const value = true;\n";
+  const feature =
+    change === "removeLikelyQuery"
+      ? 'import {PrismaClient} from "@prisma/client"; const db = globalThis.cached ?? new PrismaClient(); export const value = () => db.parcel.findMany();\n'
+      : module;
+  const schema = "model Parcel {\n id Int @id\n}\n";
   const otherPage = 'import { value } from "../../lib/solo";\nexport default () => value;\n';
   const page = caller
     ? 'import { value } from "../lib/feature";\nexport default () => value;\n'
@@ -38,8 +43,11 @@ async function history(
       "data 4",
       "base",
       "M 100644 inline project/lib/feature.ts",
-      `data ${module.length}`,
-      module,
+      `data ${feature.length}`,
+      feature,
+      ...(change === "removeLikelyQuery"
+        ? ["M 100644 inline project/schema.prisma", `data ${schema.length}`, schema]
+        : []),
       "M 100644 inline project/empty.sql",
       "data 0",
       "",
@@ -60,7 +68,9 @@ async function history(
       ...(change === "docs"
         ? ["M 100644 inline project/guide.md", "data 4", "docs"]
         : ["D project/empty.sql"]),
-      ...(["deletion", "mixed", "newPayment"].includes(change) ? ["D project/lib/feature.ts"] : []),
+      ...(["deletion", "mixed", "newPayment", "removeLikelyQuery"].includes(change)
+        ? ["D project/lib/feature.ts"]
+        : []),
       ...(change === "newPayment"
         ? ["M 100644 inline project/lib/billing.ts", `data ${module.length}`, module]
         : []),
@@ -91,6 +101,15 @@ async function history(
     GITHUB_SHA: head,
   };
 }
+
+it("keeps the likely query note when a removed file supplies the pull request risk", async () => {
+  const result = await runMain(await history(false, undefined, "removeLikelyQuery"));
+  expect(result.outputs.riskLevel).toBe("high");
+  expect(result.ir.edges.some((e) => e.kind === "db_query")).toBe(false);
+  expect(result.stepSummary).toMatch(
+    /high risk level depends on a likely database query that is not proven/i,
+  );
+});
 
 it.each([true, false])(
   "scores a deleted file against its former users (page caller=%s)",

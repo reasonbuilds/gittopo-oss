@@ -1,6 +1,10 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   EXTERNAL_SDK_REGISTRY,
+  analyzeRepository,
   extractApiRoutePattern,
   extractModuleInfo,
   extractPrismaSchema,
@@ -108,9 +112,199 @@ describe("Oxc AST extractor", () => {
 
     const mod = extractModuleInfo("lib/repo.ts", source);
     expect(mod.prismaCalls).toEqual([
-      { modelDelegate: "user", operation: "findUnique", line: 3 },
-      { modelDelegate: "subscription", operation: "create", line: 4 },
+      {
+        modelDelegate: "user",
+        operation: "findUnique",
+        line: 3,
+        start: source.indexOf("prisma.user"),
+      },
+      {
+        modelDelegate: "subscription",
+        operation: "create",
+        line: 4,
+        start: source.indexOf("prisma.subscription"),
+      },
     ]);
+  });
+
+  it("links any model operation through the client import but not a matching name", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-client-proof-"));
+    try {
+      const sources = {
+        "schema.prisma": `generator db {
+          provider = "prisma-client"
+          output = "./local/generated"
+        }
+        model User {\n id String @id\n}\nmodel Account {\n id String @id\n}`,
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: { paths: { "#local/*": ["./local/*"] } },
+        }),
+        "generated-call.ts": `import { PrismaClient } from "#local/generated/client";
+          const store = new PrismaClient();
+          export const save = () => store.$transaction((session) => session.account.archive());`,
+        "connection.ts": `import { PrismaClient as Client } from "@prisma/client";
+          export const store = new Client().$extends({});`,
+        "barrel.ts": `export { store as connection } from "./connection";`,
+        "queries.ts": `import { connection as db } from "./barrel";
+          export const rows = () => db.user.archive();
+          const model = db.user;
+          export const snapshot = () => model["snapshot"]();
+          export const untouched = (db: any) => db.account.update();
+          export const unknown = () => db.missing.archive();`,
+        "fallback.ts": `import { connection } from "./barrel";
+          const store = globalThis.cached ?? connection; export const reset = () => store.user.reset();
+          export const confirmed = () => connection.user.archive();`,
+        "cache.ts": `const cache = { user: new Map() }; export const drop = () => cache.user.delete("x");`,
+        "ledger.ts": "export const pay = (stripe: any) => stripe.account.update();",
+        "report.ts": `const doc = { table: (name: string) => name }; export const totals = doc.table("totals");`,
+      };
+      await Promise.all(
+        Object.entries(sources).map(([p, s]) => writeFile(path.join(rootDir, p), s)),
+      );
+      const counts: number[] = [];
+      const map = await analyzeRepository({
+        rootDir,
+        owner: "local",
+        name: "parcels",
+        commitSha: "0000000",
+        onReport: (report) => counts.push(report.unlinkedDatabaseCalls),
+      });
+      expect(map.nodes.filter((n) => n.kind === "db_table").map((n) => n.id)).toEqual([
+        "table:account",
+        "table:user",
+      ]);
+      expect(map.edges.filter((e) => e.kind === "db_query")).toEqual([
+        expect.objectContaining({
+          source: "file:fallback.ts",
+          target: "table:user",
+          confidence: "inferred",
+          symbols: ["user.archive", "user.reset"],
+        }),
+        expect.objectContaining({
+          source: "file:generated-call.ts",
+          target: "table:account",
+          confidence: "deterministic",
+          symbols: ["account.archive"],
+        }),
+        expect.objectContaining({
+          source: "file:queries.ts",
+          target: "table:user",
+          confidence: "deterministic",
+          symbols: ["user.archive", "user.snapshot"],
+        }),
+      ]);
+      expect(counts).toEqual([4]);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("traces a declared Prisma JS client's directory and explicit index imports", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-generated-index-"));
+    try {
+      await writeFile(
+        path.join(rootDir, "schema.prisma"),
+        `generator client {
+        provider = "prisma-client-js"
+        output = "./generated"
+      }
+      model Parcel {\n id Int @id\n}`,
+      );
+      await writeFile(
+        path.join(rootDir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { paths: { "#client/*": ["./generated/*"] } } }),
+      );
+      const indexes = [
+        "index",
+        "index.js",
+        "index.ts",
+        "index.mjs",
+        "index.mts",
+        "index.cjs",
+        "index.cts",
+        "index.jsx",
+        "index.tsx",
+      ];
+      const supported = [
+        "./generated",
+        ...indexes.flatMap((name) => [`./generated/${name}`, `#client/${name}`]),
+      ];
+      const fileFor = (specifier: string) => `${specifier.replace(/[^a-z0-9]/gi, "_")}.ts`;
+      const sources = [
+        ...supported,
+        "./generated.js",
+        "./generated/nested/index.js",
+        "./generated/index-browser.js",
+      ];
+      await Promise.all(
+        sources.map((specifier) =>
+          writeFile(
+            path.join(rootDir, fileFor(specifier)),
+            `import { PrismaClient } from "${specifier}"; const db = new PrismaClient(); export const list = () => db.parcel.findMany();`,
+          ),
+        ),
+      );
+      const queryLinks = async () => {
+        const map = await analyzeRepository({
+          rootDir,
+          owner: "local",
+          name: "parcels",
+          commitSha: "0000000",
+        });
+        return map.edges
+          .filter((edge) => edge.kind === "db_query")
+          .map((edge) => `${edge.source} ${edge.target} ${edge.confidence}`)
+          .sort();
+      };
+      const expected = supported.map((s) => `file:${fileFor(s)} table:parcel deterministic`).sort();
+      expect(await queryLinks()).toEqual(expected);
+      await mkdir(path.join(rootDir, "generated"));
+      await writeFile(
+        path.join(rootDir, "generated/index.js"),
+        'exports.PrismaClient = require("@prisma/client").PrismaClient;',
+      );
+      expect(await queryLinks()).toEqual(expected);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("distinguishes a query on a Drizzle client from using a table as a value", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-schema-proof-"));
+    try {
+      const sources = {
+        "namespace.ts": `import { pgSchema as define } from "drizzle-orm/pg-core";
+          export const shipping = define("shipping");`,
+        "schema.ts": `import { shipping } from "./namespace"; export const parcels = shipping.table("parcels", {});`,
+        "db.ts": `import { drizzle } from "drizzle-orm/node-postgres"; export const store = drizzle();`,
+        "lookup.ts": `import { store } from "./db"; import { parcels } from "./schema";
+          export const all = () => store.select().from(parcels);`,
+        "fake.ts": `import { parcels } from "./schema";
+          export const drop = (store: any) => store.delete(parcels);`,
+        "label.ts": `"use client"; import { parcels } from "./schema";
+          export const label = String(parcels); export type Parcel = typeof parcels.$inferSelect;`,
+      };
+      await Promise.all(
+        Object.entries(sources).map(([p, s]) => writeFile(path.join(rootDir, p), s)),
+      );
+      const map = await analyzeRepository({
+        rootDir,
+        owner: "local",
+        name: "shipping",
+        commitSha: "0000000",
+      });
+      expect(
+        map.edges.filter((e) => e.kind === "db_query").map((e) => [e.source, e.target]),
+      ).toEqual([["file:lookup.ts", "table:parcels"]]);
+      expect(
+        map.edges.some(
+          (e) =>
+            e.kind === "import" && e.source === "file:label.ts" && e.target === "file:schema.ts",
+        ),
+      ).toBe(true);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
   });
 
   it("extracts CommonJS require() imports", () => {

@@ -1,0 +1,358 @@
+import type { ModuleResolver } from "./resolver.js";
+import type { DatabaseRef, ParsedModule } from "./types.js";
+
+type Origin = {
+  kind: "package" | "table" | "unknown";
+  source: string;
+  name: string;
+  steps: string[];
+  conditional?: true;
+};
+
+type Argument = { file: string; ref: DatabaseRef; params: Params };
+type Params = Map<number, Argument | undefined>;
+type Value = (
+  | Origin
+  | {
+      kind: "closure";
+      ref: Extract<DatabaseRef, { kind: "function" | "record" }>;
+      file: string;
+      params: Params;
+      conditional?: true;
+    }
+  | { kind: "namespace"; file: string; specifier: string; conditional?: true }
+) & { pending?: true };
+
+export class DatabaseOrigins {
+  private readonly cache = new Map<string, Value[]>();
+  private readonly empty: Params = new Map();
+  private readonly importedArguments = new Map<string, Argument[]>();
+  private readonly ids = new WeakMap<DatabaseRef, number>();
+  private nextId = 0;
+
+  private id(ref: DatabaseRef) {
+    const id = this.ids.get(ref) ?? this.nextId++;
+    this.ids.set(ref, id);
+    return id;
+  }
+
+  constructor(
+    private readonly modules: Map<string, ParsedModule>,
+    private readonly resolver: ModuleResolver,
+    private readonly generatedEntries: Set<string>,
+  ) {}
+
+  connectImportedCalls(): void {
+    for (const [file, mod] of this.modules) {
+      for (const call of mod.importedDatabaseCalls) {
+        const targets = this.evaluate(file, call.callee, this.empty, new Set());
+        for (const target of targets) {
+          if (
+            target.pending ||
+            target.kind !== "closure" ||
+            target.ref.kind !== "function" ||
+            target.file === file
+          )
+            continue;
+          for (const [index, arg] of call.args.entries()) {
+            const id = target.ref.params[index];
+            if (id === undefined || !arg) continue;
+            const key = `param:${target.file}:${id}`;
+            const args = this.importedArguments.get(key) ?? [];
+            args.push({ file, ref: arg, params: this.empty });
+            this.importedArguments.set(key, args);
+          }
+        }
+      }
+    }
+    this.cache.clear();
+  }
+
+  resolve(
+    file: string,
+    ref: DatabaseRef,
+    accept?: (origin: Origin) => boolean,
+  ): Origin | undefined {
+    return this.evaluate(file, ref, this.empty, new Set()).find(
+      (value): value is Origin =>
+        !value.pending &&
+        value.kind !== "closure" &&
+        value.kind !== "namespace" &&
+        (!accept || accept(value)),
+    );
+  }
+
+  private evaluate(
+    file: string,
+    ref: DatabaseRef,
+    params: Params,
+    seen: Set<string | DatabaseRef>,
+  ): Value[] {
+    if ("specifier" in ref) {
+      if (ref.localTable)
+        return [{ kind: "table", source: ref.localTable, name: ref.name, steps: [] }];
+      if (ref.name === "*") {
+        if (ref.commonJS) {
+          const target = this.resolver.resolve(file, ref.specifier);
+          if (target.kind === "internal" && this.modules.get(target.filePath)?.commonJSValue)
+            return this.export(target.filePath, "default", seen);
+        }
+        return [{ kind: "namespace", file, specifier: ref.specifier }];
+      }
+      return this.import(file, ref.specifier, ref.name, seen);
+    }
+    switch (ref.kind) {
+      case "function":
+      case "record":
+        return [{ kind: "closure", ref, file, params }];
+      case "parameter": {
+        const argument = params.get(ref.id);
+        if (argument) return this.evaluate(argument.file, argument.ref, argument.params, seen);
+        const key = `param:${file}:${ref.id}`;
+        if (params.has(ref.id) || seen.has(key)) return [];
+        const args = this.modules.get(file)?.databaseArguments.get(ref.id) ?? [];
+        const path = new Set(seen).add(key);
+        const local = args.flatMap((arg) => this.evaluate(file, arg, this.empty, path));
+        const remote = this.importedArguments.get(key) ?? [];
+        return local.concat(
+          remote.flatMap((arg) =>
+            this.evaluate(arg.file, arg.ref, arg.params, path).map((v) => ({
+              ...v,
+              conditional: true as const,
+            })),
+          ),
+        );
+      }
+      case "choice":
+        return ref.values.flatMap((item) =>
+          this.evaluate(file, item, params, seen).map((v) => ({
+            ...v,
+            conditional: true as const,
+          })),
+        );
+      case "await":
+        return this.evaluate(file, ref.value, params, seen).map(
+          ({ pending: _pending, ...resolved }) => resolved,
+        );
+      case "callback":
+        return this.callback(file, ref.callee, ref.index, params, seen);
+      case "member":
+      case "invoke": {
+        const bases = this.evaluate(
+          file,
+          ref.kind === "member" ? ref.object : ref.callee,
+          params,
+          seen,
+        );
+        return bases.flatMap((base) => {
+          if (base.pending) return [];
+          let results: Value[];
+          if (base.kind === "namespace") {
+            results =
+              ref.kind === "member" ? this.import(base.file, base.specifier, ref.name, seen) : [];
+          } else if (base.kind !== "closure") {
+            results = [
+              {
+                ...base,
+                steps: [
+                  ...base.steps,
+                  ref.kind === "member" ? `.${ref.name}` : ref.construct ? "new" : "call",
+                ],
+              },
+            ];
+          } else if (ref.kind === "member" && base.ref.kind === "record") {
+            const field = base.ref.fields.get(ref.name);
+            const key = `field:${this.id(base.ref)}:${ref.name}`;
+            results =
+              field && !seen.has(key)
+                ? this.evaluate(base.file, field, base.params, new Set(seen).add(key))
+                : [];
+          } else if (
+            ref.kind === "invoke" &&
+            !ref.construct &&
+            base.ref.kind === "function" &&
+            base.ref.result
+          ) {
+            const nested = new Map(base.params);
+            for (const [index, parameter] of base.ref.params.entries()) {
+              const arg = ref.args[index];
+              nested.set(parameter, arg && { file, ref: arg, params });
+            }
+            const key = `call:${this.id(ref)}:${this.id(base.ref)}`;
+            if (seen.has(key)) return [];
+            seen.add(key);
+            results = this.evaluate(base.file, base.ref.result, nested, seen);
+            if (base.ref.async) results = results.map((v) => ({ ...v, pending: true }));
+            seen.delete(key);
+          } else results = [];
+          return base.conditional
+            ? results.map((v) => ({ ...v, conditional: true as const }))
+            : results;
+        });
+      }
+    }
+  }
+
+  private callback(
+    file: string,
+    callee: DatabaseRef,
+    index: number,
+    params: Params,
+    seen: Set<string | DatabaseRef>,
+  ): Value[] {
+    return this.evaluate(file, callee, params, seen).flatMap<Value>((base) => {
+      if (base.pending) return [];
+      if (base.kind === "package" && index === 0) {
+        const method = base.steps.at(-1);
+        const client = { ...base, steps: base.steps.slice(0, -1) };
+        if (
+          (method === ".$transaction" && isPrismaClient(client)) ||
+          (method === ".transaction" && isDrizzleClient(client))
+        )
+          return [client];
+      }
+      if (base.kind !== "closure" || base.ref.kind !== "function" || seen.has(base.ref)) return [];
+      const { result } = base.ref;
+      if (!result || !("kind" in result) || result.kind !== "invoke") return [];
+      const parameter = base.ref.params[index];
+      const next = result.args.findIndex(
+        (arg) => arg && "kind" in arg && arg.kind === "parameter" && arg.id === parameter,
+      );
+      if (next < 0) return [];
+      const matches = this.callback(
+        base.file,
+        result.callee,
+        next,
+        base.params,
+        new Set(seen).add(base.ref),
+      );
+      return matches.map((v) => ({ ...v, conditional: true as const }));
+    });
+  }
+
+  private import(
+    file: string,
+    specifier: string,
+    name: string,
+    seen: Set<string | DatabaseRef>,
+  ): Value[] {
+    const target = this.resolver.resolve(file, specifier);
+    if (
+      name === "PrismaClient" &&
+      this.generatedEntries.size &&
+      this.resolver.isGeneratedEntry(file, specifier, this.generatedEntries, target)
+    ) {
+      return [
+        {
+          kind: "package",
+          source: "@prisma/client",
+          name,
+          steps: [],
+        },
+      ];
+    }
+    if (target.kind === "external")
+      return [
+        {
+          kind: "package",
+          source: specifier,
+          name,
+          steps: [],
+        },
+      ];
+    return target.kind === "internal" ? this.export(target.filePath, name, seen) : [];
+  }
+
+  private export(file: string, name: string, seen: Set<string | DatabaseRef>): Value[] {
+    const key = `${file}::${name}`;
+    if (seen.has(key)) return [];
+    const cached = this.cache.get(key);
+    if (cached) return cached;
+    const mod = this.modules.get(file);
+    if (!mod) return [];
+    const path = new Set(seen).add(key);
+    const local = mod.databaseExports.get(name);
+    const named = mod.reExports.find((r) => r.exportedName === name);
+    let origin: Value[] = [];
+    if (local) origin = this.evaluate(file, local, this.empty, path);
+    else if (named && !named.isType)
+      origin = this.import(file, named.specifier, named.importedName, path);
+    else if (mod.definedExports.includes(name))
+      origin = [{ kind: "unknown", source: file, name, steps: [] }];
+    else if (!named && name !== "default") {
+      const matches = mod.starExports.flatMap((star) => {
+        if (star.isType || star.namespaceAlias) return [];
+        const found = this.import(file, star.specifier, name, path);
+        return found.length ? [found] : [];
+      });
+      if (matches.length === 1) origin = matches[0] ?? [];
+    }
+    if (!seen.size) this.cache.set(key, origin);
+    return origin;
+  }
+}
+
+export function isPrismaClient(origin: Origin | undefined): boolean {
+  if (
+    !origin ||
+    origin.kind !== "package" ||
+    (origin.source !== "@prisma/client" && origin.source !== "@prisma/client/edge") ||
+    origin.name !== "PrismaClient"
+  )
+    return false;
+  const [first, ...rest] = origin.steps;
+  if (first !== "new") return false;
+  if (rest.at(-1) === "transactionClient") rest.pop();
+  while (rest.length) if (rest.shift() !== ".$extends" || rest.shift() !== "call") return false;
+  return true;
+}
+
+const tableWrites = new Set(["insert", "update", "delete", "$count"]);
+const joins = new Set([
+  "leftJoin",
+  "leftJoinLateral",
+  "rightJoin",
+  "innerJoin",
+  "innerJoinLateral",
+  "fullJoin",
+  "crossJoin",
+  "crossJoinLateral",
+]);
+export function takesDrizzleTable(operation: string): boolean {
+  return operation === "from" || tableWrites.has(operation) || joins.has(operation);
+}
+
+export function isDrizzleQuery(origin: Origin | undefined, operation: string): boolean {
+  if (
+    !origin ||
+    origin.kind !== "package" ||
+    !origin.source.startsWith("drizzle-orm/") ||
+    origin.name !== "drizzle"
+  )
+    return false;
+  const [driver, select, call, from, firstTable, ...rest] = origin.steps;
+  if (driver !== "call") return false;
+  if (tableWrites.has(operation)) return !select;
+  if (select !== ".select" && select !== ".selectDistinct" && select !== ".selectDistinctOn")
+    return false;
+  if (call !== "call") return false;
+  if (operation === "from") return !from;
+  if (from !== ".from" || firstTable !== "call" || !joins.has(operation)) return false;
+  while (rest.length) {
+    const member = rest.shift();
+    if (!member?.startsWith(".") || !joins.has(member.slice(1)) || rest.shift() !== "call")
+      return false;
+  }
+  return true;
+}
+
+export function isDrizzleClient(origin: Origin) {
+  return isDrizzleQuery(origin, "insert");
+}
+
+export function isDrizzleRelationalRoot(origin: Origin): boolean {
+  return (
+    origin.steps.at(-1) === ".query" &&
+    isDrizzleClient({ ...origin, steps: origin.steps.slice(0, -1) })
+  );
+}

@@ -1,4 +1,4 @@
-import { computeBlastRadius } from "./blast-radius.js";
+import { computeBlastRadius, describeTableQueryEvidence } from "./blast-radius.js";
 import { detectCycles, isSourceImport } from "./cycles.js";
 import {
   type ClientToServerLeakDetail,
@@ -14,7 +14,7 @@ import {
   detectClientToServerLeaks,
   detectUnconfirmedClientToServerLeaks,
   findHighBlastRadiusHotspots,
-  findServerCodeNodeIds,
+  findServerCodeConfidence,
   findTanglesWithLinkKinds,
   formatNodeRef,
   leakCallsDatabase,
@@ -71,16 +71,21 @@ function findDirectServerCallers(
   graph: GraphIR,
   nodeMap: Map<string, GraphNode>,
   targetNodeId: string,
-): { apiRoutes: string[]; serverActions: string[]; otherCallers: string[] } {
+) {
   const apiRoutes: string[] = [];
   const serverActions: string[] = [];
   const otherCallers: string[] = [];
+  const likelyTableUsers = new Set<string>();
 
   for (const edge of graph.edges) {
     if (edge.target !== targetNodeId) continue;
     const src = nodeMap.get(edge.source);
     if (!src) continue;
     const ref = formatNodeRef(src, src.id);
+    if (edge.kind === "db_query" && edge.confidence === "inferred") {
+      if (src.directive !== "use_client" && edge.typeOnly !== true) likelyTableUsers.add(ref);
+      continue;
+    }
     if (src.kind === "api_route") {
       apiRoutes.push(ref);
     } else if (src.kind === "server_action") {
@@ -94,6 +99,7 @@ function findDirectServerCallers(
     apiRoutes: [...new Set(apiRoutes)].sort(compareLex),
     serverActions: [...new Set(serverActions)].sort(compareLex),
     otherCallers: [...new Set(otherCallers)].sort(compareLex),
+    likelyTableUsers: [...likelyTableUsers].sort(compareLex),
   };
 }
 
@@ -133,6 +139,26 @@ function buildBoundaryLeakPrompt(
   const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
   const callsDatabase = leak ? leakCallsDatabase(leak) : false;
   const howText = describeImportForPrompt(leak, targetRef);
+  if (leak?.likelyOnly) {
+    return {
+      id: `fix:${issue.id}`,
+      issueId: issue.id,
+      severity: issue.severity,
+      category: issue.category,
+      title: `Check a possible client-to-server leak in ${sourceRef}`,
+      estimatedImpact: "Checks a possible leak before changing client code",
+      affectedFiles: issue.affectedFiles,
+      prompt: [
+        `Check the possible client-to-server leak where \`${sourceRef}\` (\`"use client"\`) ${howText}${lineText}.`,
+        leak.queryNote,
+        "",
+        `Trace the object used for the query in \`${tableName ? sourceRef : targetRef}\` back to where it was created. If it is not a database client, no repair is needed for this finding.`,
+        `If you confirm it is a database client, keep the query in a server file. Give \`${sourceRef}\` the data through props, an API route, or a Server Action instead.`,
+        ...rerunLines(command, `- After a repair, run the tests and re-run \`${command}\`.`),
+      ].join("\n"),
+    };
+  }
+  const mixedTable = tableName && leak?.queryNote;
 
   const riskReasons: string[] = [];
   if (leak?.reason === "db_table") {
@@ -146,22 +172,25 @@ function buildBoundaryLeakPrompt(
   } else if (leak?.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
     riskReasons.push(`\`${targetRef}\` can run only on the server. ${reason}`.trim());
-  } else {
+  } else if (!leak?.queryNote) {
     const proof = leak ? describeServerCodeProof(leak) : [];
     const detailSuffix = proof.length > 0 ? `: it ${proof.join("; ")}` : "";
     riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
   }
+  if (leak?.queryNote) riskReasons.push(leak.queryNote);
   riskReasons.push(
-    tableName && callsDatabase
-      ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
-      : tableName
-        ? `Importing table object \`${tableName}\` into \`"use client"\` file \`${sourceRef}\` puts \`${targetRef}\` and the modules it imports into the browser bundle.`
-        : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
+    mixedTable
+      ? "The proven use of the database table belongs on the server. Verify the likely query separately before changing it."
+      : tableName && callsDatabase
+        ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
+        : tableName
+          ? `Importing table object \`${tableName}\` into \`"use client"\` file \`${sourceRef}\` puts \`${targetRef}\` and the modules it imports into the browser bundle.`
+          : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
   );
 
   const serverCallers = leak
     ? findDirectServerCallers(graph, nodeMap, leak.targetNodeId)
-    : { apiRoutes: [], serverActions: [], otherCallers: [] };
+    : { apiRoutes: [], serverActions: [], otherCallers: [], likelyTableUsers: [] };
 
   const bridgeSuggestions: string[] = [];
   if (serverCallers.apiRoutes.length > 0) {
@@ -184,7 +213,7 @@ function buildBoundaryLeakPrompt(
     bridgeSuggestions.length > 0
       ? `Route the client call through ${bridgeSuggestions.join(" or ")} (or add a dedicated Server Action / API handler) passing only JSON-serializable arguments.`
       : tableName
-        ? `Move the ${callsDatabase ? "database call" : `code that uses table \`${tableName}\``} into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
+        ? `Move the ${callsDatabase && !mixedTable ? "database call" : `code that uses table \`${tableName}\``} into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
         : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
 
   const directUsers = [
@@ -210,12 +239,19 @@ function buildBoundaryLeakPrompt(
           `- \`${targetRef}\` is also used by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
         ]
       : [`- Keep \`${targetRef}\` working cleanly for all server-side callers.`];
+  if (tableName && serverCallers.likelyTableUsers.length > 0) {
+    watchOutLines.push(
+      `- The query to \`${tableName}\` in ${serverCallers.likelyTableUsers.map((ref) => `\`${ref}\``).join(", ")} is likely, not proven. Check before changing those files.`,
+    );
+  }
 
   const refactorSteps = tableName
     ? [
-        callsDatabase
-          ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
-          : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
+        mixedTable
+          ? `1. Remove the proven use of table \`${tableName}\` from \`${sourceRef}\`.`
+          : callsDatabase
+            ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
+            : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
         callsDatabase
@@ -252,7 +288,7 @@ function buildBoundaryLeakPrompt(
     severity: issue.severity,
     category: issue.category,
     title: tableName
-      ? `Remove ${callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
+      ? `Remove ${mixedTable ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
       : `Remove server import from client file ${sourceRef}`,
     estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
     affectedFiles: issue.affectedFiles,
@@ -358,6 +394,17 @@ function buildCircularDepPrompt(
   };
 }
 
+function describeHotspotTable(
+  hotspot: HighBlastRadiusDetail,
+  table: string,
+  index: number,
+): string {
+  const evidence = hotspot.tableQueryEvidence;
+  const id = evidence?.impactedTableIds[index];
+  const note = id && describeTableQueryEvidence(evidence, id);
+  return note ? `${table} (${note})` : table;
+}
+
 function buildHighBlastRadiusPrompt(
   issue: RepoHealthIssue,
   hotspot: HighBlastRadiusDetail | undefined,
@@ -386,7 +433,7 @@ function buildHighBlastRadiusPrompt(
     surfaceLines.push(
       `- Database tables touched (${hotspot.impactedTables.length}): ${hotspot.impactedTables
         .slice(0, 6)
-        .map((t) => `\`${t}\``)
+        .map((t, index) => describeHotspotTable(hotspot, `\`${t}\``, index))
         .join(", ")}`,
     );
   }
@@ -458,7 +505,9 @@ function describeTangleLink(edge: TangleWithLinkKinds["edges"][number]): string 
         ? `${source} requests ${formatSymbols(edge.symbols)} from ${target}`
         : `${source} requests ${target}`;
     case "db_query":
-      return `${source} queries ${target}`;
+      return edge.likelyQuery
+        ? `${source} likely queries ${target} (not proven)`
+        : `${source} queries ${target}`;
     case "fk_relation":
       return `${source} references the table ${target}`;
     case "sdk_call":
@@ -590,10 +639,10 @@ function formatCappedInlineList(items: string[], maxItems: number, backtick = tr
   return shown.join(", ");
 }
 
-function findServerOnlyModules(graph: GraphIR): string[] {
-  const serverCodeIds = findServerCodeNodeIds(graph);
-
-  const serverFiles: string[] = [];
+function findServerOnlyModules(graph: GraphIR) {
+  const serverCode = findServerCodeConfidence(graph);
+  const certain = new Set<string>();
+  const likely = new Set<string>();
   for (const node of graph.nodes) {
     if (!node.filePath) continue;
     if (
@@ -605,13 +654,15 @@ function findServerOnlyModules(graph: GraphIR): string[] {
       continue;
     }
     if (node.directive === "use_client" || node.kind === "server_action") continue;
-    const isServerOnly = node.kind === "api_route" || serverCodeIds.has(node.id);
-    if (isServerOnly) {
-      serverFiles.push(node.filePath);
-    }
+    const confidence = node.kind === "api_route" ? "deterministic" : serverCode.get(node.id);
+    if (confidence === "deterministic") certain.add(node.filePath);
+    if (confidence === "inferred") likely.add(node.filePath);
   }
 
-  return [...new Set(serverFiles)].sort(compareLex);
+  return {
+    certain: [...certain].sort(compareLex),
+    likely: [...likely].filter((file) => !certain.has(file)).sort(compareLex),
+  };
 }
 
 export function generateCompactAgentContext(
@@ -701,7 +752,10 @@ export function generateCompactAgentContext(
       }
       if (hotspot.impactedTables.length > 0) {
         impactBits.push(
-          `${pluralize(hotspot.impactedTables.length, "table")} (${hotspot.impactedTables.slice(0, 3).join(", ")})`,
+          `${pluralize(hotspot.impactedTables.length, "table")} (${hotspot.impactedTables
+            .slice(0, 3)
+            .map((table, index) => describeHotspotTable(hotspot, table, index))
+            .join(", ")})`,
         );
       }
       if (hotspot.impactedExternals.length > 0) {
@@ -726,20 +780,30 @@ export function generateCompactAgentContext(
   lines.push(
     '- Never import database modules, API route handlers, or server-only env files into `"use client"` files. Use `"use server"` actions, API routes, or `import type`.',
   );
-  if (serverOnlyFiles.length > 0) {
+  if (serverOnlyFiles.certain.length > 0) {
     lines.push(
-      `- Server-only modules (do not import from \`"use client"\`): ${formatCappedInlineList(serverOnlyFiles, 6)}`,
+      `- Server-only modules (do not import from \`"use client"\`): ${formatCappedInlineList(serverOnlyFiles.certain, 6)}`,
+    );
+  }
+  if (serverOnlyFiles.likely.length > 0) {
+    lines.push(
+      `- Possible server-only modules (their database queries are likely, not proven): ${formatCappedInlineList(serverOnlyFiles.likely, 6)}`,
     );
   }
   if (leaks.length > 0) {
-    lines.push("- Active boundary leaks to fix:");
+    const hasLikelyOnly = leaks.some((leak) => leak.likelyOnly);
+    lines.push(
+      hasLikelyOnly ? "- Client-to-server boundary findings:" : "- Active boundary leaks to fix:",
+    );
     for (const leak of leaks.slice(0, 5)) {
       lines.push(
-        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\` (${formatSymbols(leak.symbols)})`,
+        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\` (${formatSymbols(leak.symbols)})${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
       );
     }
     if (leaks.length > 5) {
-      lines.push(`  - Plus ${leaks.length - 5} more boundary leaks.`);
+      lines.push(
+        `  - Plus ${leaks.length - 5} more boundary ${hasLikelyOnly ? "findings" : "leaks"}.`,
+      );
     }
   }
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;

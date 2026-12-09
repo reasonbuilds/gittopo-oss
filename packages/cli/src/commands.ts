@@ -26,6 +26,7 @@ import {
   type GraphNode,
   assertZeroSourceCodeEgress,
   computeBlastRadius,
+  describeTableQueryEvidence,
   detectCycles,
   fileLimitNotice,
   generateCompactAgentContext,
@@ -93,7 +94,14 @@ Options:
   -v, --version   Show CLI version`);
 }
 
-function summarizeGraphIR(ir: GraphIR, elapsedMs: number): string[] {
+function likelyQuerySummary(ir: GraphIR): string | undefined {
+  const count = ir.edges.filter(
+    (edge) => edge.kind === "db_query" && edge.confidence === "inferred",
+  ).length;
+  return count ? `Likely database query links (not proven): ${count}` : undefined;
+}
+
+function summarizeGraphIR(ir: GraphIR, elapsedMs: number, unlinkedDatabaseCalls: number): string[] {
   const routes = ir.nodes.filter((n) => n.kind === "route").length;
   const apiRoutes = ir.nodes.filter(
     (n) => n.kind === "api_route" || n.kind === "server_action",
@@ -101,6 +109,7 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number): string[] {
   const tables = ir.nodes.filter((n) => n.kind === "db_table").length;
   const sdks = ir.nodes.filter((n) => n.kind === "external_sdk").length;
   const utilities = ir.nodes.filter((n) => n.isUtility === true || n.kind === "utility").length;
+  const likely = likelyQuerySummary(ir);
 
   return [
     `GitTopo Analysis Complete (${elapsedMs}ms)`,
@@ -109,6 +118,8 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number): string[] {
     `  Files:     ${ir.stats.totalFiles}${ir.stats.truncated ? " (truncated)" : ""}`,
     `  Nodes:     ${ir.stats.totalNodes} (${routes} routes, ${apiRoutes} api/actions, ${tables} db tables, ${sdks} external SDKs, ${utilities} utilities)`,
     `  Edges:     ${ir.stats.totalEdges}`,
+    ...(likely ? [`  ${likely}`] : []),
+    `  Possible database calls without a table link: ${unlinkedDatabaseCalls}`,
     `  Domains:   ${ir.domains.length} (${ir.domains.map((d) => d.label).join(", ") || "none"})`,
   ];
 }
@@ -164,6 +175,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   }
 
   const startedAt = Date.now();
+  let unlinkedDatabaseCalls = 0;
   const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner,
@@ -171,6 +183,9 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
     commitSha,
     ...(defaultBranch ? { defaultBranch } : {}),
     redact,
+    onReport: (report) => {
+      unlinkedDatabaseCalls = report.unlinkedDatabaseCalls;
+    },
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
 
@@ -181,7 +196,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   const elapsedMs = Date.now() - startedAt;
 
   if (dryRun) {
-    for (const line of summarizeGraphIR(validated, elapsedMs)) {
+    for (const line of summarizeGraphIR(validated, elapsedMs, unlinkedDatabaseCalls)) {
       io.stdout(line);
     }
     if (notice) io.stdout(notice);
@@ -203,6 +218,10 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   const serialized = `${JSON.stringify(validated, null, 2)}\n`;
 
   if (outArg === "-") {
+    const likely = likelyQuerySummary(validated);
+    if (likely) io.stderr(likely);
+    if (unlinkedDatabaseCalls)
+      io.stderr(`Possible database calls without a table link: ${unlinkedDatabaseCalls}`);
     io.stdout(serialized.trimEnd());
     if (notice) io.stderr(notice);
     return 0;
@@ -212,7 +231,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   await mkdir(path.dirname(outPath), { recursive: true });
   await writeFile(outPath, serialized, "utf8");
 
-  for (const line of summarizeGraphIR(validated, elapsedMs)) {
+  for (const line of summarizeGraphIR(validated, elapsedMs, unlinkedDatabaseCalls)) {
     io.stdout(line);
   }
   io.stdout(`  Output:    ${outPath}`);
@@ -335,6 +354,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const domainMap = new Map(ir.domains.map((d) => [d.id, d.label]));
   io.stdout("GitTopo Blast Radius Report");
   io.stdout(`  Risk Level:         ${result.riskLevel.toUpperCase()}`);
+  if (result.tableQueryEvidence) io.stdout(`  ${result.tableQueryEvidence.riskNote}`);
   io.stdout(
     `  Changed Nodes:      ${result.changedNodeIds.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ")}`,
   );
@@ -353,7 +373,17 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     `  Impacted APIs:      ${result.impactedApiRoutes.length > 0 ? result.impactedApiRoutes.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ") : "none"}`,
   );
   io.stdout(
-    `  Impacted DB Tables: ${result.impactedTables.length > 0 ? result.impactedTables.map((id) => nodeMap.get(id)?.label ?? id).join(", ") : "none"}`,
+    `  Impacted DB Tables: ${
+      result.impactedTables.length > 0
+        ? result.impactedTables
+            .map((id) => {
+              const label = nodeMap.get(id)?.label ?? id;
+              const note = describeTableQueryEvidence(result.tableQueryEvidence, id);
+              return note ? `${label} (${note})` : label;
+            })
+            .join(", ")
+        : "none"
+    }`,
   );
   io.stdout(
     `  Impacted SDKs:      ${result.impactedExternals.length > 0 ? result.impactedExternals.map((id) => nodeMap.get(id)?.label ?? id).join(", ") : "none"}`,
@@ -563,7 +593,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
       `  Files: ${m.totalFiles} | Routes & APIs: ${m.totalRoutes} | DB Tables: ${m.totalTables} | AI SDKs: ${aiLabel}`,
     );
     io.stdout(
-      `  Boundary Leaks: ${m.clientToServerLeaks} | Circular Deps: ${m.circularDeps} | High-Impact Files: ${m.highBlastRadiusFiles} | Cross-Domain Edges: ${m.crossDomainEdges}`,
+      `  Boundary Leaks: ${m.clientToServerLeaks}${m.likelyClientToServerLeaks ? ` (${m.likelyClientToServerLeaks} based only on likely database queries, not proven)` : ""} | Circular Deps: ${m.circularDeps} | High-Impact Files: ${m.highBlastRadiusFiles} | Cross-Domain Edges: ${m.crossDomainEdges}`,
     );
     io.stdout("");
     io.stdout("Issues");

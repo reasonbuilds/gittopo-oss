@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { ResolverFactory } from "oxc-resolver";
+import { isSupportedCodeFile } from "./scanner.js";
 import { extractPackageName } from "./sdk-registry.js";
 import type { TypeScriptEmitOptions } from "./types.js";
 
@@ -255,5 +256,49 @@ export class ModuleResolver {
     }
 
     return { kind: "unresolved", specifier };
+  }
+
+  isGeneratedEntry(
+    fromFile: string,
+    specifier: string,
+    entries: Set<string>,
+    target: ResolvedImport,
+  ): boolean {
+    const matches = (candidate: string) => {
+      const rel = toPosixPath(path.relative(this.rootDir, candidate));
+      return (
+        entries.has(rel) ||
+        entries.has(path.posix.join(rel, "index")) ||
+        (isSupportedCodeFile(rel) && entries.has(rel.slice(0, -path.posix.extname(rel).length)))
+      );
+    };
+    if (target.kind === "internal") return matches(path.join(this.rootDir, target.filePath));
+    const importer = path.join(this.rootDir, fromFile);
+    if (specifier.startsWith(".")) return matches(path.resolve(path.dirname(importer), specifier));
+    const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
+    if (!config) return false;
+    const paths = config.paths ?? {};
+    const exact = paths[specifier];
+    if (exact) return exact.length === 1 && !!exact[0] && matches(exact[0]);
+    const patterns = Object.keys(paths)
+      .filter((key) => {
+        const star = key.indexOf("*");
+        return (
+          star >= 0 &&
+          specifier.startsWith(key.slice(0, star)) &&
+          specifier.endsWith(key.slice(star + 1))
+        );
+      })
+      .sort((a, b) => b.indexOf("*") - a.indexOf("*"));
+    const pattern = patterns[0];
+    if (!pattern) return !!config.baseUrl && matches(path.resolve(config.baseUrl, specifier));
+    const replacements = paths[pattern];
+    if (replacements?.length !== 1 || !replacements[0]) return false;
+    const star = pattern.indexOf("*");
+    return matches(
+      replacements[0].replace("*", () =>
+        specifier.slice(star, specifier.length - (pattern.length - star - 1)),
+      ),
+    );
   }
 }

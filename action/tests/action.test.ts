@@ -42,6 +42,29 @@ afterEach(async () => {
 });
 
 describe("@gittopo/action", () => {
+  it("qualifies the pull request risk when a table query is likely but not proven", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");
+    await writeFile(
+      path.join(dir, "store.ts"),
+      `import { PrismaClient } from "@prisma/client"; export const db = globalThis.cached ?? new PrismaClient();`,
+    );
+    await writeFile(
+      path.join(dir, "lookup.ts"),
+      `import { db } from "./store"; export const all = () => db.parcel.findMany();`,
+    );
+    const result = await runZeroTrustAction({
+      workingDirectory: dir,
+      owner: "local",
+      name: "shipping",
+      commitSha: "abcdef1",
+      dryRun: true,
+      pullRequest: { files: ["lookup.ts"], unmappedRemoved: [] },
+    });
+    expect(result.outputs.riskLevel).not.toBe("unknown");
+    expect(result.stepSummary).toMatch(/likely/i);
+    expect(result.stepSummary).toMatch(/not proven/i);
+  });
   it("never takes the Action default from the checkout, even when its slug matches", async () => {
     const dir = await makeTempDir();
     const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });

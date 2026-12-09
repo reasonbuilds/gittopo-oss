@@ -13,6 +13,7 @@ import {
   type RiskLevel,
   computeBlastRadius,
   computePrArchitectureDiff,
+  describeTableQueryEvidence,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
   detectCycles,
@@ -94,6 +95,7 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
     kind: EdgeKind;
     edgeCount: number;
     confidence: EdgeConfidence;
+    queryNote?: string;
   }>;
   utilityCount: number;
   hiddenNodeCount: number;
@@ -106,11 +108,13 @@ export interface BlastRadiusHopEntry {
   kind: NodeKind;
   direction: ImpactDirection;
   filePath?: string;
+  queryNote?: string;
 }
 
 export interface BlastRadiusToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   riskLevel: RiskLevel;
+  riskNote?: string;
   targets: string[];
   unresolvedTargets: string[];
   maxHops?: number;
@@ -132,7 +136,7 @@ export interface BlastRadiusToolResult extends FileLimitFields {
     filePath?: string;
     hops: number;
   }>;
-  impactedTables: Array<{ id: string; label: string; hops: number }>;
+  impactedTables: Array<{ id: string; label: string; hops: number; queryNote?: string }>;
   impactedExternals: Array<{ id: string; label: string; hops: number }>;
   crossedDomains: Array<{ id: string; label: string }>;
   hopBreakdown: Record<string, BlastRadiusHopEntry[]>;
@@ -147,6 +151,7 @@ export interface TracePathHop {
   toLabel: string;
   edgeKind: EdgeKind;
   confidence: EdgeConfidence;
+  queryNote?: string;
   symbols: string[];
   line?: number;
 }
@@ -174,6 +179,7 @@ export interface PrArchitectureDiffToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   mode: "full_diff" | "blast_radius_only";
   riskLevel: RiskLevel;
+  riskNote?: string;
   shouldComment: boolean;
   changedNodes: string[];
   addedNodesCount: number;
@@ -185,6 +191,7 @@ export interface PrArchitectureDiffToolResult extends FileLimitFields {
     target: string;
     kind: EdgeKind;
     symbols: string[];
+    queryNote?: string;
   }>;
   impactedSurfaces: {
     routes: string[];
@@ -204,6 +211,7 @@ export interface ClientToServerLeak {
   reason: BoundaryLeakReason;
   symbols: string[];
   line?: number;
+  queryNote?: string;
 }
 
 export interface CoupledNodeMetric {
@@ -223,6 +231,7 @@ export interface BoundaryHealthResult extends FileLimitFields {
   cycleCount: number;
   cycles: Array<{ nodes: string[]; size: number }>;
   clientToServerLeakCount: number;
+  likelyLeakNote?: string;
   clientToServerLeaks: ClientToServerLeak[];
   /** Possible leaks in a map made before type-only links were marked; they do not make the status unhealthy. */
   unconfirmedClientToServerLeakCount: number;
@@ -414,6 +423,11 @@ export function getArchitectureOverview(
     .slice(0, 30)
     .map((n) => ({ id: n.id, label: n.label }));
 
+  const likelyQueries = new Set(
+    ctx.ir.edges
+      .filter((edge) => edge.kind === "db_query" && edge.confidence === "inferred")
+      .map((edge) => edge.id),
+  );
   const topSuperEdges = [...projected.edges]
     .sort((a, b) => b.edgeCount - a.edgeCount || compareLex(a.id, b.id))
     .slice(0, 25)
@@ -423,6 +437,9 @@ export function getArchitectureOverview(
       kind: e.kind,
       edgeCount: e.edgeCount,
       confidence: e.confidence,
+      ...(e.underlyingEdgeIds.some((id) => likelyQueries.has(id)) && {
+        queryNote: "Includes a likely database query, not proven.",
+      }),
     }));
 
   const domainNodes = focusDomainId
@@ -506,11 +523,16 @@ export function getBlastRadius(
     const bucket = hopBreakdown[key] ?? [];
     if (bucket.length < 20) {
       const node = nodeMap.get(nodeId);
+      const queryNote =
+        node?.kind === "db_table"
+          ? describeTableQueryEvidence(blast.tableQueryEvidence, nodeId)
+          : undefined;
       bucket.push({
         id: nodeId,
         label: node?.label ?? nodeId,
         kind: node?.kind ?? "file",
         direction: impact.direction,
+        ...(queryNote && { queryNote }),
         ...(node?.filePath !== undefined ? { filePath: node.filePath } : {}),
       });
     }
@@ -530,6 +552,7 @@ export function getBlastRadius(
       commitSha: ctx.ir.repo.commitSha,
     },
     riskLevel: blast.riskLevel,
+    ...(blast.tableQueryEvidence && { riskNote: blast.tableQueryEvidence.riskNote }),
     ...(blast.hopLimits && { hopLimits: blast.hopLimits }),
     targets: blast.changedNodeIds,
     unresolvedTargets,
@@ -562,11 +585,15 @@ export function getBlastRadius(
         hops: blast.impactByNodeId[id]?.hops ?? 0,
       };
     }),
-    impactedTables: blast.impactedTables.slice(0, 20).map((id) => ({
-      id,
-      label: nodeMap.get(id)?.label ?? id,
-      hops: blast.impactByNodeId[id]?.hops ?? 0,
-    })),
+    impactedTables: blast.impactedTables.slice(0, 20).map((id) => {
+      const queryNote = describeTableQueryEvidence(blast.tableQueryEvidence, id);
+      return {
+        id,
+        label: nodeMap.get(id)?.label ?? id,
+        hops: blast.impactByNodeId[id]?.hops ?? 0,
+        ...(queryNote && { queryNote }),
+      };
+    }),
     impactedExternals: blast.impactedExternals.slice(0, 20).map((id) => ({
       id,
       label: nodeMap.get(id)?.label ?? id,
@@ -714,6 +741,8 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
     toLabel: nodeMap.get(edge.target)?.label ?? edge.target,
     edgeKind: edge.kind,
     confidence: edge.confidence,
+    ...(edge.kind === "db_query" &&
+      edge.confidence === "inferred" && { queryNote: "Likely database query, not proven." }),
     symbols: edge.symbols.slice(0, 10),
     ...(edge.line !== undefined ? { line: edge.line } : {}),
   }));
@@ -740,6 +769,12 @@ export function getPrArchitectureDiff(
 ): PrArchitectureDiffToolResult {
   const input = GetPrArchitectureDiffInputSchema.parse(rawInput);
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
+  const tableLabels = (blast: BlastRadiusResult) =>
+    blast.impactedTables.slice(0, 20).map((id) => {
+      const label = nodeMap.get(id)?.label ?? id;
+      const note = describeTableQueryEvidence(blast.tableQueryEvidence, id);
+      return note ? `${label} (${note})` : label;
+    });
 
   if (input.base_ir) {
     const baseIr = parseGraphIR(input.base_ir);
@@ -764,6 +799,9 @@ export function getPrArchitectureDiff(
       },
       mode: "full_diff",
       riskLevel: diff.blastRadius.riskLevel,
+      ...(diff.blastRadius.tableQueryEvidence && {
+        riskNote: diff.blastRadius.tableQueryEvidence.riskNote,
+      }),
       shouldComment: diff.shouldComment,
       changedNodes: diff.changedNodeIds
         .slice(0, 30)
@@ -778,6 +816,8 @@ export function getPrArchitectureDiff(
         source: formatNodeRef(nodeMap.get(edge.source), edge.source),
         target: formatNodeRef(nodeMap.get(edge.target), edge.target),
         kind: edge.kind,
+        ...(edge.kind === "db_query" &&
+          edge.confidence === "inferred" && { queryNote: "Likely database query, not proven." }),
         symbols: edge.symbols.slice(0, 6),
       })),
       impactedSurfaces: {
@@ -787,9 +827,7 @@ export function getPrArchitectureDiff(
         apiRoutes: diff.blastRadius.impactedApiRoutes
           .slice(0, 20)
           .map((id) => formatNodeRef(nodeMap.get(id), id)),
-        tables: diff.blastRadius.impactedTables
-          .slice(0, 20)
-          .map((id) => nodeMap.get(id)?.label ?? id),
+        tables: tableLabels(diff.blastRadius),
         externals: diff.blastRadius.impactedExternals
           .slice(0, 20)
           .map((id) => nodeMap.get(id)?.label ?? id),
@@ -831,6 +869,7 @@ export function getPrArchitectureDiff(
     },
     mode: "blast_radius_only",
     riskLevel: blast.riskLevel,
+    ...(blast.tableQueryEvidence && { riskNote: blast.tableQueryEvidence.riskNote }),
     shouldComment,
     changedNodes: blast.changedNodeIds.slice(0, 30).map((id) => formatNodeRef(nodeMap.get(id), id)),
     addedNodesCount: 0,
@@ -843,7 +882,7 @@ export function getPrArchitectureDiff(
       apiRoutes: blast.impactedApiRoutes
         .slice(0, 20)
         .map((id) => formatNodeRef(nodeMap.get(id), id)),
-      tables: blast.impactedTables.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
+      tables: tableLabels(blast),
       externals: blast.impactedExternals.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
       crossedDomains: blast.crossedDomains.slice(0, 20),
     },
@@ -861,16 +900,17 @@ export function checkBoundaryHealth(
 
   const cycleReport = detectCycles(ctx.ir, { excludeUtilities });
 
-  const clientToServerLeaks: ClientToServerLeak[] = detectClientToServerLeaks(ctx.ir).map(
-    (leak) => ({
-      source: leak.sourceRef,
-      target: leak.targetRef,
-      edgeKind: leak.edgeKind,
-      reason: leak.reason,
-      symbols: leak.symbols.slice(0, 6),
-      ...(leak.line !== undefined ? { line: leak.line } : {}),
-    }),
-  );
+  const leakDetails = detectClientToServerLeaks(ctx.ir);
+  const likelyOnly = leakDetails.filter((leak) => leak.likelyOnly).length;
+  const clientToServerLeaks: ClientToServerLeak[] = leakDetails.map((leak) => ({
+    source: leak.sourceRef,
+    target: leak.targetRef,
+    edgeKind: leak.edgeKind,
+    reason: leak.reason,
+    ...(leak.queryNote && { queryNote: leak.queryNote }),
+    symbols: leak.symbols.slice(0, 6),
+    ...(leak.line !== undefined ? { line: leak.line } : {}),
+  }));
 
   // Coupling analysis (in-degree + out-degree)
   const excludedIds = new Set<string>();
@@ -932,6 +972,9 @@ export function checkBoundaryHealth(
     cycleCount: cycleReport.cycles.length,
     cycles,
     clientToServerLeakCount: clientToServerLeaks.length,
+    ...(likelyOnly > 0 && {
+      likelyLeakNote: `${likelyOnly} of ${clientToServerLeaks.length} findings rely only on likely database queries, not proven queries.`,
+    }),
     clientToServerLeaks: clientToServerLeaks.slice(0, 20),
     unconfirmedClientToServerLeakCount: unconfirmedLeakCount,
     ...(unconfirmedLeakCount > 0

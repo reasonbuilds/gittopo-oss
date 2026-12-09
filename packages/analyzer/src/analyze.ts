@@ -17,8 +17,15 @@ import {
 import manifest from "../package.json" with { type: "json" };
 import { BarrelSymbolResolver } from "./barrel-resolver.js";
 import { buildDomains, classifyCodeFile, matchApiRouteUrl } from "./classifier.js";
+import {
+  DatabaseOrigins,
+  isDrizzleClient,
+  isDrizzleQuery,
+  isDrizzleRelationalRoot,
+  isPrismaClient,
+} from "./database-client.js";
 import { extractDrizzleSchemas } from "./drizzle-extractor.js";
-import { extractModuleInfo } from "./oxc-extractor.js";
+import { extractModuleInfo, tableDialect } from "./oxc-extractor.js";
 import { extractPrismaSchema } from "./prisma-extractor.js";
 import { redactGraphIR } from "./redactor.js";
 import { ModuleResolver } from "./resolver.js";
@@ -27,6 +34,7 @@ import { matchExternalSdk } from "./sdk-registry.js";
 import { extractSqlSchema } from "./sql-extractor.js";
 import type {
   AnalyzeRepositoryOptions,
+  DatabaseRef,
   ExtractedForeignKey,
   ExtractedTable,
   ParsedImport,
@@ -69,7 +77,9 @@ function addEdge(
   if (existing) {
     existing.symbols.add(cleanSymbol);
     existing.typeOnly = existing.typeOnly && params.typeOnly === true;
-    if (params.confidence === "deterministic") {
+    if (params.kind === "db_query" && params.confidence === "inferred") {
+      existing.confidence = "inferred";
+    } else if (params.kind !== "db_query" && params.confidence === "deterministic") {
       existing.confidence = "deterministic";
     }
     if (params.line !== undefined && (existing.line === undefined || params.line < existing.line)) {
@@ -153,34 +163,44 @@ export async function analyzeRepositoryWithCoverage(
   // Step 1: Parse all TS/JS code files via Oxc
   const modules = new Map<string, ParsedModule>();
   const usesBabel = scanned.babelConfigFiles.length > 0 || (await babelConfigAboveRoot(rootDir));
-  for (const relPath of scanned.codeFiles) {
+  const parseFile = async (relPath: string, resolveDialect = tableDialect) => {
     const sourceText = await readFile(path.join(rootDir, relPath), "utf8");
-    const parsed = extractModuleInfo(
+    return extractModuleInfo(
       relPath,
       sourceText,
       moduleResolver.typeScriptEmitOptions(relPath),
       { typeofWindow: !usesBabel, nextRuntime: !usesBabel },
+      resolveDialect,
     );
-    modules.set(relPath, parsed);
+  };
+  for (const relPath of scanned.codeFiles) {
+    modules.set(relPath, await parseFile(relPath));
   }
 
   // Step 2: Parse Prisma schemas and SQL migrations
   const allTables = new Map<string, ExtractedTable>();
   const allForeignKeys: ExtractedForeignKey[] = [];
-  const prismaDelegateToTableId = new Map<string, string>();
+  const prismaDelegateToTableId = new Map<string, string | null>();
+  const generatedEntries = new Set<string>();
 
   for (const prismaRel of scanned.prismaFiles) {
     const content = await readFile(path.join(rootDir, prismaRel), "utf8");
     const prismaResult = extractPrismaSchema(prismaRel, content);
+    for (const entry of prismaResult.clientEntries) generatedEntries.add(entry);
     for (const table of prismaResult.tables) {
+      if (table.modelName) {
+        const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
+        const previous = prismaDelegateToTableId.get(delegate);
+        prismaDelegateToTableId.set(
+          delegate,
+          previous === undefined || previous === table.id ? table.id : null,
+        );
+      }
       if (!allTables.has(table.id)) {
         allTables.set(table.id, table);
       }
     }
     allForeignKeys.push(...prismaResult.foreignKeys);
-    for (const [delegate, tableId] of prismaResult.delegateToTableId) {
-      prismaDelegateToTableId.set(delegate, tableId);
-    }
   }
 
   // Step 3: 2-pass barrel symbol resolver over the oxc-resolver + workspace map
@@ -264,6 +284,16 @@ export async function analyzeRepositoryWithCoverage(
   };
 
   // Step 4: Extract Drizzle schemas (resolved across imports & barrels)
+  const factories = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
+  for (const [file, mod] of modules) {
+    const resolveDialect = (ref: DatabaseRef | undefined) => {
+      const origin = ref && factories.resolve(file, ref);
+      if (origin?.kind === "package") return tableDialect({ ...origin, specifier: origin.source });
+    };
+    if (mod.schemaFactoryRefs.some((ref) => resolveDialect(ref) !== tableDialect(ref))) {
+      modules.set(file, await parseFile(file, resolveDialect));
+    }
+  }
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
   for (const table of drizzleResult.tables) {
     if (!allTables.has(table.id)) {
@@ -386,8 +416,87 @@ export async function analyzeRepositoryWithCoverage(
 
   // Step 8: Emit file -> file (with 2-pass barrel bypass!), file -> server_action,
   // file -> api_route (fetch), file -> db_table (Prisma & Drizzle), and file -> external_sdk edges
+  const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
+  databaseOrigins.connectImportedCalls();
+  let unlinkedDatabaseCalls = 0;
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
+    const possible = new Set<number>();
+    const linked = new Set<number>();
+    for (const call of mod.rawDatabaseCalls) {
+      if (
+        databaseOrigins.resolve(
+          filePath,
+          call.client,
+          call.library === "prisma" ? isPrismaClient : isDrizzleClient,
+        )
+      )
+        possible.add(call.start);
+    }
+    for (const call of mod.prismaCalls) {
+      const receiver = call.client ?? mod.parameterReceivers.get(call.start);
+      let origin =
+        receiver &&
+        databaseOrigins.resolve(
+          filePath,
+          receiver,
+          (candidate) => isPrismaClient(candidate) || isDrizzleRelationalRoot(candidate),
+        );
+      let model = call.modelDelegate;
+      if (call.delegate) {
+        const delegate = databaseOrigins.resolve(filePath, call.delegate, (candidate) => {
+          const base = { ...candidate, steps: candidate.steps.slice(0, -1) };
+          return isPrismaClient(base) || isDrizzleRelationalRoot(base);
+        });
+        const member = delegate?.steps.at(-1);
+        if (!delegate || !member?.startsWith(".")) continue;
+        origin = { ...delegate, steps: delegate.steps.slice(0, -1) };
+        model = member.slice(1);
+      }
+      const client = isPrismaClient(origin);
+      const table = prismaDelegateToTableId.get(model);
+      if (
+        client ||
+        (origin && isDrizzleRelationalRoot(origin)) ||
+        prismaDelegateToTableId.has(model)
+      )
+        possible.add(call.start);
+      if (client && table) {
+        const symbol = call.operation ? `${model}.${call.operation}` : model;
+        if (LIVE_SECRET_GUARD.test(symbol)) continue;
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table,
+          kind: "db_query",
+          confidence: origin?.conditional ? "inferred" : "deterministic",
+          symbol,
+          line: call.line,
+        });
+      }
+    }
+    for (const call of mod.drizzleCalls) {
+      const receiver =
+        call.receiver &&
+        databaseOrigins.resolve(filePath, call.receiver, (candidate) =>
+          isDrizzleQuery(candidate, call.operation),
+        );
+      const table = call.table && databaseOrigins.resolve(filePath, call.table);
+      const query = isDrizzleQuery(receiver, call.operation);
+      if (query || table?.kind === "table") possible.add(call.start);
+      if (query && table?.kind === "table" && !table.steps.length) {
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table.source,
+          kind: "db_query",
+          confidence: receiver?.conditional || table.conditional ? "inferred" : "deterministic",
+          symbol: table.name,
+          line: call.line,
+        });
+      }
+    }
+    unlinkedDatabaseCalls += possible.size - linked.size;
 
     /**
      * A run-time use of a server client export taken through a local re-export file, such as
@@ -508,22 +617,6 @@ export async function analyzeRepositoryWithCoverage(
               binding.accessedMembers,
               imp.line,
             );
-          }
-
-          // If the resolved origin symbol is a Drizzle table, emit a direct db_query edge!
-          const drizzleTableId = drizzleResult.symbolToTableId.get(
-            `${origin.filePath}::${origin.symbolName}`,
-          );
-          if (drizzleTableId && nodeMap.has(drizzleTableId)) {
-            addEdge(edges, {
-              source: sourceNodeId,
-              target: drizzleTableId,
-              kind: "db_query",
-              confidence: "deterministic",
-              symbol: origin.symbolName,
-              line: imp.line,
-              typeOnly: binding.usedOnlyAsType === true,
-            });
           }
         }
       } else if (resolved.kind === "external") {
@@ -676,23 +769,6 @@ export async function analyzeRepositoryWithCoverage(
         }
       }
     }
-
-    // 8e. Prisma client query edges (`prisma.<model>.<op>(...)`)
-    for (const prismaCall of mod.prismaCalls) {
-      const tableId =
-        prismaDelegateToTableId.get(prismaCall.modelDelegate) ??
-        prismaDelegateToTableId.get(prismaCall.modelDelegate.toLowerCase());
-      if (tableId && nodeMap.has(tableId)) {
-        addEdge(edges, {
-          source: sourceNodeId,
-          target: tableId,
-          kind: "db_query",
-          confidence: "deterministic",
-          symbol: `${prismaCall.modelDelegate}.${prismaCall.operation}`,
-          line: prismaCall.line,
-        });
-      }
-    }
   }
 
   const nodes = [...nodeMap.values()];
@@ -742,5 +818,7 @@ export async function analyzeRepositoryWithCoverage(
 
   // Deterministic canonicalization + strict zero-trust schema validation
   ir = canonicalizeGraphIR(ir);
-  return { ir: parseGraphIR(ir), droppedCodeFiles: scanned.droppedCodeFiles };
+  const validated = parseGraphIR(ir);
+  options.onReport?.({ unlinkedDatabaseCalls });
+  return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles };
 }

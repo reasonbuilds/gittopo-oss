@@ -9609,7 +9609,6 @@ async function analyzeRepositoryWithCoverage(options) {
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
   databaseOrigins.connectImportedCalls();
   let unlinkedDatabaseCalls = 0;
-  const typeLinks = [];
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
     const possible = /* @__PURE__ */ new Set();
@@ -9694,29 +9693,6 @@ async function analyzeRepositoryWithCoverage(options) {
       }
     };
     for (const imp of mod.imports) {
-      const typeBindings = imp.isTypeOnly ? imp.bindings : imp.bindings.filter((b) => b.isType);
-      if (typeBindings.length > 0 || imp.isTypeOnly && imp.isNamespace) {
-        const resolved2 = moduleResolver.resolve(filePath, imp.specifier);
-        if (resolved2.kind === "internal") {
-          if (imp.isTypeOnly && imp.isNamespace) {
-            typeLinks.push({
-              source: sourceNodeId,
-              target: resolved2.filePath,
-              symbol: imp.namespaceLocalName ?? "*",
-              line: imp.line
-            });
-          }
-          for (const binding of typeBindings) {
-            const origin = barrelResolver.resolveSymbolOrigin(resolved2.filePath, binding.importedName);
-            typeLinks.push({
-              source: sourceNodeId,
-              target: origin.filePath,
-              symbol: binding.importedName === "default" ? binding.localName : binding.importedName,
-              line: imp.line
-            });
-          }
-        }
-      }
       if (imp.isTypeOnly) {
         continue;
       }
@@ -9857,16 +9833,9 @@ async function analyzeRepositoryWithCoverage(options) {
       const barrelEntry = barrelResolver.getEntry(filePath);
       if (barrelEntry) {
         for (const re of barrelEntry.reExports.values()) {
-          const origin = barrelResolver.resolveSymbolOrigin(re.targetFile, re.importedName);
-          if (re.isType) {
-            typeLinks.push({
-              source: sourceNodeId,
-              target: origin.filePath,
-              symbol: re.exportedName,
-              line: re.line
-            });
+          if (re.isType)
             continue;
-          }
+          const origin = barrelResolver.resolveSymbolOrigin(re.targetFile, re.importedName);
           const targetNodeId = `file:${origin.filePath}`;
           if (nodeMap.has(targetNodeId)) {
             addEdge(edges, {
@@ -9880,15 +9849,8 @@ async function analyzeRepositoryWithCoverage(options) {
           }
         }
         for (const star of barrelEntry.starExports) {
-          if (star.isType) {
-            typeLinks.push({
-              source: sourceNodeId,
-              target: star.targetFile,
-              symbol: star.namespaceAlias ?? "*",
-              line: star.line
-            });
+          if (star.isType)
             continue;
-          }
           const targetNodeId = `file:${star.targetFile}`;
           if (nodeMap.has(targetNodeId)) {
             addEdge(edges, {
@@ -9917,23 +9879,6 @@ async function analyzeRepositoryWithCoverage(options) {
         }
       }
     }
-  }
-  for (const link of typeLinks) {
-    const target = `file:${link.target}`;
-    if (!nodeMap.has(target))
-      continue;
-    const kind = serverActionFileSet.has(link.target) ? "server_action_call" : "import";
-    if (edges.get(`${link.source}->${target}:${kind}`)?.typeOnly === false)
-      continue;
-    addEdge(edges, {
-      source: link.source,
-      target,
-      kind,
-      confidence: "deterministic",
-      symbol: link.symbol,
-      line: link.line,
-      typeOnly: true
-    });
   }
   const nodes = [...nodeMap.values()];
   const edgeList = [...edges.entries()].map(([id, acc]) => ({

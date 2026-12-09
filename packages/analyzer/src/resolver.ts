@@ -316,7 +316,14 @@ export class ModuleResolver {
     if (target.kind === "internal") return matches(path.join(this.rootDir, target.filePath));
     const importer = path.join(this.rootDir, fromFile);
     if (specifier.startsWith(".")) return matches(path.resolve(path.dirname(importer), specifier));
-    const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
+    let found: ReturnType<ResolverFactory["findTsconfigSync"]>;
+    try {
+      found = this.resolver.findTsconfigSync(importer);
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+    const config = found?.tsconfig.compilerOptions;
     if (!config) return false;
     const paths = config.paths ?? {};
     const exact = paths[specifier];

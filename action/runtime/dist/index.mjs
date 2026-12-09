@@ -9101,7 +9101,14 @@ var ModuleResolver = class _ModuleResolver {
     const importer = path5.join(this.rootDir, fromFile);
     if (specifier.startsWith("."))
       return matches(path5.resolve(path5.dirname(importer), specifier));
-    const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
+    let found;
+    try {
+      found = this.resolver.findTsconfigSync(importer);
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+    const config = found?.tsconfig.compilerOptions;
     if (!config)
       return false;
     const paths = config.paths ?? {};

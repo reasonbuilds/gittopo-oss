@@ -193,6 +193,30 @@ describe("files and settings a run cannot read in full", () => {
     ]);
   });
 
+  it("reports a tsconfig.json that cannot be read when a generated database client is imported by name", async () => {
+    const dir = await makeRepo({
+      "prisma/schema.prisma": [
+        "generator client {",
+        '  provider = "prisma-client"',
+        '  output = "../src/generated/prisma"',
+        "}",
+        "model Account {",
+        "  id String @id",
+        "}",
+        "",
+      ].join("\n"),
+      "tsconfig.json": "{ this is not json",
+      "src/db.ts": [
+        "import { PrismaClient } from '@/generated/prisma';",
+        "export const db = new PrismaClient();",
+        "export const list = () => db.account.findMany();",
+        "",
+      ].join("\n"),
+    });
+    const { coverage } = await analyze(dir);
+    expect(coverage.unreadableTsconfigs).toEqual(["tsconfig.json"]);
+  });
+
   it("counts and names outside packages that match no known service", async () => {
     const dir = await makeRepo({
       "src/a.ts": [

@@ -802,6 +802,7 @@ export async function analyzeRepositoryWithCoverage(
       totalNodes: nodes.length,
       totalEdges: edgeList.length,
       truncated: scanned.truncated,
+      ...(scanned.truncated ? { droppedCodeFiles: scanned.droppedCodeFiles } : {}),
     },
     domains,
     nodes,

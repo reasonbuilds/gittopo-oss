@@ -215,9 +215,11 @@ describe("uploads with a file limit", () => {
     const sent = JSON.parse(
       gunzipSync(Buffer.from(requests[1]?.body as Uint8Array)).toString("utf8"),
     );
-    expect(JSON.stringify(sent)).not.toMatch(/dropped/i);
     expect(sent.stats).toEqual(parseGraphIR(sent).stats);
-    expect(Object.keys(sent.stats).sort()).toEqual(
+    const { droppedCodeFiles, ...otherStats } = sent.stats;
+    expect(droppedCodeFiles).toBe(result.outputs.droppedCodeFiles);
+    expect(droppedCodeFiles).toBeGreaterThan(0);
+    expect(Object.keys(otherStats).sort()).toEqual(
       Object.keys((await runZeroTrustAction({ ...base, dryRun: true })).ir.stats).sort(),
     );
   });

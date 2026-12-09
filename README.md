@@ -209,7 +209,7 @@ jobs:
 
 The Action reads every supported code file by default, just like the CLI and local tool server. To read fewer files, set the `max-files` input to a whole number, or pass `--max-files N` to a local scan. The first N code files in path order are kept. Zero keeps none. The limit does not apply to SQL or Prisma files.
 
-**Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`. When a limit leaves files out, `dropped-files` gives the number missing from the current map. `base-dropped-files` gives the number missing from the pull request base when that comparison was cut. The log and summary also report the cut. A saved partial map made by this version records that files were dropped, but not how many.
+**Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`. When a limit leaves files out, `dropped-files` gives the number missing from the current map. `base-dropped-files` gives the number missing from the pull request base when that comparison was cut. The log and summary also report the cut. New partial maps record the number of omitted files. Older partial maps say that files were dropped but do not record how many.
 
 With `fail-on-upload-error: "false"` an upload failure warns and the build can continue; the default `"true"` fails the step.
 

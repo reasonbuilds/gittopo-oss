@@ -9658,7 +9658,8 @@ async function analyzeRepositoryWithCoverage(options) {
       totalFiles: scanned.codeFiles.length + scanned.prismaFiles.length + scanned.sqlFiles.length,
       totalNodes: nodes.length,
       totalEdges: edgeList.length,
-      truncated: scanned.truncated
+      truncated: scanned.truncated,
+      ...scanned.truncated ? { droppedCodeFiles: scanned.droppedCodeFiles } : {}
     },
     domains,
     nodes,

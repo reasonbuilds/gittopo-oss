@@ -660,7 +660,7 @@ export async function analyzeRepositoryWithCoverage(
               typeOnly: sym.typeOnly,
             });
           }
-        } else if (!resolved.inRepository) {
+        } else if (!resolved.inRepository && isRuntimeImport(imp)) {
           unmatchedPackages.add(resolved.packageName);
         }
       }
@@ -674,8 +674,11 @@ export async function analyzeRepositoryWithCoverage(
       ...mod.reExports.map((r) => ({ ...r, symbol: r.importedName })),
       ...mod.starExports.map((r) => ({ ...r, symbol: "*" })),
     ]) {
-      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external") continue;
+      if (re.isType) continue;
+      const resolved = moduleResolver.resolve(filePath, re.specifier);
+      if (resolved.kind !== "external") continue;
       const sdk = matchExternalSdk(re.specifier);
+      if (!sdk && !resolved.inRepository) unmatchedPackages.add(resolved.packageName);
       if (!sdk || serverClientExports(sdk.id) !== undefined || !isServerClientUse(sdk.id, []))
         continue;
       ensureExternalSdkNode(sdk);

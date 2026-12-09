@@ -27,6 +27,88 @@ function escapeRegex(char: string): string {
   return /[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${char}` : char;
 }
 
+/** Character classes that git's wildmatch.c accepts inside brackets, such as [[:digit:]]. */
+const NAMED_CLASSES: Record<string, string> = {
+  alnum: "A-Za-z0-9",
+  alpha: "A-Za-z",
+  blank: " \\t",
+  cntrl: "\\x00-\\x1f\\x7f",
+  digit: "0-9",
+  graph: "!-~",
+  lower: "a-z",
+  print: " -~",
+  punct: "!-\\/:-@\\[-`{-~",
+  space: " \\t\\n\\r\\f\\v",
+  upper: "A-Z",
+  xdigit: "0-9A-Fa-f",
+};
+
+function escapeClassChar(char: string): string {
+  return /[\\\]\[^-]/.test(char) ? `\\${char}` : char;
+}
+
+/**
+ * Reads a bracket expression that starts at `start`, following git's wildmatch.c: `!` or `^`
+ * negates, a first `]` is literal, a backslash escapes, `a-z` is a range (a reversed range
+ * matches nothing), and `[:name:]` is a named class. A slash never matches. Returns null for a
+ * pattern that git treats as never matching: an unclosed bracket or an unknown class name.
+ */
+function bracketToRegex(pattern: string, start: number): { source: string; end: number } | null {
+  let i = start + 1;
+  const negated = pattern[i] === "!" || pattern[i] === "^";
+  if (negated) i++;
+  let body = "";
+  let previous: string | null = null;
+  let first = true;
+  while (first || pattern[i] !== "]") {
+    first = false;
+    let char = pattern[i];
+    if (char === undefined) return null;
+    if (char === "\\") {
+      i++;
+      char = pattern[i];
+      if (char === undefined) return null;
+      body += escapeClassChar(char);
+      previous = char;
+    } else if (
+      char === "-" &&
+      previous !== null &&
+      pattern[i + 1] !== undefined &&
+      pattern[i + 1] !== "]"
+    ) {
+      i++;
+      let high = pattern[i] as string;
+      if (high === "\\") {
+        i++;
+        const escaped = pattern[i];
+        if (escaped === undefined) return null;
+        high = escaped;
+      }
+      if (previous <= high) body += `${escapeClassChar(previous)}-${escapeClassChar(high)}`;
+      previous = null;
+    } else if (char === "[" && pattern[i + 1] === ":") {
+      const close = pattern.indexOf("]", i + 2);
+      if (close === -1) return null;
+      if (pattern[close - 1] !== ":" || close - 1 < i + 2) {
+        body += escapeClassChar("[");
+        previous = "[";
+      } else {
+        const named = NAMED_CLASSES[pattern.slice(i + 2, close - 1)];
+        if (named === undefined) return null;
+        body += named;
+        i = close;
+        previous = null;
+      }
+    } else {
+      body += escapeClassChar(char);
+      previous = char;
+    }
+    i++;
+  }
+  const source = negated ? `[^/${body}]` : body === "" ? "(?!)" : `(?!/)[${body}]`;
+  return { source, end: i };
+}
+
 /** Converts one wildcard pattern to a regular expression source, or null for an invalid pattern. */
 function patternToRegex(pattern: string): string | null {
   let out = "";
@@ -65,21 +147,10 @@ function patternToRegex(pattern: string): string | null {
       continue;
     }
     if (char === "[") {
-      let j = i + 1;
-      if (pattern[j] === "!" || pattern[j] === "^") j++;
-      if (pattern[j] === "]") j++;
-      while (j < pattern.length && pattern[j] !== "]") j++;
-      if (j >= pattern.length) {
-        out += "\\[";
-        i++;
-        continue;
-      }
-      let body = pattern.slice(i + 1, j);
-      const negated = body.startsWith("!") || body.startsWith("^");
-      if (negated) body = body.slice(1);
-      const cls = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]").replace(/\[/g, "\\[");
-      out += negated ? `[^/${cls}]` : `[${cls}]`;
-      i = j + 1;
+      const bracket = bracketToRegex(pattern, i);
+      if (bracket === null) return null;
+      out += bracket.source;
+      i = bracket.end + 1;
       continue;
     }
     out += escapeRegex(char);
@@ -102,7 +173,13 @@ export function parseGitignore(content: string, base: string): GitignoreRule[] {
     if (line.startsWith("/")) line = line.slice(1);
     const source = patternToRegex(line);
     if (source === null) continue;
-    rules.push({ base, negated, directoryOnly, regex: new RegExp(`^${source}$`), anchored });
+    let regex: RegExp;
+    try {
+      regex = new RegExp(`^${source}$`);
+    } catch {
+      continue;
+    }
+    rules.push({ base, negated, directoryOnly, regex, anchored });
   }
   return rules;
 }

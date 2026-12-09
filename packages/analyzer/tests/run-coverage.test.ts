@@ -114,6 +114,28 @@ describe("folders and files a run does not read", () => {
     expect(scanned.ignoredFiles).toBe(5);
   });
 
+  it("reads bracket expressions in .gitignore the way git does, and never stops on a bad one", async () => {
+    const dir = await makeRepo({
+      ".gitignore": [
+        "[[:digit:]]*.ts",
+        "[!-.]x.ts",
+        "[z-a].ts",
+        "[abc",
+        "[[:nonsense:]].ts",
+        "",
+      ].join("\n"),
+      "1-old.ts": "export const old = 1;\n",
+      "ax.ts": "export const ax = 1;\n",
+      "-x.ts": "export const dash = 1;\n",
+      "z.ts": "export const z = 1;\n",
+      "m.ts": "export const m = 1;\n",
+      "n.ts": "export const n = 1;\n",
+    });
+    const scanned = await scanRepositoryFiles(dir);
+    expect(scanned.codeFiles).toEqual(["-x.ts", "m.ts", "n.ts"]);
+    expect(scanned.ignoredFiles).toBe(3);
+  });
+
   it("does not take back a file inside a folder that .gitignore skips", async () => {
     const dir = await makeRepo({
       ".gitignore": "generated/\n!generated/keep.ts\n",
@@ -186,6 +208,22 @@ describe("files and settings a run cannot read in full", () => {
     });
     const { coverage } = await analyze(dir);
     expect(coverage.unmatchedPackages).toEqual(["@acme/dates", "lazy-kit", "lettuce-http"]);
+  });
+
+  it("counts packages a file passes on at run time, and not imports TypeScript removes", async () => {
+    const dir = await makeRepo({
+      "src/index.ts": [
+        "export { request } from 'lettuce-http';",
+        "export * from 'star-kit';",
+        "export type { Shape } from 'shape-types';",
+        "import { Shape as S } from 'type-usage-kit';",
+        "import * as Kinds from 'kind-kit';",
+        "export type Local = S | Kinds.Kind;",
+        "",
+      ].join("\n"),
+    });
+    const { coverage } = await analyze(dir);
+    expect(coverage.unmatchedPackages).toEqual(["lettuce-http", "star-kit"]);
   });
 
   it("does not count a path alias that leads to a file of the repository as an outside package", async () => {

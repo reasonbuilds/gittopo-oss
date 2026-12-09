@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { detectActionDefaultBranch } from "@gittopo/analyzer";
 import { readPullRequestChanges } from "./pr-risk.js";
 import {
   DEFAULT_API_URL,
@@ -47,7 +48,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
   const oidcRequestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
   const ref = env.GITHUB_REF?.trim();
-  const defaultBranch = env.GITHUB_REF_NAME?.trim();
+  const defaultBranch = detectActionDefaultBranch(env);
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY?.trim();
   const githubOutputPath = env.GITHUB_OUTPUT?.trim();
 

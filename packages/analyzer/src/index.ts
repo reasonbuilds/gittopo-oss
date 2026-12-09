@@ -21,6 +21,11 @@ export {
   matchApiRouteUrl,
 } from "./classifier.js";
 export { type DrizzleExtractionResult, extractDrizzleSchemas } from "./drizzle-extractor.js";
+export {
+  type DetectedRepoMeta,
+  detectActionDefaultBranch,
+  detectRepoMetadata,
+} from "./git-meta.js";
 export { extractModuleInfo } from "./oxc-extractor.js";
 export {
   type PrismaExtractionResult,

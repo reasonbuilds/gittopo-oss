@@ -8,12 +8,6 @@ var __export = (target, all) => {
 import path8 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
-// src/pr-risk.ts
-import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
-import os from "node:os";
-import path6 from "node:path";
-
 // ../packages/graph-ir/dist/cycles.js
 var SOURCE_IMPORT_KINDS = [
   "import",
@@ -7625,7 +7619,56 @@ async function analyzeRepository(options) {
   return parseGraphIR(ir);
 }
 
+// ../packages/analyzer/dist/git-meta.js
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+function git(cwd, ...args) {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).replace(/\r?\n$/, "");
+  } catch {
+    return void 0;
+  }
+}
+function branchName(value) {
+  if (typeof value !== "string" || !value || value.startsWith("refs/"))
+    return void 0;
+  return git(process.cwd(), "check-ref-format", "--branch", value) === value ? value : void 0;
+}
+function eventFacts(env, slug) {
+  if (!env.GITHUB_EVENT_PATH || env.GITHUB_REPOSITORY?.toLowerCase() !== slug.toLowerCase())
+    return;
+  try {
+    const { repository } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    if (repository?.full_name?.toLowerCase() !== slug.toLowerCase())
+      return;
+    return {
+      defaultBranch: branchName(repository.default_branch),
+      publicGitHub: typeof repository.visibility === "string" ? repository.visibility === "public" : void 0
+    };
+  } catch {
+    return;
+  }
+}
+function detectActionDefaultBranch(env) {
+  const slug = env.GITHUB_REPOSITORY;
+  if (!slug)
+    return void 0;
+  if (env.GITHUB_EVENT_NAME === "schedule") {
+    const prefix = "refs/heads/";
+    return env.GITHUB_REF?.startsWith(prefix) ? branchName(env.GITHUB_REF.slice(prefix.length)) : void 0;
+  }
+  return eventFacts(env, slug)?.defaultBranch;
+}
+
 // src/pr-risk.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
+import os from "node:os";
+import path6 from "node:path";
 function changedFileRisk(ir, changedFiles) {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes.filter(
@@ -7633,8 +7676,8 @@ function changedFileRisk(ir, changedFiles) {
   ).map((n) => n.id);
   return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }).riskLevel : void 0;
 }
-function git(cwd, args, env) {
-  return execFileSync("git", args, {
+function git2(cwd, args, env) {
+  return execFileSync2("git", args, {
     cwd,
     encoding: "utf8",
     maxBuffer: Number.POSITIVE_INFINITY,
@@ -7649,7 +7692,7 @@ function git(cwd, args, env) {
   });
 }
 function changes(cwd, base, head) {
-  const fields = git(cwd, [
+  const fields = git2(cwd, [
     "diff",
     "--raw",
     "-z",
@@ -7678,15 +7721,15 @@ function changes(cwd, base, head) {
 }
 async function scoreAncestor(options, base, removed, files) {
   const cwd = options.workingDirectory;
-  const root = git(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
-  const prefix = git(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
+  const root = git2(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
+  const prefix = git2(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
   const tmp = await mkdtemp(path6.join(os.tmpdir(), "gittopo-base-"));
   const snapshot = path6.join(tmp, "snapshot");
   const env = { GIT_INDEX_FILE: path6.join(tmp, "index") };
   try {
     await mkdir(snapshot);
-    git(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
-    git(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path6.sep, "/")}/`], env);
+    git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
+    git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path6.sep, "/")}/`], env);
     const graph = await analyzeRepository({
       rootDir: snapshot,
       owner: options.owner,
@@ -7718,8 +7761,8 @@ async function readPullRequestChanges(eventPath, options) {
   const cwd = options.workingDirectory;
   let checkout;
   try {
-    git(cwd, ["rev-parse", "--show-toplevel"]);
-    checkout = git(cwd, ["rev-parse", "--verify", "HEAD"]).trim();
+    git2(cwd, ["rev-parse", "--show-toplevel"]);
+    checkout = git2(cwd, ["rev-parse", "--verify", "HEAD"]).trim();
   } catch {
     return {
       warning: "Pull request risk is unknown because the working directory is not a Git checkout. Use actions/checkout and set working-directory to a folder inside that checkout.",
@@ -7727,7 +7770,7 @@ async function readPullRequestChanges(eventPath, options) {
     };
   }
   if (!checkout.startsWith(head.toLowerCase())) {
-    const header = git(cwd, ["cat-file", "-p", checkout]).split("\n\n", 1)[0] ?? "";
+    const header = git2(cwd, ["cat-file", "-p", checkout]).split("\n\n", 1)[0] ?? "";
     const parents = [...header.matchAll(/^parent ([a-f\d]+)$/gm)].map((match) => match[1]);
     if (checkout !== options.commitSha.toLowerCase() || parents.length !== 2 || !parents[0]?.startsWith(base.toLowerCase()) || !parents[1]?.startsWith(head.toLowerCase())) {
       return {
@@ -7739,7 +7782,7 @@ async function readPullRequestChanges(eventPath, options) {
   const uploadGuard = checkout === options.commitSha.toLowerCase() ? {} : { skipUpload: true };
   let ancestor;
   try {
-    ancestor = git(cwd, ["merge-base", base, head]).trim();
+    ancestor = git2(cwd, ["merge-base", base, head]).trim();
   } catch {
     let detail;
     try {
@@ -8225,7 +8268,7 @@ function readActionOptionsFromEnv(env) {
   const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
   const oidcRequestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
   const ref = env.GITHUB_REF?.trim();
-  const defaultBranch = env.GITHUB_REF_NAME?.trim();
+  const defaultBranch = detectActionDefaultBranch(env);
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY?.trim();
   const githubOutputPath = env.GITHUB_OUTPUT?.trim();
   return {

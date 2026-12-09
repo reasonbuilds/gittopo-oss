@@ -19,6 +19,7 @@ import {
 export interface LocalMcpServerOptions {
   ir: GraphIR;
   baseUrl?: string;
+  publicGitHub?: boolean;
   name?: string;
   version?: string;
 }
@@ -27,6 +28,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
   const ctx = {
     ir: options.ir,
     baseUrl: options.baseUrl ?? DEFAULT_GITTOPO_BASE_URL,
+    publicGitHub: options.publicGitHub === true,
   };
 
   const server = new McpServer({

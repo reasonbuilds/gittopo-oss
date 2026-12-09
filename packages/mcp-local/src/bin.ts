@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { analyzeRepository } from "@gittopo/analyzer";
+import { analyzeRepository, detectRepoMetadata } from "@gittopo/analyzer";
 import { type GraphIR, parseGraphIR } from "@gittopo/graph-ir";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createLocalMcpServer } from "./server.js";
@@ -18,40 +17,8 @@ export interface ParsedBinOptions {
   owner?: string;
   name?: string;
   commitSha?: string;
+  publicGitHub?: boolean;
   help: boolean;
-}
-
-function tryGit(cwd: string, args: string[]): string | null {
-  try {
-    const out = execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    return out.length > 0 ? out : null;
-  } catch {
-    return null;
-  }
-}
-
-function detectLocalRepoMeta(targetDir: string): {
-  owner: string;
-  name: string;
-  commitSha: string;
-  defaultBranch: string;
-} {
-  const absDir = path.resolve(targetDir);
-  const sha = tryGit(absDir, ["rev-parse", "HEAD"]) ?? "0000000";
-  const branch = tryGit(absDir, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "main";
-  const remoteUrl = tryGit(absDir, ["remote", "get-url", "origin"]);
-  const remoteMatch = remoteUrl?.match(/[:/]([^/:]+)\/([^/]+?)(?:\.git)?$/);
-
-  return {
-    owner: remoteMatch?.[1] ?? "local",
-    name: remoteMatch?.[2] ?? (path.basename(absDir) || "repo"),
-    commitSha: sha.length >= 7 ? sha.slice(0, 40) : "0000000",
-    defaultBranch: branch === "HEAD" ? "main" : branch,
-  };
 }
 
 export function parseBinArgs(argv: string[]): ParsedBinOptions {
@@ -62,6 +29,7 @@ export function parseBinArgs(argv: string[]): ParsedBinOptions {
       dir: { type: "string" },
       ir: { type: "string" },
       "base-url": { type: "string" },
+      "public-github": { type: "boolean" },
       owner: { type: "string" },
       name: { type: "string" },
       sha: { type: "string" },
@@ -79,25 +47,37 @@ export function parseBinArgs(argv: string[]): ParsedBinOptions {
     ...(typeof parsed.values.owner === "string" ? { owner: parsed.values.owner } : {}),
     ...(typeof parsed.values.name === "string" ? { name: parsed.values.name } : {}),
     ...(typeof parsed.values.sha === "string" ? { commitSha: parsed.values.sha } : {}),
+    publicGitHub: Boolean(parsed.values["public-github"]),
     help: Boolean(parsed.values.help),
   };
 }
 
-export async function loadGraphIrFromOptions(options: ParsedBinOptions): Promise<GraphIR> {
+async function loadToolContext(options: ParsedBinOptions) {
   if (options.irPath) {
     const raw = await readFile(path.resolve(options.irPath), "utf8");
-    return parseGraphIR(JSON.parse(raw));
+    const ir = parseGraphIR(JSON.parse(raw));
+    return { ir, publicGitHub: options.publicGitHub === true && ir.repo.owner !== "local" };
   }
 
   const targetDir = path.resolve(options.dir ?? ".");
-  const meta = detectLocalRepoMeta(targetDir);
-  return analyzeRepository({
+  const meta = detectRepoMetadata(targetDir);
+  const ir = await analyzeRepository({
     rootDir: targetDir,
     owner: options.owner ?? meta.owner,
     name: options.name ?? meta.name,
     commitSha: options.commitSha ?? meta.commitSha,
-    defaultBranch: meta.defaultBranch,
+    ...(meta.defaultBranch ? { defaultBranch: meta.defaultBranch } : {}),
   });
+  const publicGitHub =
+    meta.remoteHost === "github.com" &&
+    ir.repo.owner === meta.owner &&
+    ir.repo.name === meta.name &&
+    (meta.publicGitHub ?? options.publicGitHub ?? false);
+  return { ir, publicGitHub };
+}
+
+export async function loadGraphIrFromOptions(options: ParsedBinOptions): Promise<GraphIR> {
+  return (await loadToolContext(options)).ir;
 }
 
 export async function startStdioMcpServer(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -105,14 +85,13 @@ export async function startStdioMcpServer(argv: string[] = process.argv.slice(2)
 
   if (options.help) {
     process.stderr.write(
-      "Usage: gittopo-mcp [--dir <path> | --ir <graph.json>] [--base-url <url>] [--owner <o>] [--name <n>] [--sha <sha>]\n",
+      "Usage: gittopo-mcp [--dir <path> | --ir <graph.json>] [--public-github] [--base-url <url>] [--owner <o>] [--name <n>] [--sha <sha>]\nUse --public-github only when you know the repository is public on github.com. This enables links without a network request.\n",
     );
     return;
   }
 
-  const ir = await loadGraphIrFromOptions(options);
   const server = createLocalMcpServer({
-    ir,
+    ...(await loadToolContext(options)),
     baseUrl: options.baseUrl,
   });
   const transport = new StdioServerTransport();

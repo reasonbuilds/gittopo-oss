@@ -8,16 +8,21 @@ import {
   type ZeroTrustActionOptions,
   type ZeroTrustActionResult,
   defaultAudience,
+  isSendableWorkspaceToken,
   runZeroTrustAction,
 } from "./runner.js";
 
-function readInput(env: NodeJS.ProcessEnv, name: string): string | undefined {
+function readInput(env: NodeJS.ProcessEnv, name: string, edges?: RegExp): string | undefined {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
   const raw = env[hyphenKey] ?? env[underscoreKey];
   if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
+  const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readWorkspaceToken(env: NodeJS.ProcessEnv): string | undefined {
+  return readInput(env, "workspace-token", /^ +| +$/g);
 }
 
 function parseBoolInput(value: string | undefined, defaultValue: boolean): boolean {
@@ -37,6 +42,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
+  const workspaceToken = readWorkspaceToken(env);
 
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
@@ -65,6 +71,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     failOnCycles,
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
+    ...(workspaceToken ? { workspaceToken } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(ref ? { ref } : {}),
     ...(oidcRequestUrl ? { oidcRequestUrl } : {}),
@@ -78,7 +85,15 @@ export async function runMain(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl?: typeof fetch,
 ): Promise<ZeroTrustActionResult> {
-  const options = readActionOptionsFromEnv(env);
+  const inputs = { ...env };
+  const workspaceToken = readWorkspaceToken(inputs);
+  if (workspaceToken && isSendableWorkspaceToken(workspaceToken)) {
+    process.stdout.write(`::add-mask::${escapeCommandData(workspaceToken)}\n`);
+  }
+  for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
+    Reflect.deleteProperty(process.env, key);
+  }
+  const options = readActionOptionsFromEnv(inputs);
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {
       warning:
@@ -97,9 +112,12 @@ export async function runMain(
 const isEntrypoint =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
+function escapeCommandData(message: string): string {
+  return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
 function annotate(level: "warning" | "error", message: string) {
-  const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-  process.stderr.write(`::${level}::${escaped}\n`);
+  process.stderr.write(`::${level}::${escapeCommandData(message)}\n`);
 }
 
 if (isEntrypoint) {

@@ -37,6 +37,7 @@ export interface ZeroTrustActionOptions {
   failOnCycles?: boolean;
   failOnUploadError?: boolean;
   outFile?: string;
+  workspaceToken?: string;
   oidcRequestUrl?: string;
   oidcRequestToken?: string;
   maxFiles?: number;
@@ -103,6 +104,10 @@ function safeMapUrl(value: string, webUrl: string): string | undefined {
     return undefined;
   }
   return url.href;
+}
+
+export function isSendableWorkspaceToken(value: string): boolean {
+  return /^[\x20-\x7E]+$/.test(value);
 }
 
 function normalizeUrl(url: string): string {
@@ -237,6 +242,11 @@ async function uploadMap(
   prepared: PreparedUploadPayload,
   apiUrl: string,
 ): Promise<void> {
+  if (options.workspaceToken && !isSendableWorkspaceToken(options.workspaceToken)) {
+    throw new ActionUploadError(
+      "The workspace-token input cannot be sent because it holds a line break, a control character or a character outside printable ASCII. Nothing was uploaded.",
+    );
+  }
   const oidcToken = await requestGitHubOidcToken({
     requestUrl: options.oidcRequestUrl ?? "",
     requestToken: options.oidcRequestToken ?? "",
@@ -258,6 +268,9 @@ async function uploadMap(
           "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
           "X-GitTopo-Repo": `${options.owner}/${options.name}`,
           "X-GitTopo-Commit": options.commitSha,
+          ...(options.workspaceToken
+            ? { "X-GitTopo-Workspace-Token": options.workspaceToken }
+            : {}),
           "User-Agent": ACTION_USER_AGENT,
         },
         body: new Uint8Array(prepared.gzipped),
@@ -268,10 +281,19 @@ async function uploadMap(
           `GitTopo returned an upload redirect (HTTP ${response.status}). The Action did not follow it.`,
         );
       }
+      // 431 is RFC 6585's "Request Header Fields Too Large". Vercel, which hosts gittopo.com, lists
+      // REQUEST_HEADER_TOO_LARGE as HTTP 494: https://vercel.com/docs/errors
+      if ((response.status === 431 || response.status === 494) && options.workspaceToken) {
+        await response.body?.cancel();
+        throw new ActionUploadError(
+          `GitTopo refused the upload with HTTP ${response.status}, which means the request headers were too large. The workspace-token input has ${options.workspaceToken.length} characters and may be the cause. Nothing from it is shown.`,
+        );
+      }
       if (!response.ok) {
         const reason = serverReason(await readResponseText(response, signal), [
           oidcToken,
           options.oidcRequestToken ?? "",
+          options.workspaceToken ?? "",
         ]);
         throw new ActionUploadError(
           `GitTopo upload failed with HTTP ${response.status}${reason}`,

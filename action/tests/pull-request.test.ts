@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { runMain } from "../src/main.js";
 
+const entry = path.resolve(import.meta.dirname, "../runtime/dist/index.mjs");
 const dirs: string[] = [];
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
@@ -223,3 +225,92 @@ it("distinguishes a plain directory from a shallow checkout", async () => {
   expect(result.stepSummary).toContain("not a Git checkout");
   expect(result.stepSummary).not.toContain("fetch-depth");
 });
+
+it("starts git without the workspace token in its environment", async () => {
+  const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+  const env = await history(true);
+  const bin = await mkdtemp(path.join(os.tmpdir(), "gittopo-git-env-"));
+  dirs.push(bin);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const wrapper = path.join(bin, "git");
+  await writeFile(
+    wrapper,
+    `#!${process.execPath}
+const { execFileSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+writeFileSync(process.env.GIT_ENV_DUMP + "." + process.pid, JSON.stringify(process.env));
+try {
+  process.stdout.write(execFileSync(process.env.REAL_GIT, process.argv.slice(2), { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] }));
+} catch (err) {
+  process.stderr.write(String(err.stderr ?? ""));
+  process.exit(err.status ?? 1);
+}
+`,
+    { mode: 0o755 },
+  );
+  const run = promisify(execFile);
+  await run(process.execPath, [entry], {
+    env: {
+      ...env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      REAL_GIT: realGit,
+      GIT_ENV_DUMP: path.join(bin, "dump"),
+      "INPUT_WORKSPACE-TOKEN": token,
+    },
+  });
+  const dumps = (await readdir(bin)).filter((name) => name.startsWith("dump."));
+  expect(dumps.length).toBeGreaterThan(0);
+  for (const name of dumps) {
+    const childEnv = JSON.parse(await readFile(path.join(bin, name), "utf8"));
+    expect(JSON.stringify(childEnv)).not.toContain(token);
+    expect(Object.keys(childEnv)).not.toContain("INPUT_WORKSPACE-TOKEN");
+    expect(childEnv.GIT_NO_LAZY_FETCH).toBe("1");
+    expect(childEnv.INPUT_DRY_RUN).toBe("true");
+  }
+});
+
+it.each(
+  ["push", "schedule", "pull_request"].flatMap((event) =>
+    ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"].map((key) => [event, key] as const),
+  ),
+)(
+  "no program the Action starts gets the workspace token on a %s event with GitHub's event shape (input name %s)",
+  async (eventName, inputName) => {
+    const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+    const env = await history(true);
+    const repository = {
+      full_name: "acme/demo",
+      default_branch: "main",
+      visibility: "private",
+    };
+    await writeFile(
+      env.GITHUB_EVENT_PATH,
+      JSON.stringify({
+        ...JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8")),
+        repository,
+      }),
+    );
+    const dump = path.join(path.dirname(env.GITHUB_EVENT_PATH), "children.jsonl");
+    await promisify(execFile)(process.execPath, [entry], {
+      env: {
+        ...env,
+        GITHUB_REPOSITORY: "acme/demo",
+        GITHUB_EVENT_NAME: eventName,
+        GITHUB_REF: "refs/heads/main",
+        NODE_OPTIONS: `--require=${path.resolve(import.meta.dirname, "record-children.cjs")}`,
+        CHILD_DUMP: dump,
+        PATH: process.env.PATH ?? "",
+        [inputName]: token,
+      },
+    });
+    const children = (await readFile(dump, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { file: string; args: string[]; env: string[] });
+    expect(children.some((child) => child.args.includes("check-ref-format"))).toBe(true);
+    for (const child of children) {
+      expect(child.env.join("\n")).not.toContain(token);
+      expect(child.env.some((pair) => pair.startsWith("INPUT_WORKSPACE"))).toBe(false);
+    }
+  },
+);

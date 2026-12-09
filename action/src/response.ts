@@ -33,7 +33,7 @@ export function serverReason(text: string, credentials: string[]): string {
     if (value) reason = reason.replaceAll(value, "[redacted]");
   }
   reason = reason
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/Bearer\s+(?!tokens?[.,:;!?]?(?:\s|$))\S+/gi, "Bearer [redacted]")
     .replace(/\p{Cc}/gu, " ")
     .replace(/\s+/g, " ")
     .trim();

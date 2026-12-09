@@ -38,6 +38,10 @@ inputs:
     description: "Fail the step if the upload fails. Set to false for a warning instead. Both choices keep the local results."
     required: false
     default: "true"
+  workspace-token:
+    description: "Optional GitTopo workspace token. Store it as a GitHub secret and pass the secret here. The Action sends it in the x-gittopo-workspace-token header of the upload request only, never in a dry run or a skipped upload, and removes it from its own environment before it starts any program. It registers a valid value with GitHub's add-mask command first. It hides only an exact repeat of the token in a server message; upper case, URL-encoded, base64 or partial forms are not hidden by the Action. Spaces around the value are removed. A value with a line break, a control character or a non-ASCII character is refused and not printed. If the server answers HTTP 431 or 494 (headers too large), the Action says so and names this input as a possible cause, with its character count. Left empty, no header is sent. By default GitHub gives no secrets to pull requests from forks, so no header is sent there; a private repository can turn on sending secrets to them."
+    required: false
+    default: ""
   out-file:
     description: "Optional path to write the generated GraphIR artifact (.json or .json.gz)."
     required: false

@@ -17,6 +17,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import {
   ANALYZER_VERSION,
+  UnreadableIgnoreFileError,
   analyzeRepositoryWithCoverage,
   parseWholeNumber,
 } from "@gittopo/analyzer";
@@ -24,6 +25,7 @@ import {
   GITTOPO_CLI_COMMAND,
   type GraphIR,
   type GraphNode,
+  type RunCoverage,
   assertZeroSourceCodeEgress,
   computeBlastRadius,
   describeTableQueryEvidence,
@@ -32,6 +34,7 @@ import {
   generateCompactAgentContext,
   generateFixPrompts,
   parseGraphIR,
+  runCoverageNotices,
   scoreRepoHealth,
 } from "@gittopo/graph-ir";
 import { detectRepoMetadata } from "./git-meta.js";
@@ -124,6 +127,26 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number, unlinkedDatabaseCalls:
   ];
 }
 
+/** The names behind the counts of a run that has names: files, settings files and packages. */
+function runCoverageNames(coverage: RunCoverage): string[] {
+  return [
+    ...(coverage.unparsedFiles.length > 0
+      ? [`  Code files with a syntax error: ${coverage.unparsedFiles.join(", ")}`]
+      : []),
+    ...(coverage.unreadableTsconfigs.length > 0
+      ? [`  tsconfig.json files that could not be read: ${coverage.unreadableTsconfigs.join(", ")}`]
+      : []),
+    ...(coverage.unmatchedPackages.length > 0
+      ? [`  Outside packages with no known service: ${coverage.unmatchedPackages.join(", ")}`]
+      : []),
+  ];
+}
+
+function runCoverageFields(ir: GraphIR, coverage: RunCoverage) {
+  const coverageNotices = runCoverageNotices(ir, coverage);
+  return coverageNotices.length > 0 ? { coverage, coverageNotices } : {};
+}
+
 function formatNodeDisplay(node: GraphNode | undefined, fallbackId: string): string {
   if (!node) return fallbackId;
   return node.filePath ? `${node.filePath} (${node.kind})` : `${node.label} (${node.kind})`;
@@ -176,7 +199,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
 
   const startedAt = Date.now();
   let unlinkedDatabaseCalls = 0;
-  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const { ir, droppedCodeFiles, coverage } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner,
     name,
@@ -193,6 +216,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   assertZeroSourceCodeEgress(ir);
   const validated = parseGraphIR(ir);
   const notice = fileLimitNotice(validated, droppedCodeFiles);
+  const coverageLines = [...runCoverageNotices(validated, coverage), ...runCoverageNames(coverage)];
   const elapsedMs = Date.now() - startedAt;
 
   if (dryRun) {
@@ -200,6 +224,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
       io.stdout(line);
     }
     if (notice) io.stdout(notice);
+    for (const line of coverageLines) io.stdout(line);
     const samplePayload = {
       schemaVersion: validated.schemaVersion,
       repo: validated.repo,
@@ -224,6 +249,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
       io.stderr(`Possible database calls without a table link: ${unlinkedDatabaseCalls}`);
     io.stdout(serialized.trimEnd());
     if (notice) io.stderr(notice);
+    for (const line of coverageLines) io.stderr(line);
     return 0;
   }
 
@@ -236,6 +262,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   }
   io.stdout(`  Output:    ${outPath}`);
   if (notice) io.stdout(notice);
+  for (const line of coverageLines) io.stdout(line);
   return 0;
 }
 
@@ -329,9 +356,11 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   }
 
   const notice = fileLimitNotice(ir);
+  const coverageNotices = runCoverageNotices(ir);
   if (matchedIds.size === 0) {
     io.stderr(`Error: none of the changed paths matched nodes in graph (${unmatched.join(", ")})`);
     if (notice) io.stderr(notice);
+    for (const line of coverageNotices) io.stderr(line);
     return 1;
   }
 
@@ -343,8 +372,19 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   });
 
   if (parsed.values.json) {
-    io.stdout(JSON.stringify(notice ? { ...result, notice } : result, null, 2));
+    io.stdout(
+      JSON.stringify(
+        {
+          ...result,
+          ...(notice ? { notice } : {}),
+          ...(coverageNotices.length > 0 ? { coverageNotices } : {}),
+        },
+        null,
+        2,
+      ),
+    );
     if (notice) io.stderr(notice);
+    for (const line of coverageNotices) io.stderr(line);
     if (notice && unmatched.length > 0) {
       io.stderr(`Warning: unmatched changed paths ignored: ${unmatched.join(", ")}`);
     }
@@ -404,6 +444,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     }
   }
   if (notice) io.stdout(notice);
+  for (const line of coverageNotices) io.stdout(line);
 
   if (unmatched.length > 0) {
     io.stderr(`Warning: unmatched changed paths ignored: ${unmatched.join(", ")}`);
@@ -448,7 +489,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   }
 
   const startedAt = Date.now();
-  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const { ir, droppedCodeFiles, coverage } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: detected.owner,
     name: detected.name,
@@ -459,6 +500,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const elapsedMs = Date.now() - startedAt;
 
   const notice = fileLimitNotice(ir, droppedCodeFiles);
+  const coverageNotices = runCoverageNotices(ir, coverage);
   const cycleReport = detectCycles(ir, { excludeUtilities: !includeUtilities });
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
 
@@ -485,8 +527,19 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
   };
 
   if (parsed.values.json) {
-    io.stdout(JSON.stringify(notice ? { ...summary, droppedCodeFiles, notice } : summary, null, 2));
+    io.stdout(
+      JSON.stringify(
+        {
+          ...summary,
+          ...(notice ? { droppedCodeFiles, notice } : {}),
+          ...runCoverageFields(ir, coverage),
+        },
+        null,
+        2,
+      ),
+    );
     if (notice) io.stderr(notice);
+    for (const line of coverageNotices) io.stderr(line);
   } else {
     io.stdout(`GitTopo Boundary Check (${elapsedMs}ms)`);
     io.stdout(`  Repo:               ${summary.repo}`);
@@ -505,6 +558,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
     }
     io.stdout(`  Status:             ${summary.hasCycles ? "WARN (cycles found)" : "PASS"}`);
     if (notice) io.stdout(notice);
+    for (const line of coverageNotices) io.stdout(line);
   }
 
   if (failOnCycles && cycleReport.hasCycles) {
@@ -557,7 +611,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const detected = detectRepoMetadata(targetDir);
 
   const startedAt = Date.now();
-  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const { ir, droppedCodeFiles, coverage } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: detected.owner,
     name: detected.name,
@@ -568,6 +622,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const elapsedMs = Date.now() - startedAt;
 
   const notice = fileLimitNotice(ir, droppedCodeFiles);
+  const coverageNotices = runCoverageNotices(ir, coverage);
   const health = scoreRepoHealth(ir);
   const fixPrompts = generateFixPrompts(ir, health, { command: commandOf(io) });
 
@@ -584,12 +639,14 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
           health,
           fixPrompts,
           ...(notice ? { droppedCodeFiles, notice } : {}),
+          ...runCoverageFields(ir, coverage),
         },
         null,
         2,
       ),
     );
     if (notice) io.stderr(notice);
+    for (const line of coverageNotices) io.stderr(line);
   } else {
     const m = health.metrics;
     const aiLabel = m.aiSdksDetected.length > 0 ? m.aiSdksDetected.join(", ") : "none";
@@ -599,6 +656,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
     io.stdout(`  Score:    ${health.score}/100 (Grade ${health.grade})`);
     io.stdout(`  Summary:  ${health.summary}`);
     if (notice) io.stdout(notice);
+    for (const line of coverageNotices) io.stdout(line);
     io.stdout("");
     io.stdout("Metrics");
     io.stdout(
@@ -682,7 +740,7 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
   const targetDir = path.resolve(parsed.positionals[0] ?? ".");
   const detected = detectRepoMetadata(targetDir);
 
-  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const { ir, droppedCodeFiles, coverage } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: detected.owner,
     name: detected.name,
@@ -692,6 +750,7 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
   });
 
   const notice = fileLimitNotice(ir, droppedCodeFiles);
+  const coverageNotices = runCoverageNotices(ir, coverage);
   const health = scoreRepoHealth(ir);
   const outArg = typeof parsed.values.out === "string" ? parsed.values.out : undefined;
 
@@ -704,10 +763,12 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
   const markdown = notice ? `${notice}\n\n${generated}` : generated;
   if (toStdout) {
     io.stdout(markdown);
+    for (const line of coverageNotices) io.stderr(line);
     return 0;
   }
 
   if (notice) io.stdout(notice);
+  for (const line of coverageNotices) io.stdout(line);
   return writeContextFile(path.resolve(outArg), markdown, io);
 }
 
@@ -1013,6 +1074,18 @@ async function writeContextFile(
 }
 
 export async function runCli(argv: string[], io: CliIO = DEFAULT_IO): Promise<number> {
+  try {
+    return await dispatchCli(argv, io);
+  } catch (err) {
+    if (err instanceof UnreadableIgnoreFileError) {
+      io.stderr(err.message);
+      return 1;
+    }
+    throw err;
+  }
+}
+
+async function dispatchCli(argv: string[], io: CliIO): Promise<number> {
   const [command, ...rest] = argv;
 
   if (!command) {

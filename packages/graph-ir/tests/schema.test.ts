@@ -8,6 +8,7 @@ import {
   canonicalizeGraphIR,
   fileLimitNotice,
   parseGraphIR,
+  runCoverageNotices,
 } from "../src/index.js";
 import { GraphIRSchema as GraphIRSchemaAt2837ba6 } from "./fixtures/schema-at-2837ba6.js";
 
@@ -89,6 +90,46 @@ describe("GraphIR boundary validation and zero-trust guard", () => {
       parseGraphIR({ ...full, stats: { ...full.stats, droppedCodeFiles: 1 } }),
     ).toThrow();
   });
+  it("reads the counts of what a run did not read, and refuses counts that are not whole and above zero", () => {
+    const full = makeValidIR();
+    const counts = {
+      skippedFolders: 2,
+      ignoredFiles: 3,
+      skippedLinks: 1,
+      otherTypeFiles: 40,
+      unparsedFiles: 1,
+      unreadableFiles: 1,
+      unreadableFolders: 1,
+      unreadablePackageJsons: 1,
+      unreadableTsconfigs: 1,
+      unmatchedPackages: 12,
+      stoppedChains: 1,
+    };
+    const counted = parseGraphIR({ ...full, stats: { ...full.stats, ...counts } });
+    expect(counted.stats).toMatchObject(counts);
+    expect(runCoverageNotices(counted)).toEqual([
+      "Folders not read (listed in .gitignore, or tool folders such as node_modules): 2.",
+      "Files not read because .gitignore lists them: 3.",
+      "Symbolic links not followed: 1.",
+      "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files: 40.",
+      "Code files with a syntax error, read only in part: 1.",
+      "Files that could not be read: 1.",
+      "Folders that could not be listed: 1.",
+      "package.json files that could not be read: 1.",
+      "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases): 1.",
+      "Outside packages that match no known service and get no link: 12.",
+      "Chains of index files stopped after 25 steps: 1.",
+    ]);
+    expect(runCoverageNotices(full)).toEqual([
+      "This map does not record what the run skipped or could not read.",
+    ]);
+    for (const key of Object.keys(counts)) {
+      for (const invalid of [-1, 0, 1.5, "2"]) {
+        expect(() => parseGraphIR({ ...full, stats: { ...full.stats, [key]: invalid } })).toThrow();
+      }
+    }
+  });
+
   it("parses a valid GraphIR v1 payload", () => {
     const parsed = parseGraphIR(makeValidIR());
 

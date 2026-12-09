@@ -95,7 +95,7 @@ async function loadToolContext(options: ParsedBinOptions) {
 
   const targetDir = path.resolve(options.dir ?? ".");
   const meta = detectRepoMetadata(targetDir);
-  const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const { ir, droppedCodeFiles, coverage } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner: options.owner ?? meta.owner,
     name: options.name ?? meta.name,
@@ -108,7 +108,7 @@ async function loadToolContext(options: ParsedBinOptions) {
     ir.repo.owner === meta.owner &&
     ir.repo.name === meta.name &&
     (meta.publicGitHub ?? options.publicGitHub ?? false);
-  return { ir, publicGitHub, droppedCodeFiles };
+  return { ir, publicGitHub, droppedCodeFiles, coverage };
 }
 
 export async function loadGraphIrFromOptions(options: ParsedBinOptions): Promise<GraphIR> {

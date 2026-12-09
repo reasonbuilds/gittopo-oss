@@ -2,14 +2,20 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { ResolverFactory } from "oxc-resolver";
 import { isSupportedCodeFile } from "./scanner.js";
-import { extractPackageName } from "./sdk-registry.js";
+import { extractPackageName, isOutsidePackageSpecifier } from "./sdk-registry.js";
 import type { TypeScriptEmitOptions } from "./types.js";
 
 const AUTOMATIC_JSX_MODES = new Set(["react-jsx", "react-jsxdev"]);
 
 export type ResolvedImport =
   | { kind: "internal"; filePath: string }
-  | { kind: "external"; packageName: string; specifier: string }
+  | {
+      kind: "external";
+      packageName: string;
+      specifier: string;
+      /** The name led to a file of this repository that the run does not read, not to a package. */
+      inRepository?: true;
+    }
   | { kind: "builtin"; name: string }
   | { kind: "unresolved"; specifier: string };
 
@@ -76,11 +82,18 @@ function extractExportTargets(exportsField: unknown): string[] {
   return results;
 }
 
+const TSCONFIG_LOAD_ERROR = /Failed to load tsconfig "([^"]+)"/;
+
 export class ModuleResolver {
   private readonly rootDir: string;
   private readonly codeFileSet: Set<string>;
   private readonly resolver: ResolverFactory;
+  /** Finds files by plain lookup, without tsconfig.json, for folders whose tsconfig.json cannot be read. */
+  private readonly plainResolver: ResolverFactory;
   private readonly workspacePackages: Map<string, WorkspacePackageEntry>;
+  private readonly unreadableTsconfigs = new Set<string>();
+  private readonly readableTsconfigDirs = new Set<string>();
+  private readonly unreadablePackageJsons = new Set<string>();
 
   private constructor(
     rootDir: string,
@@ -90,8 +103,7 @@ export class ModuleResolver {
     this.rootDir = path.resolve(rootDir);
     this.codeFileSet = codeFileSet;
     this.workspacePackages = workspacePackages;
-    this.resolver = new ResolverFactory({
-      tsconfig: "auto",
+    const options = {
       extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"],
       extensionAlias: {
         ".js": [".ts", ".tsx", ".js", ".jsx"],
@@ -102,7 +114,48 @@ export class ModuleResolver {
       conditionNames: ["types", "import", "node", "default"],
       mainFields: ["module", "main"],
       builtinModules: true,
-    });
+    };
+    this.resolver = new ResolverFactory({ ...options, tsconfig: "auto" });
+    this.plainResolver = new ResolverFactory(options);
+  }
+
+  /** tsconfig.json files that could not be read, relative to the scanned root, in name order. */
+  unreadableTsconfigFiles(): string[] {
+    return [...this.unreadableTsconfigs].sort();
+  }
+
+  /** Takes the settings-file findings from the scan. Later lookups do not stat those folders again. */
+  adoptScanFindings(unreadableTsconfigs: string[], readableTsconfigDirs: string[]): void {
+    for (const file of unreadableTsconfigs) this.unreadableTsconfigs.add(file);
+    for (const dir of readableTsconfigDirs) this.readableTsconfigDirs.add(dir);
+  }
+
+  unreadablePackageJsonFiles(): string[] {
+    return [...this.unreadablePackageJsons].sort();
+  }
+
+  /** The nearest tsconfig.json cannot be opened, so resolution must not depend on it. */
+  private nearestTsconfigUnreadable(absFile: string): boolean {
+    let dir = path.dirname(absFile);
+    while (dir.startsWith(this.rootDir)) {
+      const relDir = toPosixPath(path.relative(this.rootDir, dir));
+      const relFile = relDir === "" ? "tsconfig.json" : `${relDir}/tsconfig.json`;
+      if (this.unreadableTsconfigs.has(relFile)) return true;
+      if (this.readableTsconfigDirs.has(relDir === "" ? "." : relDir)) return false;
+      if (dir === this.rootDir) break;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    return false;
+  }
+
+  /** Records the tsconfig.json named in a resolver error, and returns true when there is one. */
+  private noteTsconfigError(message: string | undefined): boolean {
+    const file = message ? TSCONFIG_LOAD_ERROR.exec(message)?.[1] : undefined;
+    if (!file) return false;
+    this.unreadableTsconfigs.add(toPosixPath(path.relative(this.rootDir, file)));
+    return true;
   }
 
   static async create(
@@ -114,10 +167,28 @@ export class ModuleResolver {
     const resolvedRoot = await realpath(absInput).catch(() => absInput);
     const codeFileSet = new Set(codeFiles);
     const workspacePackages = new Map<string, WorkspacePackageEntry>();
+    const unreadablePackageJsons: string[] = [];
 
     for (const pkgRel of packageJsonFiles) {
+      let raw: string;
       try {
-        const raw = await readFile(path.join(resolvedRoot, pkgRel), "utf8");
+        raw = await readFile(path.join(resolvedRoot, pkgRel), "utf8");
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (
+          code === "EACCES" ||
+          code === "EPERM" ||
+          code === "EIO" ||
+          code === "ELOOP" ||
+          code === "EISDIR" ||
+          code === "ENOTDIR"
+        ) {
+          unreadablePackageJsons.push(pkgRel);
+          continue;
+        }
+        throw err;
+      }
+      try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         if (typeof parsed.name !== "string" || parsed.name.length === 0) {
           continue;
@@ -146,7 +217,9 @@ export class ModuleResolver {
       }
     }
 
-    return new ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+    const resolver = new ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+    for (const file of unreadablePackageJsons) resolver.unreadablePackageJsons.add(file);
+    return resolver;
   }
 
   private mapResolvedAbsToRepoFile(absPath: string): string | null {
@@ -206,7 +279,8 @@ export class ModuleResolver {
     try {
       const found = this.resolver.findTsconfigSync(path.join(this.rootDir, relPath));
       options = (found?.tsconfig.compilerOptions ?? {}) as Record<string, unknown>;
-    } catch {
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
       options = {};
     }
     const importsNotUsedAsValues = String(options.importsNotUsedAsValues ?? "").toLowerCase();
@@ -237,22 +311,40 @@ export class ModuleResolver {
     }
 
     const absFromFile = path.join(this.rootDir, fromRelPath);
-    const result = this.resolver.resolveFileSync(absFromFile, specifier);
+    const plain = this.unreadableTsconfigs.size > 0 && this.nearestTsconfigUnreadable(absFromFile);
+    let result = plain
+      ? this.plainResolver.resolveFileSync(absFromFile, specifier)
+      : this.resolver.resolveFileSync(absFromFile, specifier);
+    if (!plain && this.noteTsconfigError(result.error)) {
+      result = this.plainResolver.resolveFileSync(absFromFile, specifier);
+    }
 
     if (result.builtin) {
       return { kind: "builtin", name: result.builtin.resolved };
     }
 
+    let inRepository = false;
     if (result.path) {
       const repoFile = this.mapResolvedAbsToRepoFile(result.path);
       if (repoFile) {
         return { kind: "internal", filePath: repoFile };
       }
+      const rel = toPosixPath(path.relative(this.rootDir, result.path));
+      inRepository =
+        !rel.startsWith("..") &&
+        !path.isAbsolute(rel) &&
+        !rel.startsWith("node_modules/") &&
+        !rel.includes("/node_modules/");
     }
 
     const pkgName = extractPackageName(specifier);
-    if (pkgName) {
-      return { kind: "external", packageName: pkgName, specifier };
+    if (pkgName && isOutsidePackageSpecifier(specifier)) {
+      return {
+        kind: "external",
+        packageName: pkgName,
+        specifier,
+        ...(inRepository ? { inRepository: true as const } : {}),
+      };
     }
 
     return { kind: "unresolved", specifier };
@@ -275,7 +367,14 @@ export class ModuleResolver {
     if (target.kind === "internal") return matches(path.join(this.rootDir, target.filePath));
     const importer = path.join(this.rootDir, fromFile);
     if (specifier.startsWith(".")) return matches(path.resolve(path.dirname(importer), specifier));
-    const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
+    let found: ReturnType<ResolverFactory["findTsconfigSync"]>;
+    try {
+      found = this.resolver.findTsconfigSync(importer);
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+    const config = found?.tsconfig.compilerOptions;
     if (!config) return false;
     const paths = config.paths ?? {};
     const exact = paths[specifier];

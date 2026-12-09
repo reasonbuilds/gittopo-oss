@@ -152,6 +152,7 @@ if (isEntrypoint) {
     .then((result) => {
       process.stdout.write(`${formatSyncLine(result)}\n`);
       if (result.outputs.queryRiskNote) process.stdout.write(`${result.outputs.queryRiskNote}\n`);
+      for (const notice of result.coverageNotices) process.stdout.write(`${notice}\n`);
       for (const warning of result.warnings) {
         annotate("warning", warning);
       }

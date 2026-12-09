@@ -8,6 +8,7 @@ import {
   type RiskLevel,
   computeBlastRadius,
   fileLimitNotice,
+  runCoverageNotices,
 } from "@gittopo/graph-ir";
 import type { ZeroTrustActionOptions } from "./runner.js";
 
@@ -18,6 +19,7 @@ export type PullRequestChanges = (
       ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
       ancestorRiskDependsOnLikelyQueries?: boolean;
       ancestorBuildTimeNote?: string;
+      ancestorCoverageNotices?: string[];
       unmappedRemoved: string[];
     }
   | { warning: string }
@@ -97,7 +99,11 @@ async function scoreAncestor(
     await mkdir(snapshot);
     git(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
     git(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path.sep, "/")}/`], env);
-    const { ir: graph, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+    const {
+      ir: graph,
+      droppedCodeFiles,
+      coverage,
+    } = await analyzeRepositoryWithCoverage({
       rootDir: snapshot,
       owner: options.owner,
       name: options.name,
@@ -107,6 +113,9 @@ async function scoreAncestor(
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
+    const ancestorCoverageNotices = runCoverageNotices(graph, coverage, {
+      hideNames: options.redact === true,
+    });
     return {
       ...(impact && { ancestorRisk: impact.riskLevel }),
       ...(impact?.tableQueryEvidence && {
@@ -116,6 +125,7 @@ async function scoreAncestor(
       ...(ancestorFileLimit
         ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
         : {}),
+      ...(ancestorCoverageNotices.length > 0 ? { ancestorCoverageNotices } : {}),
       unmappedRemoved: removed.filter((p) => !mapped.has(p)),
     };
   } finally {

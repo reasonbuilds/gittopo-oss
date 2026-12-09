@@ -4996,7 +4996,18 @@ var GraphStatsSchema = external_exports.object({
   totalNodes: external_exports.number().int().nonnegative(),
   totalEdges: external_exports.number().int().nonnegative(),
   truncated: external_exports.boolean(),
-  droppedCodeFiles: external_exports.number().int().positive().safe().optional()
+  droppedCodeFiles: external_exports.number().int().positive().safe().optional(),
+  skippedFolders: external_exports.number().int().positive().safe().optional(),
+  ignoredFiles: external_exports.number().int().positive().safe().optional(),
+  skippedLinks: external_exports.number().int().positive().safe().optional(),
+  otherTypeFiles: external_exports.number().int().positive().safe().optional(),
+  unparsedFiles: external_exports.number().int().positive().safe().optional(),
+  unreadableFiles: external_exports.number().int().positive().safe().optional(),
+  unreadableFolders: external_exports.number().int().positive().safe().optional(),
+  unreadablePackageJsons: external_exports.number().int().positive().safe().optional(),
+  unreadableTsconfigs: external_exports.number().int().positive().safe().optional(),
+  unmatchedPackages: external_exports.number().int().positive().safe().optional(),
+  stoppedChains: external_exports.number().int().positive().safe().optional()
 }).strict();
 var GraphIRSchema = external_exports.object({
   schemaVersion: external_exports.enum(READABLE_GRAPH_IR_SCHEMA_VERSIONS),
@@ -5015,6 +5026,87 @@ function fileLimitNotice(ir, droppedCodeFiles = ir.stats.droppedCodeFiles) {
   if (droppedCodeFiles === void 0)
     return "File limit: code files were dropped, but this map does not record how many.";
   return `File limit: ${droppedCodeFiles} code ${droppedCodeFiles === 1 ? "file" : "files"} dropped.`;
+}
+function runCoverageCounts(coverage) {
+  return {
+    skippedFolders: coverage.skippedFolders,
+    ignoredFiles: coverage.ignoredFiles,
+    skippedLinks: coverage.skippedLinks,
+    otherTypeFiles: coverage.otherTypeFiles,
+    unparsedFiles: coverage.unparsedFiles.length,
+    unreadableFiles: coverage.unreadableFiles.length,
+    unreadableFolders: coverage.unreadableFolders.length,
+    unreadablePackageJsons: coverage.unreadablePackageJsons.length,
+    unreadableTsconfigs: coverage.unreadableTsconfigs.length,
+    unmatchedPackages: coverage.unmatchedPackages.length,
+    stoppedChains: coverage.stoppedChains
+  };
+}
+var COVERAGE_STAT_KEYS = [
+  "skippedFolders",
+  "ignoredFiles",
+  "skippedLinks",
+  "otherTypeFiles",
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
+  "unreadableTsconfigs",
+  "unmatchedPackages",
+  "stoppedChains"
+];
+var COVERAGE_NOTICES = [
+  [
+    "skippedFolders",
+    "Folders not read (listed in .gitignore, or tool folders such as node_modules)"
+  ],
+  ["ignoredFiles", "Files not read because .gitignore lists them"],
+  ["skippedLinks", "Symbolic links not followed"],
+  [
+    "otherTypeFiles",
+    "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files"
+  ],
+  ["unparsedFiles", "Code files with a syntax error, read only in part"],
+  ["unreadableFiles", "Files that could not be read"],
+  ["unreadableFolders", "Folders that could not be listed"],
+  ["unreadablePackageJsons", "package.json files that could not be read"],
+  [
+    "unreadableTsconfigs",
+    "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases)"
+  ],
+  ["unmatchedPackages", "Outside packages that match no known service and get no link"],
+  ["stoppedChains", "Chains of index files stopped after 25 steps"]
+];
+var UNRECORDED_COVERAGE_NOTICE = "This map does not record what the run skipped or could not read.";
+function mapRecordsCoverage(ir) {
+  return COVERAGE_STAT_KEYS.some((key) => ir.stats[key] !== void 0);
+}
+function runCoverageNotices(ir, coverage, options) {
+  if (!coverage && !mapRecordsCoverage(ir))
+    return [UNRECORDED_COVERAGE_NOTICE];
+  const counts = coverage ? runCoverageCounts(coverage) : ir.stats;
+  const hideNames = options?.hideNames === true || ir.redacted;
+  const lines = [];
+  for (const [key, label] of COVERAGE_NOTICES) {
+    const count = counts[key] ?? 0;
+    if (count > 0)
+      lines.push(`${label}: ${count}.`);
+    if (!coverage || hideNames || count === 0)
+      continue;
+    if (key === "skippedFolders" && coverage.ignoredFolders.length > 0) {
+      lines.push(`  Folders not read because .gitignore lists them: ${coverage.ignoredFolders.join(", ")}`);
+    }
+    if (key === "unreadableFiles" && coverage.unreadableFiles.length > 0) {
+      lines.push(`  Files that could not be read: ${coverage.unreadableFiles.join(", ")}`);
+    }
+    if (key === "unreadableFolders" && coverage.unreadableFolders.length > 0) {
+      lines.push(`  Folders that could not be listed: ${coverage.unreadableFolders.join(", ")}`);
+    }
+    if (key === "unreadablePackageJsons" && coverage.unreadablePackageJsons.length > 0) {
+      lines.push(`  package.json files that could not be read: ${coverage.unreadablePackageJsons.join(", ")}`);
+    }
+  }
+  return lines;
 }
 
 // ../packages/graph-ir/dist/utility-scorer.js
@@ -5211,7 +5303,7 @@ function canonicalizeGraphIR(ir) {
 }
 
 // ../packages/analyzer/dist/analyze.js
-import { access, readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
+import { access, readFile as readFile3, realpath as realpath2 } from "node:fs/promises";
 import path6 from "node:path";
 
 // ../packages/analyzer/package.json
@@ -5257,6 +5349,8 @@ var package_default = {
 // ../packages/analyzer/dist/barrel-resolver.js
 var BarrelSymbolResolver = class {
   index = /* @__PURE__ */ new Map();
+  /** Files and names where a chain of re-exports was stopped after 25 steps. */
+  stoppedChains = /* @__PURE__ */ new Set();
   constructor(modules, resolver) {
     for (const [filePath, mod] of modules) {
       const definedExports = new Set(mod.definedExports);
@@ -5301,6 +5395,10 @@ var BarrelSymbolResolver = class {
   getEntry(filePath) {
     return this.index.get(filePath);
   }
+  /** Number of distinct places where a chain of index files was stopped after 25 steps. */
+  stoppedChainCount() {
+    return this.stoppedChains.size;
+  }
   /**
    * Pass 2: deterministically trace an imported symbol through any chain of
    * named re-exports (`export { a as b } from './x'`) and star re-exports
@@ -5308,6 +5406,8 @@ var BarrelSymbolResolver = class {
    */
   resolveSymbolOrigin(targetFile, symbolName, visited = /* @__PURE__ */ new Set(), depth = 0) {
     const visitKey = `${targetFile}::${symbolName}`;
+    if (!visited.has(visitKey) && depth > 25)
+      this.stoppedChains.add(visitKey);
     if (visited.has(visitKey) || depth > 25) {
       return {
         filePath: targetFile,
@@ -5361,6 +5461,8 @@ var BarrelSymbolResolver = class {
   }
   definesOrReExportsSymbol(filePath, symbolName, visited, depth) {
     const key = `${filePath}::${symbolName}`;
+    if (!visited.has(key) && depth > 25)
+      this.stoppedChains.add(key);
     if (visited.has(key) || depth > 25)
       return false;
     visited.add(key);
@@ -7662,11 +7764,13 @@ var DEFAULT_EMIT_OPTIONS = {
   jsxFactoryNames: ["React"]
 };
 var JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
+var JAVASCRIPT_FILE_RE = /\.[cm]?js$/i;
 function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTIONS, browserBuild = { typeofWindow: true, nextRuntime: true }, resolveDialect = tableDialect) {
   const lineStarts = buildLineStarts(sourceText);
-  const loc = sourceText.length === 0 ? 0 : lineStarts.length;
+  const loc = sourceText.length === 0 ? 0 : sourceText.endsWith("\n") ? lineStarts.length - 1 : lineStarts.length;
   const parsed = parseSync2(filePath, sourceText, {
-    sourceType: "unambiguous"
+    sourceType: "unambiguous",
+    ...JAVASCRIPT_FILE_RE.test(filePath) ? { lang: "jsx" } : {}
   });
   const program = parsed.program;
   const mod = parsed.module;
@@ -8072,7 +8176,8 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     parameterReceivers,
     drizzleCalls,
     drizzleTables,
-    schemaFactoryRefs
+    schemaFactoryRefs,
+    ...parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}
   };
 }
 
@@ -8153,13 +8258,207 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
 }
 
 // ../packages/analyzer/dist/resolver.js
-import { readFile, realpath } from "node:fs/promises";
+import { readFile as readFile2, realpath } from "node:fs/promises";
 import path5 from "node:path";
 
 // ../packages/analyzer/dist/scanner.js
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path4 from "node:path";
-var IGNORED_DIRS = /* @__PURE__ */ new Set([
+
+// ../packages/analyzer/dist/gitignore.js
+function trimTrailingSpaces(line) {
+  let end = line.length;
+  while (end > 0 && line[end - 1] === " ") {
+    let backslashes = 0;
+    for (let i = end - 2; i >= 0 && line[i] === "\\"; i--)
+      backslashes++;
+    if (backslashes % 2 === 1)
+      break;
+    end--;
+  }
+  return line.slice(0, end);
+}
+function escapeRegex(char) {
+  return /[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${char}` : char;
+}
+var NAMED_CLASSES = {
+  alnum: "A-Za-z0-9",
+  alpha: "A-Za-z",
+  blank: " \\t",
+  cntrl: "\\x00-\\x1f\\x7f",
+  digit: "0-9",
+  graph: "!-~",
+  lower: "a-z",
+  print: " -~",
+  punct: "!-\\/:-@\\[-`{-~",
+  space: " \\t\\n\\r\\f\\v",
+  upper: "A-Z",
+  xdigit: "0-9A-Fa-f"
+};
+function escapeClassChar(char) {
+  return /[\\\]\[^-]/.test(char) ? `\\${char}` : char;
+}
+function bracketToRegex(pattern, start) {
+  let i = start + 1;
+  const negated = pattern[i] === "!" || pattern[i] === "^";
+  if (negated)
+    i++;
+  let body = "";
+  let previous = null;
+  let first = true;
+  while (first || pattern[i] !== "]") {
+    first = false;
+    let char = pattern[i];
+    if (char === void 0)
+      return null;
+    if (char === "\\") {
+      i++;
+      char = pattern[i];
+      if (char === void 0)
+        return null;
+      body += escapeClassChar(char);
+      previous = char;
+    } else if (char === "-" && previous !== null && pattern[i + 1] !== void 0 && pattern[i + 1] !== "]") {
+      i++;
+      let high = pattern[i];
+      if (high === "\\") {
+        i++;
+        const escaped = pattern[i];
+        if (escaped === void 0)
+          return null;
+        high = escaped;
+      }
+      if (previous <= high)
+        body += `${escapeClassChar(previous)}-${escapeClassChar(high)}`;
+      previous = null;
+    } else if (char === "[" && pattern[i + 1] === ":") {
+      const close = pattern.indexOf("]", i + 2);
+      if (close === -1)
+        return null;
+      if (pattern[close - 1] !== ":" || close - 1 < i + 2) {
+        body += escapeClassChar("[");
+        previous = "[";
+      } else {
+        const named = NAMED_CLASSES[pattern.slice(i + 2, close - 1)];
+        if (named === void 0)
+          return null;
+        body += named;
+        i = close;
+        previous = null;
+      }
+    } else {
+      body += escapeClassChar(char);
+      previous = char;
+    }
+    i++;
+  }
+  const source = negated ? `[^/${body}]` : body === "" ? "(?!)" : `(?!/)[${body}]`;
+  return { source, end: i };
+}
+function patternToRegex(pattern) {
+  let out = "";
+  let i = 0;
+  while (i < pattern.length) {
+    const char = pattern[i];
+    if (char === "\\") {
+      const next = pattern[i + 1];
+      if (next === void 0)
+        return null;
+      out += escapeRegex(next);
+      i += 2;
+      continue;
+    }
+    if (char === "*") {
+      let end = i;
+      while (pattern[end] === "*")
+        end++;
+      const atStart = i === 0 || pattern[i - 1] === "/";
+      const atEnd = end === pattern.length || pattern[end] === "/";
+      if (end - i >= 2 && atStart && atEnd) {
+        if (end === pattern.length) {
+          out += ".*";
+          i = end;
+        } else {
+          out += "(?:.*/)?";
+          i = end + 1;
+        }
+        continue;
+      }
+      out += "[^/]*";
+      i = end;
+      continue;
+    }
+    if (char === "?") {
+      out += "[^/]";
+      i++;
+      continue;
+    }
+    if (char === "[") {
+      const bracket = bracketToRegex(pattern, i);
+      if (bracket === null)
+        return null;
+      out += bracket.source;
+      i = bracket.end + 1;
+      continue;
+    }
+    out += escapeRegex(char);
+    i++;
+  }
+  return out;
+}
+function parseGitignore(content, base) {
+  const rules = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    let line = trimTrailingSpaces(rawLine);
+    if (line === "" || line.startsWith("#"))
+      continue;
+    const negated = line.startsWith("!");
+    if (negated)
+      line = line.slice(1);
+    const directoryOnly = line.endsWith("/") && !line.endsWith("\\/");
+    if (directoryOnly)
+      line = line.slice(0, -1);
+    if (line === "")
+      continue;
+    const anchored = line.includes("/");
+    if (line.startsWith("/"))
+      line = line.slice(1);
+    const source = patternToRegex(line);
+    if (source === null)
+      continue;
+    let regex;
+    try {
+      regex = new RegExp(`^${source}$`);
+    } catch {
+      continue;
+    }
+    rules.push({ base, negated, directoryOnly, regex, anchored });
+  }
+  return rules;
+}
+function isIgnored(rules, relPath, isDirectory) {
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.directoryOnly && !isDirectory)
+      continue;
+    let subject;
+    if (rule.base === "") {
+      subject = relPath;
+    } else if (relPath.startsWith(`${rule.base}/`)) {
+      subject = relPath.slice(rule.base.length + 1);
+    } else {
+      continue;
+    }
+    if (!rule.anchored)
+      subject = subject.slice(subject.lastIndexOf("/") + 1);
+    if (rule.regex.test(subject))
+      ignored = !rule.negated;
+  }
+  return ignored;
+}
+
+// ../packages/analyzer/dist/scanner.js
+var TOP_LEVEL_IGNORED_DIRS = /* @__PURE__ */ new Set([
   "node_modules",
   ".git",
   ".next",
@@ -8179,6 +8478,7 @@ var IGNORED_DIRS = /* @__PURE__ */ new Set([
   "__pycache__",
   ".venv"
 ]);
+var ALWAYS_IGNORED_DIRS = /* @__PURE__ */ new Set([".git", "node_modules"]);
 var BABEL_CONFIG_FILES = [
   ".babelrc",
   ".babelrc.json",
@@ -8191,7 +8491,20 @@ var BABEL_CONFIG_FILES = [
   "babel.config.cjs"
 ];
 var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
+var SETTINGS_FILE_NAMES = /* @__PURE__ */ new Set([".gitignore", "tsconfig.json"]);
 var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
+var UnreadableIgnoreFileError = class extends Error {
+  filePath;
+  constructor(filePath) {
+    super(`Cannot read ${filePath}. The ignore rules are unknown, so this run stopped and wrote no map.`);
+    this.name = "UnreadableIgnoreFileError";
+    this.filePath = filePath;
+  }
+};
+function isOpenError(err) {
+  const code = err?.code;
+  return code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR";
+}
 function compareLex5(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -8206,8 +8519,11 @@ function isSupportedCodeFile(relPath) {
   const ext = path4.extname(lower);
   return CODE_EXTENSIONS.has(ext);
 }
+function isIgnoredDirName(name, atTopLevel) {
+  return ALWAYS_IGNORED_DIRS.has(name) || atTopLevel && TOP_LEVEL_IGNORED_DIRS.has(name);
+}
 function mapInputKind(relPath) {
-  if (relPath.split("/").slice(0, -1).some((dir) => IGNORED_DIRS.has(dir)))
+  if (relPath.split("/").slice(0, -1).some((dir, index) => isIgnoredDirName(dir, index === 0)))
     return void 0;
   if (relPath.endsWith(".sql"))
     return "sql";
@@ -8225,25 +8541,86 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
   const sqlFiles = [];
   const packageJsonFiles = [];
   const babelConfigFiles = [];
-  async function walk(currentDir) {
-    const entries = await readdir(currentDir, { withFileTypes: true });
+  let skippedFolders = 0;
+  const ignoredFolders = [];
+  const unreadableFolders = [];
+  const unreadableTsconfigs = [];
+  const readableTsconfigDirs = [];
+  let tsconfigOpenAttempts = 0;
+  let ignoredFiles = 0;
+  let skippedLinks = 0;
+  let otherTypeFiles = 0;
+  async function readRules(currentDir, relDir) {
+    const relFile = relDir === "" ? ".gitignore" : `${relDir}/.gitignore`;
+    try {
+      const content = await readFile(path4.join(currentDir, ".gitignore"), "utf8");
+      return parseGitignore(content, relDir);
+    } catch (err) {
+      if (isOpenError(err))
+        throw new UnreadableIgnoreFileError(relFile);
+      throw err;
+    }
+  }
+  async function noteTsconfig(fullPath, rel, relDir) {
+    tsconfigOpenAttempts++;
+    try {
+      await readFile(fullPath);
+      readableTsconfigDirs.push(relDir === "" ? "." : relDir);
+    } catch (err) {
+      if (err.code === "ENOENT")
+        return;
+      if (isOpenError(err))
+        unreadableTsconfigs.push(rel);
+      else
+        throw err;
+    }
+  }
+  async function walk(currentDir, inheritedRules) {
+    const entries = await readdir(currentDir, { withFileTypes: true }).catch((err) => {
+      if (!isOpenError(err))
+        throw err;
+      const rel = toPosixPath(path4.relative(resolvedRoot, currentDir));
+      unreadableFolders.push(rel === "" ? "." : rel);
+      return void 0;
+    });
+    if (!entries)
+      return;
     entries.sort((a, b) => compareLex5(a.name, b.name));
+    const relDir = toPosixPath(path4.relative(resolvedRoot, currentDir));
+    const hasGitignore = entries.some((e) => e.name === ".gitignore" && e.isFile());
+    const rules = hasGitignore ? [...inheritedRules, ...await readRules(currentDir, relDir)] : inheritedRules;
     for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
       const fullPath = path4.join(currentDir, entry.name);
+      const rel = toPosixPath(path4.relative(resolvedRoot, fullPath));
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) {
+        if (entry.name === ".git")
+          continue;
+        const fixedName = isIgnoredDirName(entry.name, relDir === "");
+        const ignoredByFile = isIgnored(rules, rel, true);
+        if (fixedName || ignoredByFile) {
+          skippedFolders++;
+          if (ignoredByFile)
+            ignoredFolders.push(rel);
           continue;
         }
-        await walk(fullPath);
+        await walk(fullPath, rules);
+        continue;
+      }
+      if (isIgnored(rules, rel, false)) {
+        ignoredFiles++;
+        continue;
+      }
+      if (entry.name === "tsconfig.json") {
+        await noteTsconfig(fullPath, rel, relDir);
+      }
+      if (entry.isSymbolicLink()) {
+        skippedLinks++;
         continue;
       }
       if (!entry.isFile()) {
+        otherTypeFiles++;
         continue;
       }
-      const rel = toPosixPath(path4.relative(resolvedRoot, fullPath));
       const kind = mapInputKind(rel);
       if (BABEL_CONFIG_NAMES.has(entry.name))
         babelConfigFiles.push(rel);
@@ -8255,10 +8632,12 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
         sqlFiles.push(rel);
       } else if (kind === "code") {
         codeFiles.push(rel);
+      } else if (!SETTINGS_FILE_NAMES.has(entry.name)) {
+        otherTypeFiles++;
       }
     }
   }
-  await walk(resolvedRoot);
+  await walk(resolvedRoot, []);
   codeFiles.sort(compareLex5);
   prismaFiles.sort(compareLex5);
   sqlFiles.sort(compareLex5);
@@ -8276,7 +8655,16 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
     babelConfigFiles,
     totalFilesDiscovered,
     truncated: droppedCodeFiles > 0,
-    droppedCodeFiles
+    droppedCodeFiles,
+    skippedFolders,
+    ignoredFolders: ignoredFolders.sort(compareLex5),
+    unreadableFolders: unreadableFolders.sort(compareLex5),
+    unreadableTsconfigs: unreadableTsconfigs.sort(compareLex5),
+    readableTsconfigDirs,
+    tsconfigOpenAttempts,
+    ignoredFiles,
+    skippedLinks,
+    otherTypeFiles
   };
 }
 
@@ -8864,6 +9252,22 @@ for (const def of EXTERNAL_SDK_REGISTRY) {
     }
   }
 }
+function isPackageNamePart(part) {
+  return !!part && !part.startsWith(".") && !part.startsWith("_") && /^[a-zA-Z0-9._~-]+$/.test(part);
+}
+function isOutsidePackageSpecifier(specifier) {
+  if (specifier.startsWith("$") || specifier.startsWith("~") || specifier.startsWith("@/")) {
+    return false;
+  }
+  const name = extractPackageName(specifier);
+  if (!name)
+    return false;
+  if (name.startsWith("@")) {
+    const slash = name.indexOf("/");
+    return isPackageNamePart(name.slice(1, slash)) && isPackageNamePart(name.slice(slash + 1));
+  }
+  return isPackageNamePart(name);
+}
 function extractPackageName(specifier) {
   if (!specifier || specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("#") || specifier.startsWith("node:") || specifier.startsWith("http://") || specifier.startsWith("https://")) {
     return null;
@@ -8943,17 +9347,22 @@ function extractExportTargets(exportsField) {
   }
   return results;
 }
+var TSCONFIG_LOAD_ERROR = /Failed to load tsconfig "([^"]+)"/;
 var ModuleResolver = class _ModuleResolver {
   rootDir;
   codeFileSet;
   resolver;
+  /** Finds files by plain lookup, without tsconfig.json, for folders whose tsconfig.json cannot be read. */
+  plainResolver;
   workspacePackages;
+  unreadableTsconfigs = /* @__PURE__ */ new Set();
+  readableTsconfigDirs = /* @__PURE__ */ new Set();
+  unreadablePackageJsons = /* @__PURE__ */ new Set();
   constructor(rootDir, codeFileSet, workspacePackages) {
     this.rootDir = path5.resolve(rootDir);
     this.codeFileSet = codeFileSet;
     this.workspacePackages = workspacePackages;
-    this.resolver = new ResolverFactory({
-      tsconfig: "auto",
+    const options = {
       extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"],
       extensionAlias: {
         ".js": [".ts", ".tsx", ".js", ".jsx"],
@@ -8964,16 +9373,70 @@ var ModuleResolver = class _ModuleResolver {
       conditionNames: ["types", "import", "node", "default"],
       mainFields: ["module", "main"],
       builtinModules: true
-    });
+    };
+    this.resolver = new ResolverFactory({ ...options, tsconfig: "auto" });
+    this.plainResolver = new ResolverFactory(options);
+  }
+  /** tsconfig.json files that could not be read, relative to the scanned root, in name order. */
+  unreadableTsconfigFiles() {
+    return [...this.unreadableTsconfigs].sort();
+  }
+  /** Takes the settings-file findings from the scan. Later lookups do not stat those folders again. */
+  adoptScanFindings(unreadableTsconfigs, readableTsconfigDirs) {
+    for (const file of unreadableTsconfigs)
+      this.unreadableTsconfigs.add(file);
+    for (const dir of readableTsconfigDirs)
+      this.readableTsconfigDirs.add(dir);
+  }
+  unreadablePackageJsonFiles() {
+    return [...this.unreadablePackageJsons].sort();
+  }
+  /** The nearest tsconfig.json cannot be opened, so resolution must not depend on it. */
+  nearestTsconfigUnreadable(absFile) {
+    let dir = path5.dirname(absFile);
+    while (dir.startsWith(this.rootDir)) {
+      const relDir = toPosixPath2(path5.relative(this.rootDir, dir));
+      const relFile = relDir === "" ? "tsconfig.json" : `${relDir}/tsconfig.json`;
+      if (this.unreadableTsconfigs.has(relFile))
+        return true;
+      if (this.readableTsconfigDirs.has(relDir === "" ? "." : relDir))
+        return false;
+      if (dir === this.rootDir)
+        break;
+      const parent = path5.dirname(dir);
+      if (parent === dir)
+        break;
+      dir = parent;
+    }
+    return false;
+  }
+  /** Records the tsconfig.json named in a resolver error, and returns true when there is one. */
+  noteTsconfigError(message) {
+    const file = message ? TSCONFIG_LOAD_ERROR.exec(message)?.[1] : void 0;
+    if (!file)
+      return false;
+    this.unreadableTsconfigs.add(toPosixPath2(path5.relative(this.rootDir, file)));
+    return true;
   }
   static async create(rootDir, codeFiles, packageJsonFiles) {
     const absInput = path5.resolve(rootDir);
     const resolvedRoot = await realpath(absInput).catch(() => absInput);
     const codeFileSet = new Set(codeFiles);
     const workspacePackages = /* @__PURE__ */ new Map();
+    const unreadablePackageJsons = [];
     for (const pkgRel of packageJsonFiles) {
+      let raw;
       try {
-        const raw = await readFile(path5.join(resolvedRoot, pkgRel), "utf8");
+        raw = await readFile2(path5.join(resolvedRoot, pkgRel), "utf8");
+      } catch (err) {
+        const code = err.code;
+        if (code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR") {
+          unreadablePackageJsons.push(pkgRel);
+          continue;
+        }
+        throw err;
+      }
+      try {
         const parsed = JSON.parse(raw);
         if (typeof parsed.name !== "string" || parsed.name.length === 0) {
           continue;
@@ -9001,7 +9464,10 @@ var ModuleResolver = class _ModuleResolver {
       } catch {
       }
     }
-    return new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+    const resolver = new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+    for (const file of unreadablePackageJsons)
+      resolver.unreadablePackageJsons.add(file);
+    return resolver;
   }
   mapResolvedAbsToRepoFile(absPath) {
     const rel = toPosixPath2(path5.relative(this.rootDir, absPath));
@@ -9054,7 +9520,8 @@ var ModuleResolver = class _ModuleResolver {
     try {
       const found = this.resolver.findTsconfigSync(path5.join(this.rootDir, relPath));
       options = found?.tsconfig.compilerOptions ?? {};
-    } catch {
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
       options = {};
     }
     const importsNotUsedAsValues = String(options.importsNotUsedAsValues ?? "").toLowerCase();
@@ -9075,19 +9542,31 @@ var ModuleResolver = class _ModuleResolver {
       return { kind: "internal", filePath: workspaceFile };
     }
     const absFromFile = path5.join(this.rootDir, fromRelPath);
-    const result = this.resolver.resolveFileSync(absFromFile, specifier);
+    const plain = this.unreadableTsconfigs.size > 0 && this.nearestTsconfigUnreadable(absFromFile);
+    let result = plain ? this.plainResolver.resolveFileSync(absFromFile, specifier) : this.resolver.resolveFileSync(absFromFile, specifier);
+    if (!plain && this.noteTsconfigError(result.error)) {
+      result = this.plainResolver.resolveFileSync(absFromFile, specifier);
+    }
     if (result.builtin) {
       return { kind: "builtin", name: result.builtin.resolved };
     }
+    let inRepository = false;
     if (result.path) {
       const repoFile = this.mapResolvedAbsToRepoFile(result.path);
       if (repoFile) {
         return { kind: "internal", filePath: repoFile };
       }
+      const rel = toPosixPath2(path5.relative(this.rootDir, result.path));
+      inRepository = !rel.startsWith("..") && !path5.isAbsolute(rel) && !rel.startsWith("node_modules/") && !rel.includes("/node_modules/");
     }
     const pkgName = extractPackageName(specifier);
-    if (pkgName) {
-      return { kind: "external", packageName: pkgName, specifier };
+    if (pkgName && isOutsidePackageSpecifier(specifier)) {
+      return {
+        kind: "external",
+        packageName: pkgName,
+        specifier,
+        ...inRepository ? { inRepository: true } : {}
+      };
     }
     return { kind: "unresolved", specifier };
   }
@@ -9101,7 +9580,14 @@ var ModuleResolver = class _ModuleResolver {
     const importer = path5.join(this.rootDir, fromFile);
     if (specifier.startsWith("."))
       return matches(path5.resolve(path5.dirname(importer), specifier));
-    const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
+    let found;
+    try {
+      found = this.resolver.findTsconfigSync(importer);
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+    const config = found?.tsconfig.compilerOptions;
     if (!config)
       return false;
     const paths = config.paths ?? {};
@@ -9420,21 +9906,41 @@ async function analyzeRepositoryWithCoverage(options) {
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
   const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
+  moduleResolver.adoptScanFindings(scanned.unreadableTsconfigs, scanned.readableTsconfigDirs);
+  const unreadableFiles = [];
   const modules = /* @__PURE__ */ new Map();
   const usesBabel = scanned.babelConfigFiles.length > 0 || await babelConfigAboveRoot(rootDir);
+  const readSource = async (relPath) => {
+    try {
+      return await readFile3(path6.join(rootDir, relPath), "utf8");
+    } catch (err) {
+      const code = err.code;
+      if (code === "EACCES" || code === "EPERM" || code === "EISDIR" || code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT" || code === "EIO") {
+        unreadableFiles.push(relPath);
+        return void 0;
+      }
+      throw err;
+    }
+  };
   const parseFile = async (relPath, resolveDialect = tableDialect) => {
-    const sourceText = await readFile2(path6.join(rootDir, relPath), "utf8");
+    const sourceText = await readSource(relPath);
+    if (sourceText === void 0)
+      return void 0;
     return extractModuleInfo(relPath, sourceText, moduleResolver.typeScriptEmitOptions(relPath), { typeofWindow: !usesBabel, nextRuntime: !usesBabel }, resolveDialect);
   };
   for (const relPath of scanned.codeFiles) {
-    modules.set(relPath, await parseFile(relPath));
+    const parsed = await parseFile(relPath);
+    if (parsed)
+      modules.set(relPath, parsed);
   }
   const allTables = /* @__PURE__ */ new Map();
   const allForeignKeys = [];
   const prismaDelegateToTableId = /* @__PURE__ */ new Map();
   const generatedEntries = /* @__PURE__ */ new Set();
   for (const prismaRel of scanned.prismaFiles) {
-    const content = await readFile2(path6.join(rootDir, prismaRel), "utf8");
+    const content = await readSource(prismaRel);
+    if (content === void 0)
+      continue;
     const prismaResult = extractPrismaSchema(prismaRel, content);
     for (const entry of prismaResult.clientEntries)
       generatedEntries.add(entry);
@@ -9517,7 +10023,9 @@ async function analyzeRepositoryWithCoverage(options) {
         return tableDialect({ ...origin, specifier: origin.source });
     };
     if (mod.schemaFactoryRefs.some((ref) => resolveDialect(ref) !== tableDialect(ref))) {
-      modules.set(file, await parseFile(file, resolveDialect));
+      const parsed = await parseFile(file, resolveDialect);
+      if (parsed)
+        modules.set(file, parsed);
     }
   }
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
@@ -9528,7 +10036,9 @@ async function analyzeRepositoryWithCoverage(options) {
   }
   allForeignKeys.push(...drizzleResult.foreignKeys);
   for (const sqlRel of scanned.sqlFiles) {
-    const content = await readFile2(path6.join(rootDir, sqlRel), "utf8");
+    const content = await readSource(sqlRel);
+    if (content === void 0)
+      continue;
     const sqlResult = extractSqlSchema(sqlRel, content);
     for (const table of sqlResult.tables) {
       if (!allTables.has(table.id)) {
@@ -9572,6 +10082,7 @@ async function analyzeRepositoryWithCoverage(options) {
     nodeMap.set(nodeId, node);
   }
   const edges = /* @__PURE__ */ new Map();
+  const unmatchedPackages = /* @__PURE__ */ new Set();
   for (const table of allTables.values()) {
     nodeMap.set(table.id, {
       id: table.id,
@@ -9777,6 +10288,8 @@ async function analyzeRepositoryWithCoverage(options) {
               typeOnly: sym.typeOnly
             });
           }
+        } else if (!resolved.inRepository && isRuntimeImport(imp)) {
+          unmatchedPackages.add(resolved.packageName);
         }
       }
     }
@@ -9784,9 +10297,14 @@ async function analyzeRepositoryWithCoverage(options) {
       ...mod.reExports.map((r) => ({ ...r, symbol: r.importedName })),
       ...mod.starExports.map((r) => ({ ...r, symbol: "*" }))
     ]) {
-      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external")
+      if (re.isType)
+        continue;
+      const resolved = moduleResolver.resolve(filePath, re.specifier);
+      if (resolved.kind !== "external")
         continue;
       const sdk = matchExternalSdk(re.specifier);
+      if (!sdk && !resolved.inRepository)
+        unmatchedPackages.add(resolved.packageName);
       if (!sdk || serverClientExports(sdk.id) !== void 0 || !isServerClientUse(sdk.id, []))
         continue;
       ensureExternalSdkNode(sdk);
@@ -9826,6 +10344,8 @@ async function analyzeRepositoryWithCoverage(options) {
             symbol: resolved.packageName,
             line: dyn.line
           });
+        } else if (!resolved.inRepository) {
+          unmatchedPackages.add(resolved.packageName);
         }
       }
     }
@@ -9919,9 +10439,23 @@ async function analyzeRepositoryWithCoverage(options) {
     ir = redactGraphIR(ir);
   }
   ir = canonicalizeGraphIR(ir);
+  const coverage = {
+    skippedFolders: scanned.skippedFolders,
+    ignoredFiles: scanned.ignoredFiles,
+    skippedLinks: scanned.skippedLinks,
+    otherTypeFiles: scanned.otherTypeFiles,
+    unparsedFiles: [...modules.values()].filter((mod) => mod.parseErrors !== void 0).map((mod) => mod.filePath),
+    unreadableFiles: [...new Set(unreadableFiles)].sort(),
+    unreadableFolders: scanned.unreadableFolders,
+    unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
+    unreadablePackageJsons: moduleResolver.unreadablePackageJsonFiles(),
+    unmatchedPackages: [...unmatchedPackages].sort(),
+    stoppedChains: barrelResolver.stoppedChainCount(),
+    ignoredFolders: scanned.ignoredFolders
+  };
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });
-  return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles };
+  return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles, coverage };
 }
 
 // ../packages/analyzer/dist/options.js
@@ -9980,7 +10514,7 @@ function detectActionDefaultBranch(env) {
 
 // src/pr-risk.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile as readFile4, rm } from "node:fs/promises";
 import os from "node:os";
 import path7 from "node:path";
 function changedFileImpact(ir, changedFiles) {
@@ -10044,7 +10578,11 @@ async function scoreAncestor(options, base, removed, files) {
     await mkdir(snapshot);
     git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
     git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path7.sep, "/")}/`], env);
-    const { ir: graph, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+    const {
+      ir: graph,
+      droppedCodeFiles,
+      coverage
+    } = await analyzeRepositoryWithCoverage({
       rootDir: snapshot,
       owner: options.owner,
       name: options.name,
@@ -10054,6 +10592,9 @@ async function scoreAncestor(options, base, removed, files) {
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
+    const ancestorCoverageNotices = runCoverageNotices(graph, coverage, {
+      hideNames: options.redact === true
+    });
     return {
       ...impact && { ancestorRisk: impact.riskLevel },
       ...impact?.tableQueryEvidence && {
@@ -10061,6 +10602,7 @@ async function scoreAncestor(options, base, removed, files) {
       },
       ...impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note },
       ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
+      ...ancestorCoverageNotices.length > 0 ? { ancestorCoverageNotices } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
     };
   } finally {
@@ -10068,7 +10610,7 @@ async function scoreAncestor(options, base, removed, files) {
   }
 }
 async function readPullRequestChanges(eventPath, options) {
-  const event = eventPath ? await readFile3(eventPath, "utf8").then((text) => JSON.parse(text)).catch(() => void 0) : void 0;
+  const event = eventPath ? await readFile4(eventPath, "utf8").then((text) => JSON.parse(text)).catch(() => void 0) : void 0;
   const pr = event?.pull_request;
   const base = pr?.base?.sha;
   const head = pr?.head?.sha;
@@ -10377,6 +10919,7 @@ function renderActionStepSummary(params) {
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
+    ...(params.coverageNotices ?? []).map((notice) => `- ${notice}`),
     ...outputs.queryRiskNote ? [outputs.queryRiskNote] : [],
     ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
     ...params.riskNote ? [
@@ -10548,7 +11091,11 @@ async function runZeroTrustAction(options) {
   const redact = options.redact ?? false;
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
-  const { ir: analyzed, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const {
+    ir: analyzed,
+    droppedCodeFiles,
+    coverage
+  } = await analyzeRepositoryWithCoverage({
     rootDir: path8.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
@@ -10562,6 +11109,12 @@ async function runZeroTrustAction(options) {
   const leakCheckPartial = options.failOnLeaks === true && headLimitNotice !== void 0;
   const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
   const redactedIds = /* @__PURE__ */ new Map();
+  const coverageNotices = [
+    ...runCoverageNotices(analyzed, coverage, { hideNames: redact }),
+    ...options.pullRequest && "files" in options.pullRequest ? (options.pullRequest.ancestorCoverageNotices ?? []).map(
+      (notice) => `${BASE_PREFIX}${notice}`
+    ) : []
+  ];
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed, void 0, redactedIds)) : analyzed
   );
@@ -10649,6 +11202,7 @@ async function runZeroTrustAction(options) {
     localOnly,
     fileLimitNotices,
     leakCheckPartial,
+    coverageNotices,
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
@@ -10671,6 +11225,7 @@ async function runZeroTrustAction(options) {
       ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
     ],
+    coverageNotices,
     uploaded,
     dryRun,
     redacted: prepared.ir.redacted,
@@ -10804,6 +11359,8 @@ if (isEntrypoint) {
     process.stdout.write(`${formatSyncLine(result)}
 `);
     if (result.outputs.queryRiskNote) process.stdout.write(`${result.outputs.queryRiskNote}
+`);
+    for (const notice of result.coverageNotices) process.stdout.write(`${notice}
 `);
     for (const warning of result.warnings) {
       annotate("warning", warning);

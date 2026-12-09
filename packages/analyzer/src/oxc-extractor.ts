@@ -830,6 +830,12 @@ const DEFAULT_EMIT_OPTIONS: TypeScriptEmitOptions = {
 
 const JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
 
+/**
+ * Source: next 15.5.8 dist/build/swc/options.js (getParserOptions). Next.js parses every
+ * JavaScript file with JSX allowed, so GitTopo reads them the same way.
+ */
+const JAVASCRIPT_FILE_RE = /\.[cm]?js$/i;
+
 export function extractModuleInfo(
   filePath: string,
   sourceText: string,
@@ -838,10 +844,16 @@ export function extractModuleInfo(
   resolveDialect = tableDialect,
 ): ParsedModule {
   const lineStarts = buildLineStarts(sourceText);
-  const loc = sourceText.length === 0 ? 0 : lineStarts.length;
+  const loc =
+    sourceText.length === 0
+      ? 0
+      : sourceText.endsWith("\n")
+        ? lineStarts.length - 1
+        : lineStarts.length;
 
   const parsed = parseSync(filePath, sourceText, {
     sourceType: "unambiguous",
+    ...(JAVASCRIPT_FILE_RE.test(filePath) ? { lang: "jsx" as const } : {}),
   });
 
   const program = parsed.program;
@@ -1348,5 +1360,6 @@ export function extractModuleInfo(
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,
+    ...(parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}),
   };
 }

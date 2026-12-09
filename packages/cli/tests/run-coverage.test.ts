@@ -87,10 +87,16 @@ describe("what a run did not read, in every command", () => {
     expect(written.stdout.slice(-NOTICES.length - NAMES.length)).toEqual([...NOTICES, ...NAMES]);
     const map = parseGraphIR(JSON.parse(await readFile(outFile, "utf8")));
     expect(Object.keys(map.stats).sort()).toEqual([
+      "ignoredFiles",
+      "otherTypeFiles",
+      "skippedFolders",
       "totalEdges",
       "totalFiles",
       "totalNodes",
       "truncated",
+      "unmatchedPackages",
+      "unparsedFiles",
+      "unreadableTsconfigs",
     ]);
     expect(map.nodes.map((node) => node.filePath).filter(Boolean)).toEqual([
       "src/broken.ts",
@@ -138,36 +144,47 @@ describe("what a run did not read, in every command", () => {
     expect(await readFile(outFile, "utf8")).not.toContain("Folders not read");
   });
 
-  it("`blast` prints the counts a saved map records, and says when a map did not record them", async () => {
+  it("`analyze` records the counts in the map, and `blast` prints them from the saved map", async () => {
     const dir = await makeTempDir();
     const outFile = path.join(dir, "graph.json");
     expect(await runCli(["analyze", repo, ...ANALYZE_META, "--out", outFile], capture().io)).toBe(
       0,
     );
     const map = JSON.parse(await readFile(outFile, "utf8"));
+    expect(map.stats).toMatchObject({
+      skippedFolders: 2,
+      ignoredFiles: 1,
+      otherTypeFiles: 1,
+      unparsedFiles: 1,
+      unreadableTsconfigs: 1,
+      unmatchedPackages: 1,
+    });
+    expect(map.stats).not.toHaveProperty("skippedLinks");
+    expect(map.stats).not.toHaveProperty("stoppedChains");
+    expect(JSON.stringify(map)).not.toContain("lettuce-http");
 
+    const savedNotices = NOTICES.filter((line) => !line.startsWith("  "));
+    const text = capture();
+    expect(await runCli(["blast", outFile, "--changed", "src/helper.ts"], text.io)).toBe(0);
+    expect(text.stdout.slice(-savedNotices.length)).toEqual(savedNotices);
+    expect(text.stdout.join("\n")).not.toContain("generated");
+    const json = capture();
+    expect(await runCli(["blast", outFile, "--changed", "src/helper.ts", "--json"], json.io)).toBe(
+      0,
+    );
+    expect(JSON.parse(json.stdout.join("\n")).coverageNotices).toEqual(savedNotices);
+
+    const older = path.join(dir, "older.json");
+    const { totalFiles, totalNodes, totalEdges, truncated } = map.stats;
+    await writeFile(
+      older,
+      JSON.stringify({ ...map, stats: { totalFiles, totalNodes, totalEdges, truncated } }),
+    );
     const without = capture();
-    expect(await runCli(["blast", outFile, "--changed", "src/helper.ts"], without.io)).toBe(0);
+    expect(await runCli(["blast", older, "--changed", "src/helper.ts"], without.io)).toBe(0);
     expect(without.stdout.join("\n")).toContain(
       "This map does not record what the run skipped or could not read.",
     );
-    expect(without.stdout.join("\n")).not.toContain("Folders not read");
-
-    const recorded = path.join(dir, "recorded.json");
-    const stats = { ...map.stats, skippedFolders: 2, unparsedFiles: 1, unmatchedPackages: 1 };
-    await writeFile(recorded, JSON.stringify({ ...map, stats }));
-    const text = capture();
-    expect(await runCli(["blast", recorded, "--changed", "src/helper.ts"], text.io)).toBe(0);
-    expect(text.stdout).toEqual(expect.arrayContaining([NOTICES[0], NOTICES[4], NOTICES[6]]));
-    const json = capture();
-    expect(await runCli(["blast", recorded, "--changed", "src/helper.ts", "--json"], json.io)).toBe(
-      0,
-    );
-    expect(JSON.parse(json.stdout.join("\n")).coverageNotices).toEqual([
-      NOTICES[0],
-      NOTICES[4],
-      NOTICES[6],
-    ]);
   });
 
   it("names a folder the repository's ignore file skips, and hides that name when redacting", async () => {

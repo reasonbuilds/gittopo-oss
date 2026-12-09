@@ -1,6 +1,19 @@
 import type { ModuleResolver } from "./resolver.js";
 import type { DatabaseRef, ParsedModule } from "./types.js";
 
+let tracing = false;
+let traceSteps = 0;
+
+/** Counts evaluate steps for tests. Production runs leave this off. */
+export function startDatabaseTraceCount(): void {
+  tracing = true;
+  traceSteps = 0;
+}
+
+export function databaseTraceSteps(): number {
+  return traceSteps;
+}
+
 type Origin = {
   kind: "package" | "table" | "unknown";
   source: string;
@@ -26,14 +39,74 @@ type Value = (
 export class DatabaseOrigins {
   private readonly cache = new Map<string, Value[]>();
   private readonly empty: Params = new Map();
+  private readonly emptySeen: Set<string | DatabaseRef> = new Set();
   private readonly importedArguments = new Map<string, Argument[]>();
   private readonly ids = new WeakMap<DatabaseRef, number>();
   private nextId = 0;
+  private readonly memo = new Map<string, Value[]>();
+  private readonly working = new Set<string>();
+  private memoEnabled = true;
+  private readonly paramIds = new WeakMap<Params, number>();
+  private nextParams = 1;
+  private readonly internedParams = new Map<string, Params>();
+  private readonly seenIds = new WeakMap<Set<string | DatabaseRef>, number>();
+  private readonly consedSeen = new Map<string, Set<string | DatabaseRef>>();
+  private nextSeen = 1;
 
   private id(ref: DatabaseRef) {
     const id = this.ids.get(ref) ?? this.nextId++;
     this.ids.set(ref, id);
     return id;
+  }
+
+  private paramsIdentity(params: Params): number {
+    if (params === this.empty || params.size === 0) return 0;
+    const known = this.paramIds.get(params);
+    if (known !== undefined) return known;
+    const id = this.nextParams++;
+    this.paramIds.set(params, id);
+    return id;
+  }
+
+  private argumentKey(arg: Argument | undefined): string {
+    return arg ? `${arg.file}\0${this.id(arg.ref)}\0${this.paramsIdentity(arg.params)}` : "-";
+  }
+
+  private bindParams(base: Params, bindings: [number, Argument | undefined][]): Params {
+    const key = `${this.paramsIdentity(base)}\0${bindings
+      .map(([id, arg]) => `${id}:${this.argumentKey(arg)}`)
+      .join(",")}`;
+    const hit = this.internedParams.get(key);
+    if (hit) return hit;
+    const nested = new Map(base);
+    for (const [id, arg] of bindings) nested.set(id, arg);
+    this.internedParams.set(key, nested);
+    this.paramIds.set(nested, this.nextParams++);
+    return nested;
+  }
+
+  private seenIdentity(seen: Set<string | DatabaseRef>): number {
+    if (seen.size === 0) return 0;
+    const known = this.seenIds.get(seen);
+    if (known !== undefined) return known;
+    const id = this.nextSeen++;
+    this.seenIds.set(seen, id);
+    return id;
+  }
+
+  private withSeen(
+    seen: Set<string | DatabaseRef>,
+    key: string | DatabaseRef,
+  ): Set<string | DatabaseRef> {
+    const token = typeof key === "string" ? key : `ref:${this.id(key)}`;
+    const cacheKey = `${this.seenIdentity(seen)}\0${token}`;
+    const hit = this.consedSeen.get(cacheKey);
+    if (hit) return hit;
+    const next = new Set(seen);
+    next.add(key);
+    this.seenIds.set(next, this.nextSeen++);
+    this.consedSeen.set(cacheKey, next);
+    return next;
   }
 
   constructor(
@@ -43,9 +116,10 @@ export class DatabaseOrigins {
   ) {}
 
   connectImportedCalls(): void {
+    this.memoEnabled = false;
     for (const [file, mod] of this.modules) {
       for (const call of mod.importedDatabaseCalls) {
-        const targets = this.evaluate(file, call.callee, this.empty, new Set());
+        const targets = this.evaluate(file, call.callee, this.empty, this.emptySeen);
         for (const target of targets) {
           if (
             target.pending ||
@@ -66,6 +140,9 @@ export class DatabaseOrigins {
       }
     }
     this.cache.clear();
+    this.memo.clear();
+    this.working.clear();
+    this.memoEnabled = true;
   }
 
   resolve(
@@ -73,7 +150,7 @@ export class DatabaseOrigins {
     ref: DatabaseRef,
     accept?: (origin: Origin) => boolean,
   ): Origin | undefined {
-    return this.evaluate(file, ref, this.empty, new Set()).find(
+    return this.evaluate(file, ref, this.empty, this.emptySeen).find(
       (value): value is Origin =>
         !value.pending &&
         value.kind !== "closure" &&
@@ -82,12 +159,52 @@ export class DatabaseOrigins {
     );
   }
 
+  private valueKey(value: Value): string {
+    const flags = `${value.conditional ? 1 : 0}${value.pending ? 1 : 0}`;
+    if (value.kind === "closure")
+      return `c${flags}\0${this.id(value.ref)}\0${value.file}\0${this.paramsIdentity(value.params)}`;
+    if (value.kind === "namespace") return `n${flags}\0${value.file}\0${value.specifier}`;
+    return `o${flags}\0${value.kind}\0${value.source}\0${value.name}\0${value.steps.join("\0")}`;
+  }
+
+  private distinct(values: Value[]): Value[] {
+    if (values.length < 2) return values;
+    const seen = new Set<string>();
+    const out: Value[] = [];
+    for (const value of values) {
+      const key = this.valueKey(value);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(value);
+    }
+    return out.length === values.length ? values : out;
+  }
+
   private evaluate(
     file: string,
     ref: DatabaseRef,
     params: Params,
     seen: Set<string | DatabaseRef>,
   ): Value[] {
+    if (!this.memoEnabled) return this.distinct(this.evaluateOnce(file, ref, params, seen));
+    const key = `${file}\0${this.id(ref)}\0${this.paramsIdentity(params)}`;
+    const hit = this.memo.get(key);
+    if (hit) return hit;
+    if (this.working.has(key)) return [];
+    this.working.add(key);
+    const result = this.distinct(this.evaluateOnce(file, ref, params, seen));
+    this.working.delete(key);
+    this.memo.set(key, result);
+    return result;
+  }
+
+  private evaluateOnce(
+    file: string,
+    ref: DatabaseRef,
+    params: Params,
+    seen: Set<string | DatabaseRef>,
+  ): Value[] {
+    if (tracing) traceSteps++;
     if ("specifier" in ref) {
       if (ref.localTable)
         return [{ kind: "table", source: ref.localTable, name: ref.name, steps: [] }];
@@ -111,7 +228,7 @@ export class DatabaseOrigins {
         const key = `param:${file}:${ref.id}`;
         if (params.has(ref.id) || seen.has(key)) return [];
         const args = this.modules.get(file)?.databaseArguments.get(ref.id) ?? [];
-        const path = new Set(seen).add(key);
+        const path = this.withSeen(seen, key);
         const local = args.flatMap((arg) => this.evaluate(file, arg, this.empty, path));
         const remote = this.importedArguments.get(key) ?? [];
         return local.concat(
@@ -165,7 +282,7 @@ export class DatabaseOrigins {
             const key = `field:${this.id(base.ref)}:${ref.name}`;
             results =
               field && !seen.has(key)
-                ? this.evaluate(base.file, field, base.params, new Set(seen).add(key))
+                ? this.evaluate(base.file, field, base.params, this.withSeen(seen, key))
                 : [];
           } else if (
             ref.kind === "invoke" &&
@@ -173,17 +290,17 @@ export class DatabaseOrigins {
             base.ref.kind === "function" &&
             base.ref.result
           ) {
-            const nested = new Map(base.params);
-            for (const [index, parameter] of base.ref.params.entries()) {
-              const arg = ref.args[index];
-              nested.set(parameter, arg && { file, ref: arg, params });
-            }
+            const nested = this.bindParams(
+              base.params,
+              base.ref.params.map((parameter, index) => {
+                const arg = ref.args[index];
+                return [parameter, arg ? { file, ref: arg, params } : undefined];
+              }),
+            );
             const key = `call:${this.id(ref)}:${this.id(base.ref)}`;
             if (seen.has(key)) return [];
-            seen.add(key);
-            results = this.evaluate(base.file, base.ref.result, nested, seen);
+            results = this.evaluate(base.file, base.ref.result, nested, this.withSeen(seen, key));
             if (base.ref.async) results = results.map((v) => ({ ...v, pending: true }));
-            seen.delete(key);
           } else results = [];
           return base.conditional
             ? results.map((v) => ({ ...v, conditional: true as const }))
@@ -224,7 +341,7 @@ export class DatabaseOrigins {
         result.callee,
         next,
         base.params,
-        new Set(seen).add(base.ref),
+        this.withSeen(seen, base.ref),
       );
       return matches.map((v) => ({ ...v, conditional: true as const }));
     });
@@ -270,7 +387,7 @@ export class DatabaseOrigins {
     if (cached) return cached;
     const mod = this.modules.get(file);
     if (!mod) return [];
-    const path = new Set(seen).add(key);
+    const path = this.withSeen(seen, key);
     const local = mod.databaseExports.get(name);
     const named = mod.reExports.find((r) => r.exportedName === name);
     let origin: Value[] = [];

@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { databaseTraceSteps, startDatabaseTraceCount } from "../src/database-client.js";
 import { analyzeRepository } from "../src/index.js";
 
 async function analyze(files: Record<string, string>) {
@@ -371,6 +372,32 @@ it.each([
       symbols: ["parcel.findMany"],
     },
   ]);
+});
+
+it("keeps both clients when one helper is called with each, and does not retrace the helper per call", async () => {
+  const calls = Array.from({ length: 8 }, (_, level) => {
+    if (level === 0) return "function f0(db) { db.parcel.findMany(); db.parcel.findFirst(); }";
+    return `function f${level}(db) { f${level - 1}(db); f${level - 1}(db); }`;
+  }).join("\n");
+  const sites = "const a = new PrismaClient();\nconst b = new PrismaClient();\nf7(a);\nf7(b);";
+  startDatabaseTraceCount();
+  const result = await analyze({
+    "use.ts": `${clientImport}\n${calls}\n${sites}`,
+  });
+  const steps = databaseTraceSteps();
+  expect(result.links).toEqual([
+    {
+      source: "file:use.ts",
+      target: "table:parcel",
+      confidence: "inferred",
+      symbols: ["parcel.findFirst", "parcel.findMany"],
+    },
+  ]);
+  expect(result.unlinked).toBe(0);
+  // Eight shared helpers, two calls at each level, two clients. Retracing every
+  // duplicated call walks 2^8 argument paths (2554 steps before sharing). One
+  // trace of each shared helper stays under that path count.
+  expect(steps).toBeLessThan(2 ** 8);
 });
 
 it.each([

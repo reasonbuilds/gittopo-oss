@@ -1298,6 +1298,81 @@ describe("client-to-server leaks need proof of server code", () => {
     );
   });
 
+  it("counts a likely query in full without calling either the direct or imported leak proven", () => {
+    const service = codeNode("lib/lookup.ts");
+    const graph = graphWith(
+      [clientNode, service],
+      [
+        edge(client, service.id, "import", ["lookup"]),
+        ...[client, service.id].map((source) =>
+          edge(source, "table:subscriptions", "db_query", ["subscription.findFirst"]),
+        ),
+      ],
+    );
+    const baseline = scoreRepoHealth(graph);
+    for (const link of graph.edges) {
+      if (link.source === client || link.source === service.id) link.confidence = "inferred";
+    }
+    const health = scoreRepoHealth(graph);
+    expect(health.metrics).toMatchObject({ clientToServerLeaks: 2, likelyClientToServerLeaks: 2 });
+    expect([health.score, health.grade, health.issues.map((i) => i.pointsDeducted)]).toEqual([
+      baseline.score,
+      baseline.grade,
+      baseline.issues.map((i) => i.pointsDeducted),
+    ]);
+    expect(health.summary).toMatch(/2 possible client-to-server boundary leaks/);
+    for (const issue of health.issues) {
+      expect(issue.likelyOnly).toBe(true);
+      expect(issue.title).toMatch(/possible/i);
+      expect(issue.summary).toMatch(/subscriptions.*likely, not proven/i);
+      expect(issue.summary).not.toMatch(/which is server code|puts that server code/);
+    }
+    for (const leak of detectClientToServerLeaks(graph)) {
+      expect(leak).toMatchObject({ likelyOnly: true, likelyTargetTables: ["subscriptions"] });
+      expect(leak.queryNote).toMatch(/subscriptions.*likely, not proven/i);
+    }
+  });
+
+  it.each([
+    ["query", /queries orders/],
+    ["same table", /proven query to subscriptions/],
+    ["server mark", /server-only/],
+    ["server client", /Prisma/],
+  ] as const)(
+    "keeps a proven leak when independent proof is a %s, without promoting its likely query",
+    (additionalProof, proof) => {
+      const service = codeNode("lib/lookup.ts", { serverOnly: additionalProof === "server mark" });
+      const certain = {
+        ...codeNode("schema.ts"),
+        id: "table:orders",
+        kind: "db_table" as const,
+        label: "orders",
+      };
+      const query = edge(service.id, "table:subscriptions", "db_query", ["subscription.findMany"]);
+      const graph = graphWith(
+        [clientNode, service, certain],
+        [
+          edge(client, service.id, "import", ["lookup"]),
+          { ...query, id: "likely-query", confidence: "inferred" },
+          ...(additionalProof === "query"
+            ? [edge(service.id, certain.id, "db_query", ["order.count"])]
+            : []),
+          ...(additionalProof === "same table" ? [query] : []),
+          ...(additionalProof === "server client"
+            ? [edge(service.id, "sdk:prisma", "sdk_call", ["PrismaClient"])]
+            : []),
+        ],
+      );
+      const [leak] = detectClientToServerLeaks(graph);
+      expect(leak?.likelyOnly).toBeUndefined();
+      expect(leak?.queryNote).toMatch(/subscriptions.*likely, not proven/i);
+      const health = scoreRepoHealth(graph);
+      expect(health.metrics.likelyClientToServerLeaks).toBeUndefined();
+      expect(health.issues[0]?.summary).toMatch(/subscriptions.*likely, not proven/i);
+      expect(health.issues[0]?.summary).toMatch(proof);
+    },
+  );
+
   it("reports a client file that uses a database client, directly or through a module", () => {
     const graph = graphWith(
       [

@@ -215,6 +215,153 @@ function makeSampleGraph(): GraphIR {
 }
 
 describe("generateFixPrompts and generateCompactAgentContext", () => {
+  it("asks for verification before a repair when only a likely query points to a leak", () => {
+    const graph = makeSampleGraph();
+    graph.edges = graph.edges.filter(
+      (edge) => edge.kind !== "db_query" && edge.kind !== "sdk_call",
+    );
+    graph.edges.push({
+      id: "likely-query",
+      source: "file:lib/billing.ts",
+      target: "table:invoices",
+      kind: "db_query",
+      confidence: "inferred",
+      symbols: ["invoice.count"],
+    });
+    const prompt = generateFixPrompts(graph).find((p) => p.category === "boundary_leak");
+    expect(prompt?.title).toMatch(/check|verify/i);
+    expect(prompt?.estimatedImpact).not.toMatch(/removes 1 client-to-server leak/i);
+    expect(prompt?.prompt).toMatch(/invoices.*likely, not proven/i);
+    expect(prompt?.prompt).toMatch(/if .*confirm/i);
+    expect(prompt?.prompt).not.toMatch(
+      /Fix the client-to-server boundary leak|is server code|pulls that server code/,
+    );
+
+    const context = generateCompactAgentContext(graph);
+    expect(
+      context.split("\n").find((line) => /server-only modules.*lib\/billing\.ts/i.test(line)),
+    ).toMatch(/likely, not proven/i);
+    expect(context.split("\n").find((line) => line.includes(" -> `lib/billing.ts`"))).toMatch(
+      /invoices.*likely, not proven/i,
+    );
+    expect(context).not.toContain("Active boundary leaks to fix:");
+  });
+
+  it("states what is proven when the same import also has a likely query", () => {
+    const graph = makeSampleGraph();
+    const likely = graph.edges.find((edge) => edge.target === "table:invoices");
+    if (!likely) throw new Error("Missing invoices query");
+    likely.confidence = "inferred";
+    const prompt = generateFixPrompts(graph).find((p) => p.category === "boundary_leak");
+    expect(prompt?.estimatedImpact).toMatch(/Removes 1 client-to-server leak/);
+    expect(prompt?.prompt).toMatch(/queries subscriptions/);
+    expect(prompt?.prompt).toMatch(/invoices.*likely, not proven/i);
+    const context = generateCompactAgentContext(graph);
+    expect(context.split("\n").find((line) => line.includes(" -> `lib/billing.ts`"))).toMatch(
+      /invoices.*likely, not proven/i,
+    );
+  });
+
+  it("qualifies a likely table next to its name wherever a high-impact module lists its tables", () => {
+    const graph = makeSampleGraph();
+    const query = graph.edges.find((edge) => edge.target === "table:invoices");
+    if (!query) throw new Error("Missing invoices query");
+    query.confidence = "inferred";
+    const hotspot = generateFixPrompts(graph).find((p) => p.category === "high_blast_radius");
+    const tablesLine = hotspot?.prompt.split("\n").find((line) => line.includes("Database tables"));
+    expect(tablesLine).toContain("`invoices` (Likely database query, not proven)");
+    expect(tablesLine).not.toMatch(/`subscriptions` \(.*likely/i);
+    const context = generateCompactAgentContext(graph);
+    expect(context.split("\n").find((line) => line.includes("Test affected callers"))).toMatch(
+      /invoices \(Likely database query, not proven\)/,
+    );
+  });
+
+  it("does not present another file's likely use as a proven caller when repairing a proven leak", () => {
+    const graph = makeSampleGraph();
+    const query = graph.edges.find((edge) => edge.target === "table:invoices");
+    if (!query) throw new Error("Missing invoices query");
+    query.confidence = "inferred";
+    graph.edges.push({
+      ...query,
+      id: "direct",
+      source: "file:app/checkout/page.tsx",
+      confidence: "deterministic",
+      symbols: ["invoice.count"],
+    });
+    const prompt = generateFixPrompts(graph).find((p) => p.issueId.endsWith("->invoices"));
+    const warning = prompt?.prompt.split("\n").find((line) => line.includes("lib/billing.ts"));
+    expect(warning).toMatch(/likely, not proven/i);
+    expect(warning).not.toContain("is also used by");
+  });
+
+  it("keeps the proven table import distinct from an unproven query to the same table", () => {
+    const graph = makeSampleGraph();
+    const source = "file:app/checkout/page.tsx";
+    const target = "table:invoices";
+    graph.edges.push(
+      {
+        id: "likely",
+        source,
+        target,
+        kind: "db_query",
+        confidence: "inferred",
+        symbols: ["invoice.count"],
+      },
+      {
+        id: "table-import",
+        source,
+        target,
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["invoices"],
+      },
+    );
+    const prompt = generateFixPrompts(graph).find((p) => p.issueId.endsWith("->invoices"));
+    expect(prompt?.title).not.toContain("Remove database call");
+    expect(prompt?.prompt).toMatch(/invoices.*likely, not proven/i);
+    expect(prompt?.prompt).not.toContain("puts that database call");
+    expect(prompt?.estimatedImpact).toMatch(/Removes 1 client-to-server leak/);
+  });
+
+  it("qualifies the query itself in a repair that lists several kinds of cross-feature links", () => {
+    const graph = makeSampleGraph();
+    const source = "file:app/checkout/page.tsx";
+    const target = "file:lib/cycle-a.ts";
+    const other = "file:lib/billing.ts";
+    graph.edges = [
+      { id: "likely", source, target, kind: "db_query", confidence: "inferred", symbols: [] },
+      {
+        id: "one",
+        source: target,
+        target: source,
+        kind: "route_call",
+        confidence: "inferred",
+        symbols: [],
+      },
+      {
+        id: "two",
+        source,
+        target: other,
+        kind: "import",
+        confidence: "deterministic",
+        symbols: [],
+      },
+      {
+        id: "three",
+        source: other,
+        target: source,
+        kind: "route_call",
+        confidence: "inferred",
+        symbols: [],
+      },
+    ];
+    const prompt = generateFixPrompts(graph).find((p) => p.category === "cross_domain_tangle");
+    expect(prompt?.prompt.split("\n").find((line) => line.includes("queries"))).toMatch(
+      /likely queries .*not proven/i,
+    );
+  });
+
   it("generates concrete, prioritized Claude Code, Codex, and MCP agent prompts citing exact files, symbols, and impact", () => {
     const graph = makeSampleGraph();
     const health = scoreRepoHealth(graph);

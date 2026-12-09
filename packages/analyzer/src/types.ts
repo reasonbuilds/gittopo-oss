@@ -72,13 +72,25 @@ export interface ParsedPrismaCall {
   line: number;
 }
 
-export interface DatabaseRef {
+export interface DatabasePath {
   specifier: string;
   name: string;
   steps: string[];
   conditional?: true;
   localTable?: string;
+  commonJS?: true;
 }
+
+export type DatabaseRef =
+  | DatabasePath
+  | { kind: "member"; object: DatabaseRef; name: string }
+  | { kind: "invoke"; callee: DatabaseRef; args: (DatabaseRef | undefined)[]; construct: boolean }
+  | { kind: "record"; fields: Map<string, DatabaseRef> }
+  | { kind: "function"; params: number[]; result?: DatabaseRef; async?: true }
+  | { kind: "await"; value: DatabaseRef }
+  | { kind: "parameter"; id: number }
+  | { kind: "choice"; values: DatabaseRef[] }
+  | { kind: "callback"; callee: DatabaseRef; index: number };
 
 export interface DrizzleForeignKeyRef {
   columnName: string;
@@ -118,7 +130,12 @@ export interface ParsedModule {
   fetchCalls: ParsedFetchCall[];
   envKeys: string[];
   prismaCalls: ParsedPrismaCall[];
+  rawDatabaseCalls: { client: DatabaseRef; library: "prisma" | "drizzle"; start: number }[];
   databaseExports: Map<string, DatabaseRef>;
+  commonJSValue?: DatabaseRef;
+  databaseArguments: Map<number, DatabaseRef[]>;
+  importedDatabaseCalls: Extract<DatabaseRef, { kind: "invoke" }>[];
+  parameterReceivers: Map<number, DatabaseRef>;
   drizzleCalls: {
     receiver?: DatabaseRef;
     table?: DatabaseRef;

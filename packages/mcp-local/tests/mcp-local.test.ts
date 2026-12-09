@@ -32,6 +32,40 @@ describe("@gittopo/mcp-local", () => {
     });
   });
 
+  it("qualifies likely database links in trace, blast, pull request impact and leak answers", () => {
+    const reader = "file:lib/billing.ts";
+    const table = "table:users";
+    const ir: GraphIR = {
+      ...fixtureIr,
+      nodes: fixtureIr.nodes
+        .filter((n) => n.id === reader || n.id === table)
+        .map((n) => (n.id === reader ? { ...n, directive: "use_client" } : n)),
+      edges: fixtureIr.edges
+        .filter((e) => e.source === reader && e.target === table)
+        .map((e) => ({ ...e, confidence: "inferred" })),
+    };
+    const ctx = { ir };
+    const blast = getBlastRadius(ctx, { targets: [reader] });
+    expect(blast.impactedTables).toEqual([
+      expect.objectContaining({
+        id: table,
+        queryNote: expect.stringMatching(/likely.*not proven/i),
+      }),
+    ]);
+    expect(blast).toMatchObject({ riskNote: expect.stringMatching(/likely/i) });
+    expect(tracePath(ctx, { from: reader, to: table }).hops).toEqual([
+      expect.objectContaining({ queryNote: expect.stringMatching(/likely.*not proven/i) }),
+    ]);
+    expect(checkBoundaryHealth(ctx).clientToServerLeaks).toEqual([
+      expect.objectContaining({ queryNote: expect.stringMatching(/likely/i) }),
+    ]);
+    for (const base of [{}, { base_ir: { ...ir, edges: [] } }]) {
+      const diff = getPrArchitectureDiff(ctx, { changed_files: ["lib/billing.ts"], ...base });
+      expect(diff.impactedSurfaces.tables.join(" ")).toMatch(/likely/i);
+      expect(diff).toMatchObject({ riskNote: expect.stringMatching(/likely/i) });
+    }
+  });
+
   it("get_architecture_overview projects L0, L1, and domain-focused L2 views with deep-links", () => {
     const l1 = getArchitectureOverview({ ir: fixtureIr, publicGitHub: true }, { zoom_level: "L1" });
 

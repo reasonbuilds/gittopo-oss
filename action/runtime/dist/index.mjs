@@ -178,6 +178,9 @@ function hasSensitiveName(filePath) {
 function compareLex2(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
+function describeQueryRisk(riskLevel, riskDependsOnLikelyQueries) {
+  return riskDependsOnLikelyQueries ? `The ${riskLevel} risk level depends on a likely database query that is not proven.` : `Likely database queries are not proven. Other evidence is enough for the ${riskLevel} risk level.`;
+}
 function computeBlastRadius(ir, options) {
   const includeUtilities = options.includeUtilities ?? false;
   const nodeMap = /* @__PURE__ */ new Map();
@@ -188,6 +191,8 @@ function computeBlastRadius(ir, options) {
   const changed = new Set(changedNodeIds);
   const forwardAdj = /* @__PURE__ */ new Map();
   const reverseAdj = /* @__PURE__ */ new Map();
+  const queryEdges = /* @__PURE__ */ new Map();
+  let hasLikelyQuery = false;
   for (const edge of ir.edges) {
     const srcNode = nodeMap.get(edge.source);
     const tgtNode = nodeMap.get(edge.target);
@@ -206,7 +211,46 @@ function computeBlastRadius(ir, options) {
     const rList = reverseAdj.get(edge.target) ?? [];
     rList.push(edge);
     reverseAdj.set(edge.target, rList);
+    if (edge.kind === "db_query" && tgtNode.kind === "db_table") {
+      queryEdges.set(edge.id, edge);
+      if (edge.confidence === "inferred")
+        hasLikelyQuery = true;
+    }
   }
+  const measure = (excluded) => measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
+  const result = measure();
+  if (!hasLikelyQuery || !result.impactedTables.length)
+    return result;
+  const links = [];
+  const likelyEdges = /* @__PURE__ */ new Set();
+  for (const edgeId of result.subgraphEdgeIds) {
+    const edge = queryEdges.get(edgeId);
+    if (!edge)
+      continue;
+    const likely = edge.confidence === "inferred";
+    if (likely)
+      likelyEdges.add(edgeId);
+    links.push({
+      edgeId,
+      sourceId: edge.source,
+      tableId: edge.target,
+      confidence: likely ? "likely" : "certain"
+    });
+  }
+  if (!likelyEdges.size)
+    return result;
+  const independent = measure(likelyEdges);
+  const independentTables = new Set(independent.impactedTables);
+  const riskDependsOnLikelyQueries = result.riskLevel !== independent.riskLevel;
+  result.tableQueryEvidence = {
+    links,
+    likelyOnlyTableIds: result.impactedTables.filter((id) => !independentTables.has(id)),
+    riskDependsOnLikelyQueries,
+    riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries)
+  };
+  return result;
+}
+function measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded) {
   const impactByNodeId = /* @__PURE__ */ Object.create(null);
   const subgraphEdgeIdSet = /* @__PURE__ */ new Set();
   for (const id of changedNodeIds) {
@@ -227,6 +271,8 @@ function computeBlastRadius(ir, options) {
         continue;
       }
       for (const edge of edges) {
+        if (excluded?.has(edge.id))
+          continue;
         subgraphEdgeIdSet.add(edge.id);
         const next = edge[endpoint];
         if (visited.has(next))
@@ -241,6 +287,8 @@ function computeBlastRadius(ir, options) {
         return void 0;
       for (const edges of frontier) {
         for (const edge of edges) {
+          if (excluded?.has(edge.id))
+            continue;
           if (!subgraphEdgeIdSet.has(edge.id))
             return { maxHops, truncated: true };
           const next = edge[endpoint];
@@ -4698,7 +4746,8 @@ var GraphStatsSchema = external_exports.object({
   totalFiles: external_exports.number().int().nonnegative(),
   totalNodes: external_exports.number().int().nonnegative(),
   totalEdges: external_exports.number().int().nonnegative(),
-  truncated: external_exports.boolean()
+  truncated: external_exports.boolean(),
+  droppedCodeFiles: external_exports.number().int().positive().safe().optional()
 }).strict();
 var GraphIRSchema = external_exports.object({
   schemaVersion: external_exports.enum(READABLE_GRAPH_IR_SCHEMA_VERSIONS),
@@ -4711,6 +4760,13 @@ var GraphIRSchema = external_exports.object({
   nodes: external_exports.array(GraphNodeSchema),
   edges: external_exports.array(GraphEdgeSchema)
 }).strict();
+function fileLimitNotice(ir, droppedCodeFiles = ir.stats.droppedCodeFiles) {
+  if (!ir.stats.truncated)
+    return void 0;
+  if (droppedCodeFiles === void 0)
+    return "File limit: code files were dropped, but this map does not record how many.";
+  return `File limit: ${droppedCodeFiles} code ${droppedCodeFiles === 1 ? "file" : "files"} dropped.`;
+}
 
 // ../packages/graph-ir/dist/utility-scorer.js
 var PROTECTED_KINDS = /* @__PURE__ */ new Set([
@@ -4856,6 +4912,9 @@ function parseGraphIR(input) {
     throw new GraphIRValidationError(`Invalid GraphIR v1 payload: ${parsed.error.message}`);
   }
   const ir = parsed.data;
+  if (!ir.stats.truncated && ir.stats.droppedCodeFiles !== void 0) {
+    throw new GraphIRValidationError("A complete map cannot have dropped code files");
+  }
   const nodeIds = /* @__PURE__ */ new Set();
   for (const node of ir.nodes) {
     if (nodeIds.has(node.id)) {
@@ -5369,77 +5428,206 @@ var DatabaseOrigins = class {
   resolver;
   generatedEntries;
   cache = /* @__PURE__ */ new Map();
+  empty = /* @__PURE__ */ new Map();
+  importedArguments = /* @__PURE__ */ new Map();
+  ids = /* @__PURE__ */ new WeakMap();
+  nextId = 0;
+  id(ref) {
+    const id = this.ids.get(ref) ?? this.nextId++;
+    this.ids.set(ref, id);
+    return id;
+  }
   constructor(modules, resolver, generatedEntries) {
     this.modules = modules;
     this.resolver = resolver;
     this.generatedEntries = generatedEntries;
   }
-  resolve(file, ref, seen = /* @__PURE__ */ new Set()) {
-    if (ref.localTable)
-      return {
-        kind: "table",
-        source: ref.localTable,
-        name: ref.name,
-        steps: ref.steps,
-        ...ref.conditional ? { conditional: true } : {}
-      };
-    const target = this.resolver.resolve(file, ref.specifier);
-    if (ref.name === "PrismaClient" && this.generatedEntries.size && this.resolver.isGeneratedEntry(file, ref.specifier, this.generatedEntries, target)) {
-      return {
-        kind: "package",
-        source: "@prisma/client",
-        name: ref.name,
-        steps: ref.steps,
-        ...ref.conditional ? { conditional: true } : {}
-      };
+  connectImportedCalls() {
+    for (const [file, mod] of this.modules) {
+      for (const call of mod.importedDatabaseCalls) {
+        const targets = this.evaluate(file, call.callee, this.empty, /* @__PURE__ */ new Set());
+        for (const target of targets) {
+          if (target.pending || target.kind !== "closure" || target.ref.kind !== "function" || target.file === file)
+            continue;
+          for (const [index, arg] of call.args.entries()) {
+            const id = target.ref.params[index];
+            if (id === void 0 || !arg)
+              continue;
+            const key = `param:${target.file}:${id}`;
+            const args = this.importedArguments.get(key) ?? [];
+            args.push({ file, ref: arg, params: this.empty });
+            this.importedArguments.set(key, args);
+          }
+        }
+      }
+    }
+    this.cache.clear();
+  }
+  resolve(file, ref, accept) {
+    return this.evaluate(file, ref, this.empty, /* @__PURE__ */ new Set()).find((value) => !value.pending && value.kind !== "closure" && value.kind !== "namespace" && (!accept || accept(value)));
+  }
+  evaluate(file, ref, params, seen) {
+    if ("specifier" in ref) {
+      if (ref.localTable)
+        return [{ kind: "table", source: ref.localTable, name: ref.name, steps: [] }];
+      if (ref.name === "*") {
+        if (ref.commonJS) {
+          const target = this.resolver.resolve(file, ref.specifier);
+          if (target.kind === "internal" && this.modules.get(target.filePath)?.commonJSValue)
+            return this.export(target.filePath, "default", seen);
+        }
+        return [{ kind: "namespace", file, specifier: ref.specifier }];
+      }
+      return this.import(file, ref.specifier, ref.name, seen);
+    }
+    switch (ref.kind) {
+      case "function":
+      case "record":
+        return [{ kind: "closure", ref, file, params }];
+      case "parameter": {
+        const argument = params.get(ref.id);
+        if (argument)
+          return this.evaluate(argument.file, argument.ref, argument.params, seen);
+        const key = `param:${file}:${ref.id}`;
+        if (params.has(ref.id) || seen.has(key))
+          return [];
+        const args = this.modules.get(file)?.databaseArguments.get(ref.id) ?? [];
+        const path10 = new Set(seen).add(key);
+        const local = args.flatMap((arg) => this.evaluate(file, arg, this.empty, path10));
+        const remote = this.importedArguments.get(key) ?? [];
+        return local.concat(remote.flatMap((arg) => this.evaluate(arg.file, arg.ref, arg.params, path10).map((v) => ({
+          ...v,
+          conditional: true
+        }))));
+      }
+      case "choice":
+        return ref.values.flatMap((item) => this.evaluate(file, item, params, seen).map((v) => ({
+          ...v,
+          conditional: true
+        })));
+      case "await":
+        return this.evaluate(file, ref.value, params, seen).map(({ pending: _pending, ...resolved }) => resolved);
+      case "callback":
+        return this.callback(file, ref.callee, ref.index, params, seen);
+      case "member":
+      case "invoke": {
+        const bases = this.evaluate(file, ref.kind === "member" ? ref.object : ref.callee, params, seen);
+        return bases.flatMap((base) => {
+          if (base.pending)
+            return [];
+          let results;
+          if (base.kind === "namespace") {
+            results = ref.kind === "member" ? this.import(base.file, base.specifier, ref.name, seen) : [];
+          } else if (base.kind !== "closure") {
+            results = [
+              {
+                ...base,
+                steps: [
+                  ...base.steps,
+                  ref.kind === "member" ? `.${ref.name}` : ref.construct ? "new" : "call"
+                ]
+              }
+            ];
+          } else if (ref.kind === "member" && base.ref.kind === "record") {
+            const field = base.ref.fields.get(ref.name);
+            const key = `field:${this.id(base.ref)}:${ref.name}`;
+            results = field && !seen.has(key) ? this.evaluate(base.file, field, base.params, new Set(seen).add(key)) : [];
+          } else if (ref.kind === "invoke" && !ref.construct && base.ref.kind === "function" && base.ref.result) {
+            const nested = new Map(base.params);
+            for (const [index, parameter] of base.ref.params.entries()) {
+              const arg = ref.args[index];
+              nested.set(parameter, arg && { file, ref: arg, params });
+            }
+            const key = `call:${this.id(ref)}:${this.id(base.ref)}`;
+            if (seen.has(key))
+              return [];
+            seen.add(key);
+            results = this.evaluate(base.file, base.ref.result, nested, seen);
+            if (base.ref.async)
+              results = results.map((v) => ({ ...v, pending: true }));
+            seen.delete(key);
+          } else
+            results = [];
+          return base.conditional ? results.map((v) => ({ ...v, conditional: true })) : results;
+        });
+      }
+    }
+  }
+  callback(file, callee, index, params, seen) {
+    return this.evaluate(file, callee, params, seen).flatMap((base) => {
+      if (base.pending)
+        return [];
+      if (base.kind === "package" && index === 0) {
+        const method = base.steps.at(-1);
+        const client = { ...base, steps: base.steps.slice(0, -1) };
+        if (method === ".$transaction" && isPrismaClient(client) || method === ".transaction" && isDrizzleClient(client))
+          return [client];
+      }
+      if (base.kind !== "closure" || base.ref.kind !== "function" || seen.has(base.ref))
+        return [];
+      const { result } = base.ref;
+      if (!result || !("kind" in result) || result.kind !== "invoke")
+        return [];
+      const parameter = base.ref.params[index];
+      const next = result.args.findIndex((arg) => arg && "kind" in arg && arg.kind === "parameter" && arg.id === parameter);
+      if (next < 0)
+        return [];
+      const matches = this.callback(base.file, result.callee, next, base.params, new Set(seen).add(base.ref));
+      return matches.map((v) => ({ ...v, conditional: true }));
+    });
+  }
+  import(file, specifier, name, seen) {
+    const target = this.resolver.resolve(file, specifier);
+    if (name === "PrismaClient" && this.generatedEntries.size && this.resolver.isGeneratedEntry(file, specifier, this.generatedEntries, target)) {
+      return [
+        {
+          kind: "package",
+          source: "@prisma/client",
+          name,
+          steps: []
+        }
+      ];
     }
     if (target.kind === "external")
-      return {
-        kind: "package",
-        source: ref.specifier,
-        name: ref.name,
-        steps: ref.steps,
-        ...ref.conditional ? { conditional: true } : {}
-      };
-    if (target.kind !== "internal")
-      return { kind: "unknown", source: file, name: ref.name, steps: ref.steps };
-    const origin = this.export(target.filePath, ref.name, seen);
-    if (!origin)
-      return void 0;
-    return {
-      ...origin,
-      steps: [...origin.steps, ...ref.steps],
-      ...ref.conditional ? { conditional: true } : {}
-    };
+      return [
+        {
+          kind: "package",
+          source: specifier,
+          name,
+          steps: []
+        }
+      ];
+    return target.kind === "internal" ? this.export(target.filePath, name, seen) : [];
   }
   export(file, name, seen) {
     const key = `${file}::${name}`;
     if (seen.has(key))
-      return void 0;
-    if (this.cache.has(key))
-      return this.cache.get(key);
+      return [];
+    const cached = this.cache.get(key);
+    if (cached)
+      return cached;
     const mod = this.modules.get(file);
     if (!mod)
-      return void 0;
+      return [];
     const path10 = new Set(seen).add(key);
     const local = mod.databaseExports.get(name);
     const named = mod.reExports.find((r) => r.exportedName === name);
-    let origin;
+    let origin = [];
     if (local)
-      origin = this.resolve(file, local, path10);
+      origin = this.evaluate(file, local, this.empty, path10);
     else if (named && !named.isType)
-      origin = this.resolve(file, { specifier: named.specifier, name: named.importedName, steps: [] }, path10);
+      origin = this.import(file, named.specifier, named.importedName, path10);
     else if (mod.definedExports.includes(name))
-      origin = { kind: "unknown", source: file, name, steps: [] };
+      origin = [{ kind: "unknown", source: file, name, steps: [] }];
     else if (!named && name !== "default") {
       const matches = mod.starExports.flatMap((star) => {
         if (star.isType || star.namespaceAlias)
           return [];
-        const found = this.resolve(file, { specifier: star.specifier, name, steps: [] }, path10);
-        return found ? [found] : [];
+        const found = this.import(file, star.specifier, name, path10);
+        return found.length ? [found] : [];
       });
       if (matches.length === 1)
-        origin = matches[0];
+        origin = matches[0] ?? [];
     }
     if (!seen.size)
       this.cache.set(key, origin);
@@ -5495,6 +5683,12 @@ function isDrizzleQuery(origin, operation) {
       return false;
   }
   return true;
+}
+function isDrizzleClient(origin) {
+  return isDrizzleQuery(origin, "insert");
+}
+function isDrizzleRelationalRoot(origin) {
+  return origin.steps.at(-1) === ".query" && isDrizzleClient({ ...origin, steps: origin.steps.slice(0, -1) });
 }
 
 // ../packages/analyzer/dist/prisma-extractor.js
@@ -6062,7 +6256,21 @@ function identifiers(pattern, visit) {
   }
 }
 function bind(scope, pattern, value) {
-  identifiers(pattern, (id) => scope.declarations.set(id.name, id === pattern ? value : null));
+  if (pattern.type === "ObjectPattern" && value) {
+    for (const property of pattern.properties) {
+      if (property.type === "RestElement")
+        bind(scope, property.argument, null);
+      else {
+        const key = propertyName(property);
+        bind(scope, property.value, key === void 0 ? null : { field: key, object: value });
+      }
+    }
+    return;
+  }
+  identifiers(pattern, (id) => scope.declarations.set(id.name, id === pattern && !scope.declarations.has(id.name) ? value : null));
+}
+function propertyName(prop) {
+  return memberName({ computed: prop.computed || prop.key.type === "Literal", property: prop.key });
 }
 function memberName(expr) {
   if (!expr.computed && expr.property.type === "Identifier")
@@ -6075,32 +6283,58 @@ var DatabaseBindings = class {
   tableValues = /* @__PURE__ */ new WeakMap();
   root = { declarations: /* @__PURE__ */ new Map(), functionScope: true };
   scopes = /* @__PURE__ */ new WeakMap();
+  returns = /* @__PURE__ */ new Map();
+  owner = /* @__PURE__ */ new WeakMap();
+  slots = /* @__PURE__ */ new Map();
+  mapEntries = /* @__PURE__ */ new Map();
+  mutatedFields = /* @__PURE__ */ new Map();
+  topLevelExports = /* @__PURE__ */ new Map();
+  memo = /* @__PURE__ */ new WeakMap();
+  callArguments = /* @__PURE__ */ new Map();
+  importedCalls = [];
   constructor(program) {
-    const callbacks = /* @__PURE__ */ new WeakMap();
-    const writes = /* @__PURE__ */ new Set();
-    const stack = [[program, this.root]];
+    const methods = /* @__PURE__ */ new WeakMap();
+    const writes = /* @__PURE__ */ new Map();
+    const calls = [];
+    const assignments = [];
+    const branches = [];
+    const fresh = /* @__PURE__ */ new Set();
+    const stack = [[program, this.root, void 0]];
     for (let entry = stack.pop(); entry; entry = stack.pop()) {
-      const [node, outer] = entry;
+      const [node, outer, enclosing] = entry;
       let scope = outer;
+      let fn = enclosing;
       if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
         if (node.type === "FunctionDeclaration" && node.id)
-          bind(outer, node.id, null);
+          bind(outer, node.id, node);
         scope = { parent: outer, declarations: /* @__PURE__ */ new Map(), functionScope: true };
+        fn = node;
+        if (node.type !== "ArrowFunctionExpression")
+          scope.declarations.set("this", methods.get(node) ?? null);
         if (node.id)
-          bind(scope, node.id, null);
+          bind(scope, node.id, node);
         for (const param of node.params)
-          bind(scope, param, null);
-        const receiver = callbacks.get(node);
-        if (receiver && node.params[0]?.type === "Identifier")
-          bind(scope, node.params[0], { transactionReceiver: receiver });
-      } else if (node.type === "CallExpression" && node.callee.type === "MemberExpression" && memberName(node.callee) === "$transaction" && node.arguments[0]) {
-        callbacks.set(node.arguments[0], node.callee.object);
+          bind(scope, param, { kind: "parameter", id: param.start });
+      } else if (node.type === "ReturnStatement" && fn && node.argument) {
+        const results = this.returns.get(fn) ?? [];
+        results.push(node.argument);
+        this.returns.set(fn, results);
+      } else if (node.type === "CallExpression") {
+        calls.push(node);
+      } else if (node.type === "IfStatement") {
+        branches.push(node);
       } else if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
+        const fields = { classFields: node, static: true };
         if (node.type === "ClassDeclaration" && node.id)
-          bind(outer, node.id, null);
+          bind(outer, node.id, fields);
         scope = { parent: outer, declarations: /* @__PURE__ */ new Map(), functionScope: false };
+        scope.declarations.set("this", null);
         if (node.id)
-          bind(scope, node.id, null);
+          bind(scope, node.id, fields);
+        for (const element of node.body.body) {
+          if (element.type === "MethodDefinition")
+            methods.set(element.value, { classFields: node, static: element.static });
+        }
       } else if (node.type === "BlockStatement" || node.type === "CatchClause" || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "SwitchStatement" || node.type === "StaticBlock" || node.type === "TSModuleBlock") {
         scope = {
           parent: outer,
@@ -6113,8 +6347,11 @@ var DatabaseBindings = class {
         let target = scope;
         while (node.kind === "var" && !target.functionScope && target.parent)
           target = target.parent;
-        for (const decl of node.declarations)
-          bind(target, decl.id, node.kind === "const" || node.kind === "let" ? decl.init : null);
+        for (const decl of node.declarations) {
+          bind(target, decl.id, decl.init);
+          if (!decl.init && node.kind === "let" && decl.id.type === "Identifier")
+            fresh.add(decl.id);
+        }
       } else if (node.type === "ImportDeclaration") {
         for (const spec of node.specifiers) {
           const name = spec.type === "ImportSpecifier" ? spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value : spec.type === "ImportNamespaceSpecifier" ? "*" : "default";
@@ -6125,57 +6362,309 @@ var DatabaseBindings = class {
         bind(scope, node.id, null);
       }
       this.scopes.set(node, scope);
+      if (fn)
+        this.owner.set(node, fn);
       if (node.type === "AssignmentExpression" || node.type === "UpdateExpression" || node.type === "ForOfStatement" || node.type === "ForInStatement") {
-        writes.add(node.type === "UpdateExpression" ? node.argument : node.left);
+        writes.set(node.type === "UpdateExpression" ? node.argument : node.left, node.type === "AssignmentExpression" && ["=", "??=", "||="].includes(node.operator) ? node.right : null);
+        if (node.type === "AssignmentExpression")
+          assignments.push(node);
       }
       for (const value of Object.values(node)) {
         if (Array.isArray(value)) {
           for (const child of value)
             if (child?.type)
-              stack.push([child, scope]);
+              stack.push([child, scope, fn]);
         } else if (value && typeof value === "object" && "type" in value)
-          stack.push([value, scope]);
+          stack.push([value, scope, fn]);
       }
     }
-    for (const target of writes) {
+    const assigned = /* @__PURE__ */ new Map();
+    for (const [target] of writes) {
       identifiers(target, (node) => {
-        for (let scope = this.scopes.get(node); scope; scope = scope.parent) {
-          if (!scope.declarations.has(node.name))
-            continue;
-          scope.declarations.set(node.name, null);
-          break;
-        }
+        const scope = this.declared(this.scopes.get(node), node.name) ?? this.root;
+        scope.declarations.set(node.name, null);
+        const names = assigned.get(scope) ?? /* @__PURE__ */ new Map();
+        const list = names.get(node.name) ?? [];
+        list.push(node);
+        names.set(node.name, list);
+        assigned.set(scope, names);
       });
     }
+    const freshNames = /* @__PURE__ */ new Map();
+    for (const id of fresh) {
+      if (id.type !== "Identifier")
+        continue;
+      const scope = this.declared(this.scopes.get(id), id.name);
+      if (!scope)
+        continue;
+      const names = freshNames.get(scope) ?? /* @__PURE__ */ new Set();
+      names.add(id.name);
+      freshNames.set(scope, names);
+    }
+    for (const branch of branches) {
+      const lastWrite = (body) => {
+        const stmt = body?.type === "BlockStatement" ? body.body.at(-1) : body;
+        const expr = stmt?.type === "ExpressionStatement" && stmt.expression;
+        return expr && expr.type === "AssignmentExpression" && expr.operator === "=" && expr.left.type === "Identifier" ? expr.left : void 0;
+      };
+      const a = lastWrite(branch.consequent);
+      const b = lastWrite(branch.alternate);
+      if (!a || !b || a.name !== b.name)
+        continue;
+      const scope = this.declared(this.scopes.get(a), a.name);
+      if (!scope || !freshNames.get(scope)?.has(a.name))
+        continue;
+      const all = assigned.get(scope)?.get(a.name);
+      if (all?.length === 2 && all.includes(a) && all.includes(b))
+        scope.declarations.set(a.name, { choices: [writes.get(a) ?? null, writes.get(b) ?? null] });
+    }
+    for (const call of calls) {
+      const fn = this.localFunction(call.callee);
+      if (!fn && call.arguments.length && (call.callee.type === "Identifier" || call.callee.type === "MemberExpression"))
+        this.importedCalls.push(call);
+      for (const [index, arg] of call.arguments.entries()) {
+        if (arg.type === "SpreadElement")
+          break;
+        const formal = fn?.params[index];
+        if (formal) {
+          const args = this.callArguments.get(formal.start) ?? [];
+          args.push({ choices: [arg] });
+          this.callArguments.set(formal.start, args);
+        }
+        const callback = this.localFunction(arg);
+        const param = callback?.params[0];
+        const scope = callback && this.scopes.get(callback);
+        if (!scope || param?.type !== "Identifier" || assigned.get(scope)?.has(param.name))
+          continue;
+        const value = { callbackOf: call.callee, index };
+        const sources = this.callArguments.get(param.start) ?? [];
+        sources.push(arg.type === "Identifier" ? { choices: [value] } : value);
+        this.callArguments.set(param.start, sources);
+      }
+    }
+    for (const [left, right] of writes) {
+      if (left.type !== "MemberExpression")
+        continue;
+      const id = this.identity(left.object);
+      if (id) {
+        const keys = this.mutatedFields.get(id) ?? /* @__PURE__ */ new Set();
+        keys.add(memberName(left));
+        this.mutatedFields.set(id, keys);
+      }
+      const slot = this.slot(left);
+      if (slot) {
+        const values = this.slots.get(slot) ?? [];
+        values.push(right);
+        this.slots.set(slot, values);
+      }
+    }
+    for (const call of calls) {
+      const [key, value] = call.arguments;
+      if (call.callee.type !== "MemberExpression" || memberName(call.callee) !== "set" || !key || !value || key.type === "SpreadElement" || value.type === "SpreadElement")
+        continue;
+      const slot = this.mapSlot(call.callee.object, key);
+      if (!slot)
+        continue;
+      const values = this.mapEntries.get(slot) ?? [];
+      values.push(value);
+      this.mapEntries.set(slot, values);
+    }
+    const top = new Set(program.body.flatMap((s) => s.type === "ExpressionStatement" ? [s.expression] : []));
+    for (const stmt of assignments) {
+      if (stmt.left.type !== "MemberExpression")
+        continue;
+      const base = stmt.left.object;
+      const unbound = (id, name2) => id.type === "Identifier" && id.name === name2 && !this.declared(this.scopes.get(id), name2);
+      const moduleExports = (expr) => expr.type === "MemberExpression" && unbound(expr.object, "module") && memberName(expr) === "exports";
+      const name = moduleExports(stmt.left) ? "*" : unbound(base, "exports") || moduleExports(base) ? memberName(stmt.left) : void 0;
+      if (name !== void 0)
+        this.topLevelExports.set(name, !this.topLevelExports.has(name) && top.has(stmt) && stmt.operator === "=" ? stmt.right : null);
+    }
   }
-  lookup(start, name) {
+  declared(start, name) {
     for (let scope = start; scope; scope = scope.parent) {
       if (scope.declarations.has(name))
-        return scope.declarations.get(name) ?? null;
+        return scope;
     }
-    return null;
+  }
+  binding(id) {
+    return this.declared(this.scopes.get(id), id.name)?.declarations.get(id.name) ?? null;
+  }
+  localFunction(node) {
+    let value = node;
+    const seen = /* @__PURE__ */ new Set();
+    while (value && "type" in value) {
+      if (value.type === "FunctionDeclaration" || value.type === "ArrowFunctionExpression" || value.type === "FunctionExpression")
+        return value;
+      if (value.type !== "Identifier" || seen.has(value))
+        break;
+      seen.add(value);
+      value = this.binding(value);
+    }
+  }
+  arguments() {
+    const args = /* @__PURE__ */ new Map();
+    for (const [id, expressions] of this.callArguments) {
+      const refs = expressions.flatMap((arg) => this.trace(arg) ?? []);
+      if (refs.length)
+        args.set(id, refs);
+    }
+    return args;
+  }
+  importedInvocations() {
+    return this.importedCalls.flatMap((call) => {
+      const callee = this.trace(call.callee);
+      let root = callee;
+      while (root && "kind" in root && root.kind === "member")
+        root = root.object;
+      if (!root || !("specifier" in root) || !root.specifier)
+        return [];
+      const ref = this.trace(call);
+      return ref && "kind" in ref && ref.kind === "invoke" && ref.args.some(Boolean) ? [ref] : [];
+    });
+  }
+  hasCallArgument(id) {
+    return this.callArguments.has(id);
   }
   exported(name) {
-    return this.trace(this.lookup(this.root, name));
+    return this.trace(this.root.declarations.get(name) ?? null);
+  }
+  commonJSExports() {
+    const exports = /* @__PURE__ */ new Map();
+    for (const [name, value] of this.topLevelExports) {
+      const ref = this.trace(value);
+      if (!ref)
+        continue;
+      if (name === "*") {
+        exports.set("default", ref);
+        if ("kind" in ref && ref.kind === "record")
+          for (const [key, field] of ref.fields)
+            exports.set(key, field);
+      } else if (!this.topLevelExports.has("*"))
+        exports.set(name, ref);
+    }
+    return exports;
+  }
+  commonJSValue() {
+    return this.trace(this.topLevelExports.get("*") ?? null);
+  }
+  identity(expr, seen = /* @__PURE__ */ new Set()) {
+    if (seen.has(expr))
+      return void 0;
+    seen.add(expr);
+    if (expr.type === "Literal")
+      return `literal:${JSON.stringify(expr.value, (_, v) => typeof v === "bigint" ? String(v) : v)}`;
+    if (expr.type === "Identifier" || expr.type === "ThisExpression") {
+      const name = expr.type === "ThisExpression" ? "this" : expr.name;
+      const scope = this.declared(this.scopes.get(expr), name);
+      if (!scope)
+        return `global:${name}`;
+      const binding = scope.declarations.get(name);
+      if (!binding)
+        return void 0;
+      if ("classFields" in binding)
+        return `class:${binding.classFields.start}:${binding.static}`;
+      if ("kind" in binding && binding.kind === "parameter")
+        return `param:${binding.id}`;
+      if ("type" in binding) {
+        if (binding.type === "Identifier" || binding.type === "TSAsExpression" || binding.type === "MemberExpression" || binding.type === "Literal")
+          return this.identity(binding, seen);
+        return `node:${binding.start}`;
+      }
+      return void 0;
+    }
+    if (expr.type === "TSAsExpression" || expr.type === "ParenthesizedExpression")
+      return this.identity(expr.expression, seen);
+    if (expr.type === "MemberExpression") {
+      const base = this.identity(expr.object, seen);
+      const name = memberName(expr);
+      const key = name === void 0 ? expr.property.type !== "PrivateIdentifier" && this.identity(expr.property, seen) : `literal:${JSON.stringify(name)}`;
+      return base && key ? `${base}[${key.length}:${key}]` : void 0;
+    }
+    return `node:${expr.start}`;
+  }
+  slot(member) {
+    const identity = this.identity(member);
+    return identity && JSON.stringify([this.owner.get(member)?.start, identity]);
+  }
+  mapSlot(receiver, key) {
+    const base = this.identity(receiver);
+    const index = this.identity(key);
+    const isMap = (value) => value && "type" in value && value.type === "NewExpression" && value.callee.type === "Identifier" && value.callee.name === "Map" && !this.declared(this.scopes.get(value.callee), "Map");
+    const values = receiver.type === "Identifier" ? [this.binding(receiver)] : receiver.type === "MemberExpression" ? this.slots.get(this.slot(receiver) ?? "") : void 0;
+    return base && index && values?.some(isMap) ? JSON.stringify([this.owner.get(key)?.start, base, index]) : void 0;
+  }
+  choices(values, visited) {
+    const matches = values.flatMap((v) => this.trace(v, visited) ?? []);
+    return matches.length ? { kind: "choice", values: matches } : void 0;
   }
   trace(value, visited = /* @__PURE__ */ new Set()) {
     if (!value)
       return void 0;
-    if ("specifier" in value)
-      return value;
-    if ("transactionReceiver" in value) {
-      const client = this.trace(value.transactionReceiver, visited);
-      return client && { ...client, steps: [...client.steps, "transactionClient"] };
+    if ("classFields" in value) {
+      const cls = value.classFields;
+      const mutated = this.mutatedFields.get(`class:${cls.start}:${value.static}`);
+      if (visited.has(cls) || mutated?.has(void 0))
+        return void 0;
+      const path10 = new Set(visited).add(cls);
+      const fields = /* @__PURE__ */ new Map();
+      for (const element of cls.body.body) {
+        if (element.type !== "PropertyDefinition" || element.static !== value.static)
+          continue;
+        const name = propertyName(element);
+        if (name === void 0) {
+          fields.clear();
+          continue;
+        }
+        const field = !mutated?.has(name) && element.value && this.trace(element.value, path10);
+        if (field)
+          fields.set(name, field);
+        else
+          fields.delete(name);
+      }
+      return fields.size ? { kind: "choice", values: [{ kind: "record", fields }] } : void 0;
     }
-    const table = this.tableValues.get(value);
+    if ("specifier" in value || !("type" in value) && "kind" in value)
+      return value;
+    if ("field" in value) {
+      const object = this.trace(value.object, visited);
+      return object && { kind: "member", object, name: value.field };
+    }
+    if ("choices" in value)
+      return this.choices(value.choices, visited);
+    if ("callbackOf" in value) {
+      const callee = this.trace(value.callbackOf, visited);
+      return callee && { kind: "callback", callee, index: value.index };
+    }
+    const table = value.type !== "FunctionDeclaration" && this.tableValues.get(value);
     if (table)
       return table;
     if (visited.has(value))
       return void 0;
+    const cached = this.memo.get(value);
+    if (cached)
+      return cached;
     visited.add(value);
+    const ref = this.expression(value, visited);
+    visited.delete(value);
+    if (ref)
+      this.memo.set(value, ref);
+    return ref;
+  }
+  expression(value, visited) {
     switch (value.type) {
       case "Identifier":
-        return this.trace(this.lookup(this.scopes.get(value), value.name), visited);
+        return this.trace(this.binding(value), visited);
+      case "ThisExpression":
+        return this.trace(this.declared(this.scopes.get(value), "this")?.declarations.get("this") ?? null, visited);
+      case "AwaitExpression": {
+        const expr = value.argument;
+        if (expr.type === "ImportExpression" && expr.source.type === "Literal" && typeof expr.source.value === "string")
+          return { specifier: expr.source.value, name: "*", steps: [] };
+        const result = this.trace(expr, visited);
+        return result && { kind: "await", value: result };
+      }
+      case "ChainExpression":
       case "ParenthesizedExpression":
       case "TSAsExpression":
       case "TSNonNullExpression":
@@ -6184,35 +6673,85 @@ var DatabaseBindings = class {
         return this.trace(value.expression, visited);
       case "MemberExpression": {
         const name = memberName(value);
-        const base = this.trace(value.object, visited);
-        if (!base || name === void 0)
+        const slot = this.slot(value);
+        const writes = slot && this.slots.get(slot);
+        if (writes)
+          return this.choices(writes, visited);
+        const object = this.trace(value.object, visited);
+        if (!object || name === void 0)
           return void 0;
-        return base.name === "*" && !base.steps.length ? { ...base, name } : { ...base, steps: [...base.steps, `.${name}`] };
+        return { kind: "member", object, name };
       }
       case "CallExpression":
       case "NewExpression": {
-        const base = this.trace(value.callee, visited);
-        if (!base)
+        if (value.type === "CallExpression") {
+          const first = value.arguments[0];
+          if (value.callee.type === "Identifier" && value.callee.name === "require" && !this.declared(this.scopes.get(value.callee), "require") && value.arguments.length === 1 && first?.type === "Literal" && typeof first.value === "string")
+            return { specifier: first.value, name: "*", steps: [], commonJS: true };
+          if (value.callee.type === "MemberExpression" && memberName(value.callee) === "get" && first && first.type !== "SpreadElement") {
+            const slot = this.mapSlot(value.callee.object, first);
+            const entries = slot && this.mapEntries.get(slot);
+            if (entries)
+              return this.choices(entries, visited);
+          }
+        }
+        const callee = this.trace(value.callee, visited);
+        if (!callee)
           return void 0;
-        const steps = [...base.steps];
-        if (value.type === "CallExpression" && steps.at(-1) === "factory")
-          steps.pop();
-        else
-          steps.push(value.type === "NewExpression" ? "new" : "call");
-        return { ...base, steps };
+        const args = [];
+        if (value.type === "CallExpression") {
+          for (const arg of value.arguments) {
+            if (arg.type === "SpreadElement")
+              break;
+            args.push(this.trace(arg, visited));
+          }
+        }
+        return { kind: "invoke", callee, args, construct: value.type === "NewExpression" };
       }
+      case "FunctionDeclaration":
+      case "FunctionExpression":
       case "ArrowFunctionExpression": {
-        if (value.async || value.body.type === "BlockStatement")
+        if (!value.body)
           return void 0;
-        const ref = this.trace(value.body, visited);
-        return ref && { ...ref, steps: [...ref.steps, "factory"] };
+        const params = value.params.map((p) => p.start);
+        if (value.generator)
+          return { kind: "function", params };
+        const returns = value.body.type === "BlockStatement" ? this.returns.get(value) ?? [] : [value.body];
+        const total = value.body.type !== "BlockStatement" || value.body.body.at(-1)?.type === "ReturnStatement";
+        const result = returns.length === 1 && total ? this.trace(returns[0] ?? null, visited) : this.choices(returns, visited);
+        return {
+          kind: "function",
+          params,
+          ...result ? { result } : {},
+          ...value.async ? { async: true } : {}
+        };
+      }
+      case "ObjectExpression": {
+        const fields = /* @__PURE__ */ new Map();
+        const mutated = this.mutatedFields.get(`node:${value.start}`);
+        if (mutated?.has(void 0))
+          return void 0;
+        for (const prop of value.properties) {
+          const name = prop.type === "Property" ? propertyName(prop) : void 0;
+          if (name === void 0 || prop.type !== "Property") {
+            fields.clear();
+            continue;
+          }
+          const field = prop.kind === "init" && !mutated?.has(name) && this.trace(prop.value, visited);
+          if (field)
+            fields.set(name, field);
+          else
+            fields.delete(name);
+        }
+        return fields.size ? { kind: "record", fields } : void 0;
       }
       case "LogicalExpression": {
         if (value.operator !== "??" && value.operator !== "||")
           return void 0;
-        const right = this.trace(value.right, visited);
-        return right && { ...right, conditional: true };
+        return this.choices([value.left, value.right], visited);
       }
+      case "ConditionalExpression":
+        return this.choices([value.consequent, value.alternate], visited);
     }
   }
 };
@@ -6227,15 +6766,43 @@ var HTTP_METHODS = /* @__PURE__ */ new Set([
   "HEAD",
   "OPTIONS"
 ]);
+var prismaRawQueries = /* @__PURE__ */ new Set([
+  "$queryRaw",
+  "$executeRaw",
+  "$queryRawUnsafe",
+  "$executeRawUnsafe",
+  "$queryRawTyped",
+  "$runCommandRaw"
+]);
+var drizzleRawQueries = /* @__PURE__ */ new Set(["execute", "run", "all", "get", "values"]);
 function tableDialect(ref) {
-  if (!ref || ref.conditional)
+  const direct = (value) => {
+    if ("specifier" in value)
+      return value;
+    if (value.kind !== "invoke" && value.kind !== "member")
+      return void 0;
+    const base = direct(value.kind === "invoke" ? value.callee : value.object);
+    if (!base)
+      return void 0;
+    if (value.kind === "member" && base.name === "*" && !base.steps.length)
+      return { ...base, name: value.name };
+    return {
+      ...base,
+      steps: [
+        ...base.steps,
+        value.kind === "member" ? `.${value.name}` : value.construct ? "new" : "call"
+      ]
+    };
+  };
+  const path10 = ref && direct(ref);
+  if (!path10 || path10.conditional)
     return void 0;
   for (const dialect of ["pg", "mysql", "sqlite", "singlestore"]) {
-    if (ref.specifier !== `drizzle-orm/${dialect}-core`)
+    if (path10.specifier !== `drizzle-orm/${dialect}-core`)
       continue;
-    if (ref.name === `${dialect}Table` && !ref.steps.length)
+    if (path10.name === `${dialect}Table` && !path10.steps.length)
       return dialect;
-    if (ref.name === `${dialect}Schema` && ref.steps.join("/") === "call/.table")
+    if (path10.name === `${dialect}Schema` && path10.steps.join("/") === "call/.table")
       return dialect;
   }
 }
@@ -6853,7 +7420,9 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
   const program = parsed.program;
   const mod = parsed.module;
   const bindings = new DatabaseBindings(program);
-  const databaseExports = /* @__PURE__ */ new Map();
+  const databaseExports = bindings.commonJSExports();
+  const commonJSValue = bindings.commonJSValue();
+  const parameterReceivers = /* @__PURE__ */ new Map();
   const exportedLocals = /* @__PURE__ */ new Map();
   for (const stmt of program.body) {
     if (stmt.type === "ExportDefaultDeclaration" && stmt.declaration.type !== "FunctionDeclaration" && stmt.declaration.type !== "ClassDeclaration" && stmt.declaration.type !== "TSInterfaceDeclaration") {
@@ -7010,6 +7579,18 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
   const fetchCalls = [];
   const envKeySet = /* @__PURE__ */ new Set();
   const prismaCalls = [];
+  const rawDatabaseCalls = [];
+  const recordRawQuery = (callee, start) => {
+    if (callee.type !== "MemberExpression")
+      return;
+    const method = memberName(callee);
+    const library = method && (prismaRawQueries.has(method) ? "prisma" : drizzleRawQueries.has(method) ? "drizzle" : void 0);
+    if (!library)
+      return;
+    const client = bindings.trace(callee.object);
+    if (client)
+      rawDatabaseCalls.push({ client, library, start });
+  };
   const tableArguments = [];
   const drizzleTables = [];
   const membersByObject = /* @__PURE__ */ new Map();
@@ -7047,7 +7628,11 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
         }
       }
     },
+    TaggedTemplateExpression(node) {
+      recordRawQuery(node.tag, node.start);
+    },
     CallExpression(call) {
+      recordRawQuery(call.callee, call.start);
       const isFetchCall = call.callee.type === "Identifier" && call.callee.name === "fetch" || call.callee.type === "MemberExpression" && !call.callee.computed && call.callee.property.type === "Identifier" && call.callee.property.name === "fetch";
       if (isFetchCall) {
         const firstArg = call.arguments[0];
@@ -7083,9 +7668,12 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
         const inner = unwrapExpression(call.callee.object);
         if (inner.type === "MemberExpression") {
           const client = bindings.trace(inner.object);
+          const unbound = client && "kind" in client && client.kind === "parameter" && !bindings.hasCallArgument(client.id);
+          if (client && unbound)
+            parameterReceivers.set(call.start, client);
           prismaCalls.push({
             start: call.start,
-            ...client ? { client } : {},
+            ...client && !unbound ? { client } : {},
             modelDelegate: memberName(inner) ?? "",
             operation,
             line: offsetToLine(lineStarts, call.start)
@@ -7225,7 +7813,12 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     fetchCalls,
     envKeys: [...envKeySet].sort(),
     prismaCalls,
+    rawDatabaseCalls,
     databaseExports,
+    ...commonJSValue ? { commonJSValue } : {},
+    databaseArguments: bindings.arguments(),
+    importedDatabaseCalls: bindings.importedInvocations(),
+    parameterReceivers,
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs
@@ -7372,7 +7965,10 @@ function mapInputKind(relPath) {
     return "prisma";
   return isSupportedCodeFile(relPath) ? "code" : void 0;
 }
-async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
+async function scanRepositoryFiles(rootDir, maxFiles) {
+  if (maxFiles !== void 0 && (!Number.isSafeInteger(maxFiles) || maxFiles < 0)) {
+    throw new Error("maxFiles must be a non-negative whole number");
+  }
   const resolvedRoot = path4.resolve(rootDir);
   const codeFiles = [];
   const prismaFiles = [];
@@ -7419,11 +8015,9 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
   packageJsonFiles.sort(compareLex4);
   babelConfigFiles.sort(compareLex4);
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
-  let truncated = false;
-  if (maxFiles > 0 && codeFiles.length > maxFiles) {
-    codeFiles.splice(maxFiles);
-    truncated = true;
-  }
+  const droppedCodeFiles = maxFiles === void 0 ? 0 : Math.max(0, codeFiles.length - maxFiles);
+  if (maxFiles !== void 0 && droppedCodeFiles > 0)
+    codeFiles.length = maxFiles;
   return {
     codeFiles,
     prismaFiles,
@@ -7431,7 +8025,8 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
     packageJsonFiles,
     babelConfigFiles,
     totalFilesDiscovered,
-    truncated
+    truncated: droppedCodeFiles > 0,
+    droppedCodeFiles
   };
 }
 
@@ -8570,7 +9165,7 @@ function buildEnvSummary(envKeys) {
   const joined = `${prefix}${safeKeys.join(", ")}`;
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
-async function analyzeRepository(options) {
+async function analyzeRepositoryWithCoverage(options) {
   const resolvedInput = path6.resolve(options.rootDir);
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
@@ -8762,16 +9357,25 @@ async function analyzeRepository(options) {
     }
   };
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
+  databaseOrigins.connectImportedCalls();
   let unlinkedDatabaseCalls = 0;
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
     const possible = /* @__PURE__ */ new Set();
     const linked = /* @__PURE__ */ new Set();
+    for (const call of mod.rawDatabaseCalls) {
+      if (databaseOrigins.resolve(filePath, call.client, call.library === "prisma" ? isPrismaClient : isDrizzleClient))
+        possible.add(call.start);
+    }
     for (const call of mod.prismaCalls) {
-      let origin = call.client && databaseOrigins.resolve(filePath, call.client);
+      const receiver = call.client ?? mod.parameterReceivers.get(call.start);
+      let origin = receiver && databaseOrigins.resolve(filePath, receiver, (candidate) => isPrismaClient(candidate) || isDrizzleRelationalRoot(candidate));
       let model = call.modelDelegate;
       if (call.delegate) {
-        const delegate = databaseOrigins.resolve(filePath, call.delegate);
+        const delegate = databaseOrigins.resolve(filePath, call.delegate, (candidate) => {
+          const base = { ...candidate, steps: candidate.steps.slice(0, -1) };
+          return isPrismaClient(base) || isDrizzleRelationalRoot(base);
+        });
         const member = delegate?.steps.at(-1);
         if (!delegate || !member?.startsWith("."))
           continue;
@@ -8780,7 +9384,7 @@ async function analyzeRepository(options) {
       }
       const client = isPrismaClient(origin);
       const table = prismaDelegateToTableId.get(model);
-      if (client || prismaDelegateToTableId.has(model))
+      if (client || origin && isDrizzleRelationalRoot(origin) || prismaDelegateToTableId.has(model))
         possible.add(call.start);
       if (client && table) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
@@ -8798,7 +9402,7 @@ async function analyzeRepository(options) {
       }
     }
     for (const call of mod.drizzleCalls) {
-      const receiver = call.receiver && databaseOrigins.resolve(filePath, call.receiver);
+      const receiver = call.receiver && databaseOrigins.resolve(filePath, call.receiver, (candidate) => isDrizzleQuery(candidate, call.operation));
       const table = call.table && databaseOrigins.resolve(filePath, call.table);
       const query = isDrizzleQuery(receiver, call.operation);
       if (query || table?.kind === "table")
@@ -9067,7 +9671,16 @@ async function analyzeRepository(options) {
   ir = canonicalizeGraphIR(ir);
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });
-  return validated;
+  return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles };
+}
+
+// ../packages/analyzer/dist/options.js
+function parseWholeNumber(value, option) {
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number)) {
+    throw new Error(`${option} must be a non-negative whole number`);
+  }
+  return number;
 }
 
 // ../packages/analyzer/dist/git-meta.js
@@ -9120,12 +9733,12 @@ import { execFileSync as execFileSync2 } from "node:child_process";
 import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
 import os from "node:os";
 import path7 from "node:path";
-function changedFileRisk(ir, changedFiles) {
+function changedFileImpact(ir, changedFiles) {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes.filter(
     (n) => paths.has(n.id) || n.filePath !== void 0 && paths.has(n.filePath.replace(/^\/+/, ""))
   ).map((n) => n.id);
-  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }).riskLevel : void 0;
+  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : void 0;
 }
 function git2(cwd, args, env) {
   return execFileSync2("git", args, {
@@ -9181,7 +9794,7 @@ async function scoreAncestor(options, base, removed, files) {
     await mkdir(snapshot);
     git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
     git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path7.sep, "/")}/`], env);
-    const graph = await analyzeRepository({
+    const { ir: graph, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
       rootDir: snapshot,
       owner: options.owner,
       name: options.name,
@@ -9189,9 +9802,14 @@ async function scoreAncestor(options, base, removed, files) {
       ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
-    const ancestorRisk = changedFileRisk(graph, [...removed, ...files]);
+    const impact = changedFileImpact(graph, [...removed, ...files]);
+    const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     return {
-      ...ancestorRisk ? { ancestorRisk } : {},
+      ...impact && { ancestorRisk: impact.riskLevel },
+      ...impact?.tableQueryEvidence && {
+        ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries
+      },
+      ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
     };
   } finally {
@@ -9415,13 +10033,24 @@ var DEFAULT_API_URL = "https://gittopo.com";
 var DEFAULT_WEB_URL = "https://gittopo.com";
 var UPLOAD_TIMEOUT_MS = 6e4;
 var UploadResponseSchema = external_exports.object({ ok: external_exports.literal(true) });
+var MAP_TOO_LARGE_MESSAGE = "GitTopo upload failed with HTTP 413: the map is too large to upload. To upload a smaller map, set the max-files input to the number of code files you want to keep.";
+function isSizeRefusal(text) {
+  try {
+    const body = JSON.parse(text);
+    return typeof body?.error === "string" && Object.keys(body).length === 1 && /^(?:Payload|Decompressed payload) exceeds maximum size of \d+ bytes$/.test(body.error);
+  } catch {
+    return false;
+  }
+}
 var ActionUploadError = class extends Error {
-  constructor(message, retryable = false) {
+  constructor(message, retryable = false, tooLarge = false) {
     super(message);
     this.retryable = retryable;
+    this.tooLarge = tooLarge;
     this.name = "ActionUploadError";
   }
   retryable;
+  tooLarge;
 };
 function safeMapUrl(value, webUrl) {
   if (/[\r\n\u0085\u2028\u2029]/u.test(value) || !URL.canParse(value)) return void 0;
@@ -9457,16 +10086,17 @@ function prepareUploadPayload(payload) {
     gzipped
   };
 }
-function computeActionRiskLevel(ir, options) {
-  if (options.pullRequest) {
-    if ("warning" in options.pullRequest) return "unknown";
-    const levels = [
-      options.pullRequest.ancestorRisk,
-      changedFileRisk(ir, options.pullRequest.files)
-    ];
-    return levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : levels.includes("low") ? "low" : "unknown";
-  }
-  return options.changedFiles ? changedFileRisk(ir, options.changedFiles) ?? "unknown" : "unknown";
+function computeActionRisk(ir, options) {
+  const pr = options.pullRequest;
+  if (pr && "warning" in pr) return { riskLevel: "unknown" };
+  const changed = pr?.files ?? options.changedFiles;
+  const current = changed && changedFileImpact(ir, changed);
+  const levels = [pr?.ancestorRisk, current?.riskLevel];
+  const riskLevel = levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : levels.includes("low") ? "low" : "unknown";
+  if (riskLevel === "unknown" || !current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === void 0)
+    return { riskLevel };
+  const depends = (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) && (current?.riskLevel !== riskLevel || current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
+  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
 }
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
@@ -9478,6 +10108,8 @@ function renderActionStepSummary(params) {
     `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\`${params.localOnly ? " (local checkout)" : ` @ \`${ir.repo.commitSha.slice(0, 12)}\``}`,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
+    ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
+    ...outputs.queryRiskNote ? [outputs.queryRiskNote] : [],
     ...params.riskNote ? [
       `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
     ] : [],
@@ -9503,12 +10135,23 @@ function renderActionStepSummary(params) {
   lines.push("");
   return lines.join("\n");
 }
+var BASE_PREFIX = "Pull request base: ";
+function collectFileLimitNotices(head, base) {
+  if (head && base && head === base) {
+    return [`${head} The pull request base was cut the same way.`];
+  }
+  return [head, base ? `${BASE_PREFIX}${base}` : void 0].filter(
+    (notice) => notice !== void 0
+  );
+}
 function formatGitHubOutputs(outputs) {
   return [
     `node-count=${outputs.nodeCount}`,
     `edge-count=${outputs.edgeCount}`,
     `cycle-count=${outputs.cycleCount}`,
     `risk-level=${outputs.riskLevel}`,
+    ...outputs.droppedCodeFiles > 0 ? [`dropped-files=${outputs.droppedCodeFiles}`] : [],
+    ...outputs.baseDroppedCodeFiles ? [`base-dropped-files=${outputs.baseDroppedCodeFiles}`] : [],
     ""
   ].join("\n");
 }
@@ -9557,7 +10200,11 @@ async function uploadMap(options, prepared, apiUrl) {
         );
       }
       if (!response.ok) {
-        const reason = serverReason(await readResponseText(response, signal), [
+        const text = await readResponseText(response, signal);
+        if (response.status === 413 && isSizeRefusal(text)) {
+          throw new ActionUploadError(MAP_TOO_LARGE_MESSAGE, false, true);
+        }
+        const reason = serverReason(text, [
           oidcToken,
           options.oidcRequestToken ?? "",
           options.workspaceToken ?? ""
@@ -9594,7 +10241,7 @@ async function runZeroTrustAction(options) {
   const redact = options.redact ?? false;
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
-  const analyzed = await analyzeRepository({
+  const { ir: analyzed, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: path8.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
@@ -9603,11 +10250,17 @@ async function runZeroTrustAction(options) {
     ...options.ref !== void 0 ? { ref: options.ref } : {},
     ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
   });
+  const baseLimit = options.pullRequest && "files" in options.pullRequest ? options.pullRequest.ancestorFileLimit : void 0;
+  const fileLimitNotices = collectFileLimitNotices(
+    fileLimitNotice(analyzed, droppedCodeFiles),
+    baseLimit?.notice
+  );
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
-  const riskLevel = computeActionRiskLevel(analyzed, options);
+  const risk = computeActionRisk(analyzed, options);
+  const { riskLevel } = risk;
   const riskWarning = options.pullRequest && "warning" in options.pullRequest ? options.pullRequest.warning : riskLevel !== "unknown" ? void 0 : !options.pullRequest && !options.changedFiles ? "Risk is unknown because there is no pull request change list. Run on the pull_request event to score changes." : "Risk is unknown because none of the changed files matched the map.";
   let writtenOutFile;
   if (options.outFile && options.outFile.trim().length > 0) {
@@ -9625,7 +10278,9 @@ async function runZeroTrustAction(options) {
     nodeCount: prepared.ir.stats.totalNodes,
     edgeCount: prepared.ir.stats.totalEdges,
     cycleCount: cycles.cycles.length,
-    riskLevel,
+    ...risk,
+    droppedCodeFiles,
+    ...baseLimit ? { baseDroppedCodeFiles: baseLimit.droppedCodeFiles } : {},
     mapUrl: ""
   };
   if (options.githubOutputPath) {
@@ -9635,6 +10290,7 @@ async function runZeroTrustAction(options) {
   const uploadWarning = localOnly && !dryRun ? "Upload skipped. Use the default actions/checkout step on pull_request so the analyzed code matches the event commit." : void 0;
   let uploaded = false;
   let uploadFailure;
+  let mapTooLarge = false;
   if (!dryRun && !localOnly) {
     const defaultMap = safeMapUrl(
       buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
@@ -9647,6 +10303,7 @@ async function runZeroTrustAction(options) {
       uploaded = true;
     } catch (err) {
       uploadFailure = err instanceof Error ? err.message : "GitTopo upload failed.";
+      mapTooLarge = err instanceof ActionUploadError && err.tooLarge;
     }
   }
   if (outputs.mapUrl && options.githubOutputPath) {
@@ -9658,6 +10315,7 @@ async function runZeroTrustAction(options) {
   const riskNote = [
     riskWarning,
     uploadWarning,
+    mapTooLarge ? uploadFailure : void 0,
     ...unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`)
   ].filter(Boolean).join("\n");
   const stepSummary = renderActionStepSummary({
@@ -9670,6 +10328,7 @@ async function runZeroTrustAction(options) {
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
     localOnly,
+    fileLimitNotices,
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
@@ -9684,6 +10343,7 @@ async function runZeroTrustAction(options) {
     exitCode: failureReason ? 1 : 0,
     ...failureReason ? { failureReason } : {},
     warnings: [
+      ...fileLimitNotices,
       ...riskWarning ? [riskWarning] : [],
       ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
@@ -9702,10 +10362,13 @@ async function runZeroTrustAction(options) {
 }
 
 // src/main.ts
-function readInput(env, name, edges) {
+function readRawInput(env, name) {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
-  const raw = env[hyphenKey] ?? env[underscoreKey];
+  return env[hyphenKey] ?? env[underscoreKey];
+}
+function readInput(env, name, edges) {
+  const raw = readRawInput(env, name);
   if (raw === void 0) return void 0;
   const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : void 0;
@@ -9730,6 +10393,8 @@ function readActionOptionsFromEnv(env) {
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
   const workspaceToken = readWorkspaceToken(env);
+  const rawMaxFiles = readRawInput(env, "max-files");
+  const maxFiles = rawMaxFiles === void 0 || rawMaxFiles === "" ? void 0 : parseWholeNumber(rawMaxFiles, "max-files");
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
@@ -9756,6 +10421,7 @@ function readActionOptionsFromEnv(env) {
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...workspaceToken ? { workspaceToken } : {},
+    ...maxFiles !== void 0 ? { maxFiles } : {},
     ...defaultBranch ? { defaultBranch } : {},
     ...ref ? { ref } : {},
     ...oidcRequestUrl ? { oidcRequestUrl } : {},
@@ -9792,16 +10458,21 @@ var isEntrypoint = process.argv[1] !== void 0 && path9.resolve(process.argv[1]) 
 function escapeCommandData(message) {
   return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
+function formatSyncLine(result) {
+  const { nodeCount, edgeCount, cycleCount, riskLevel, droppedCodeFiles } = result.outputs;
+  const dropped = droppedCodeFiles > 0 ? ` dropped-files=${droppedCodeFiles}` : "";
+  return `GitTopo sync: nodes=${nodeCount} edges=${edgeCount} cycles=${cycleCount} risk=${riskLevel} uploaded=${result.uploaded}${dropped}`;
+}
 function annotate(level, message) {
   process.stderr.write(`::${level}::${escapeCommandData(message)}
 `);
 }
 if (isEntrypoint) {
   runMain().then((result) => {
-    process.stdout.write(
-      `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}
-`
-    );
+    process.stdout.write(`${formatSyncLine(result)}
+`);
+    if (result.outputs.queryRiskNote) process.stdout.write(`${result.outputs.queryRiskNote}
+`);
     for (const warning of result.warnings) {
       annotate("warning", warning);
     }
@@ -9818,6 +10489,7 @@ if (isEntrypoint) {
   });
 }
 export {
+  formatSyncLine,
   readActionOptionsFromEnv,
   runMain
 };

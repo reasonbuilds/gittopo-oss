@@ -16,12 +16,13 @@ export type PullRequestChanges = (
       files: string[];
       ancestorRisk?: RiskLevel;
       ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
+      ancestorRiskDependsOnLikelyQueries?: boolean;
       unmappedRemoved: string[];
     }
   | { warning: string }
 ) & { skipUpload?: true };
 
-export function changedFileRisk(ir: GraphIR, changedFiles: string[]): RiskLevel | undefined {
+export function changedFileImpact(ir: GraphIR, changedFiles: string[]) {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes
     .filter(
@@ -29,7 +30,7 @@ export function changedFileRisk(ir: GraphIR, changedFiles: string[]): RiskLevel 
         paths.has(n.id) || (n.filePath !== undefined && paths.has(n.filePath.replace(/^\/+/, ""))),
     )
     .map((n) => n.id);
-  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }).riskLevel : undefined;
+  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : undefined;
 }
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
@@ -103,10 +104,13 @@ async function scoreAncestor(
       ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
-    const ancestorRisk = changedFileRisk(graph, [...removed, ...files]);
+    const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     return {
-      ...(ancestorRisk ? { ancestorRisk } : {}),
+      ...(impact && { ancestorRisk: impact.riskLevel }),
+      ...(impact?.tableQueryEvidence && {
+        ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries,
+      }),
       ...(ancestorFileLimit
         ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
         : {}),

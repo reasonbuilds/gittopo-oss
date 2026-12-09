@@ -60,6 +60,38 @@ afterEach(async () => {
 });
 
 describe("@gittopo/cli", () => {
+  it("tells readers when the score, repair, context and change impact use a likely table link", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");
+    await writeFile(
+      path.join(dir, "storage.ts"),
+      `import { PrismaClient } from "@prisma/client"; export const db = globalThis.cached ?? new PrismaClient();`,
+    );
+    await writeFile(
+      path.join(dir, "query.ts"),
+      `import { db } from "./storage"; export const all = () => db.parcel.findMany();`,
+    );
+    await writeFile(
+      path.join(dir, "panel.ts"),
+      `"use client"; import { all } from "./query"; export const open = () => all();`,
+    );
+    const run = async (args: string[]) => {
+      const cap = createCaptureIO();
+      expect(await runCli(args, cap.io)).toBe(0);
+      return cap.stdout.join("\n");
+    };
+    const map = path.join(dir, "graph.json");
+    expect(await run(["analyze", dir, "--out", map])).toMatch(/likely/i);
+    const score = await run(["score", dir]);
+    expect(score.slice(score.indexOf("Issues"), score.indexOf("Refactoring Prompt"))).toMatch(
+      /likely/i,
+    );
+    expect(score.slice(score.indexOf("Refactoring Prompt"))).toMatch(/not proven/i);
+    expect(await run(["context", dir])).toMatch(/likely/i);
+    const blast = await run(["blast", map, "--changed", "query.ts"]);
+    expect(blast).toMatch(/risk[^\n]*likely|likely[^\n]*risk/i);
+    expect(blast).toMatch(/Impacted DB Tables:.*parcel.*likely/i);
+  });
   it("reports unlinked database calls without mixing the report into the map", async () => {
     const dir = await makeTempDir();
     await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");

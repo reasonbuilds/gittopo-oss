@@ -17,7 +17,13 @@ import {
 import manifest from "../package.json" with { type: "json" };
 import { BarrelSymbolResolver } from "./barrel-resolver.js";
 import { buildDomains, classifyCodeFile, matchApiRouteUrl } from "./classifier.js";
-import { DatabaseOrigins, isDrizzleQuery, isPrismaClient } from "./database-client.js";
+import {
+  DatabaseOrigins,
+  isDrizzleClient,
+  isDrizzleQuery,
+  isDrizzleRelationalRoot,
+  isPrismaClient,
+} from "./database-client.js";
 import { extractDrizzleSchemas } from "./drizzle-extractor.js";
 import { extractModuleInfo, tableDialect } from "./oxc-extractor.js";
 import { extractPrismaSchema } from "./prisma-extractor.js";
@@ -411,16 +417,37 @@ export async function analyzeRepositoryWithCoverage(
   // Step 8: Emit file -> file (with 2-pass barrel bypass!), file -> server_action,
   // file -> api_route (fetch), file -> db_table (Prisma & Drizzle), and file -> external_sdk edges
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
+  databaseOrigins.connectImportedCalls();
   let unlinkedDatabaseCalls = 0;
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
     const possible = new Set<number>();
     const linked = new Set<number>();
+    for (const call of mod.rawDatabaseCalls) {
+      if (
+        databaseOrigins.resolve(
+          filePath,
+          call.client,
+          call.library === "prisma" ? isPrismaClient : isDrizzleClient,
+        )
+      )
+        possible.add(call.start);
+    }
     for (const call of mod.prismaCalls) {
-      let origin = call.client && databaseOrigins.resolve(filePath, call.client);
+      const receiver = call.client ?? mod.parameterReceivers.get(call.start);
+      let origin =
+        receiver &&
+        databaseOrigins.resolve(
+          filePath,
+          receiver,
+          (candidate) => isPrismaClient(candidate) || isDrizzleRelationalRoot(candidate),
+        );
       let model = call.modelDelegate;
       if (call.delegate) {
-        const delegate = databaseOrigins.resolve(filePath, call.delegate);
+        const delegate = databaseOrigins.resolve(filePath, call.delegate, (candidate) => {
+          const base = { ...candidate, steps: candidate.steps.slice(0, -1) };
+          return isPrismaClient(base) || isDrizzleRelationalRoot(base);
+        });
         const member = delegate?.steps.at(-1);
         if (!delegate || !member?.startsWith(".")) continue;
         origin = { ...delegate, steps: delegate.steps.slice(0, -1) };
@@ -428,7 +455,12 @@ export async function analyzeRepositoryWithCoverage(
       }
       const client = isPrismaClient(origin);
       const table = prismaDelegateToTableId.get(model);
-      if (client || prismaDelegateToTableId.has(model)) possible.add(call.start);
+      if (
+        client ||
+        (origin && isDrizzleRelationalRoot(origin)) ||
+        prismaDelegateToTableId.has(model)
+      )
+        possible.add(call.start);
       if (client && table) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
         if (LIVE_SECRET_GUARD.test(symbol)) continue;
@@ -444,7 +476,11 @@ export async function analyzeRepositoryWithCoverage(
       }
     }
     for (const call of mod.drizzleCalls) {
-      const receiver = call.receiver && databaseOrigins.resolve(filePath, call.receiver);
+      const receiver =
+        call.receiver &&
+        databaseOrigins.resolve(filePath, call.receiver, (candidate) =>
+          isDrizzleQuery(candidate, call.operation),
+        );
       const table = call.table && databaseOrigins.resolve(filePath, call.table);
       const query = isDrizzleQuery(receiver, call.operation);
       if (query || table?.kind === "table") possible.add(call.start);

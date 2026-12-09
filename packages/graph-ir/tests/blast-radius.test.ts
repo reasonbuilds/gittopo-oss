@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   GRAPH_IR_SCHEMA_VERSION,
+  type GraphEdge,
   type GraphIR,
   computeBlastRadius,
   computePrArchitectureDiff,
+  describeQueryRisk,
+  describeTableQueryEvidence,
+  parseGraphIR,
 } from "../src/index.js";
 
 function makeCheckoutIR(): GraphIR {
@@ -348,5 +352,193 @@ describe("Blast-radius BFS and PR architecture diff", () => {
     expect(diff.newCrossDomainEdges.length).toBeGreaterThanOrEqual(2);
     expect(diff.blastRadius.riskLevel).toBe("high");
     expect(diff.shouldComment).toBe(true);
+  });
+});
+
+describe("database query evidence in change impact", () => {
+  function graph(tables: string[], files: string[], edges: GraphEdge[]): GraphIR {
+    return {
+      ...makeCheckoutIR(),
+      domains: [],
+      nodes: [
+        ...tables.map((id) => ({
+          id,
+          kind: "db_table" as const,
+          lane: "data" as const,
+          label: id,
+          exportedSymbols: [],
+        })),
+        ...files.map((id) => ({
+          id,
+          kind: "service" as const,
+          lane: "domain" as const,
+          label: id,
+          filePath: id,
+          exportedSymbols: [],
+        })),
+      ],
+      edges,
+      stats: {
+        totalFiles: files.length,
+        totalNodes: tables.length + files.length,
+        totalEdges: edges.length,
+        truncated: false,
+      },
+    };
+  }
+
+  function edge(
+    source: string,
+    target: string,
+    kind: GraphEdge["kind"],
+    confidence: GraphEdge["confidence"] = "deterministic",
+  ): GraphEdge {
+    return { id: `${source}->${target}`, source, target, kind, confidence, symbols: [] };
+  }
+
+  it("attributes a table, its related table, and high risk to the likely query that reaches them", () => {
+    const ir = graph(
+      ["orders", "items"],
+      ["read.ts"],
+      [edge("read.ts", "orders", "db_query", "inferred"), edge("orders", "items", "fk_relation")],
+    );
+    const blast = computeBlastRadius(ir, { changedNodeIds: ["read.ts"] });
+    expect(blast.impactedTables).toEqual(["items", "orders"]);
+    expect(blast.riskLevel).toBe("high");
+    expect(blast.tableQueryEvidence).toMatchObject({
+      links: [
+        { edgeId: "read.ts->orders", sourceId: "read.ts", tableId: "orders", confidence: "likely" },
+      ],
+      likelyOnlyTableIds: ["items", "orders"],
+      riskDependsOnLikelyQueries: true,
+      riskNote: expect.stringMatching(/depends on .*likely.*not proven/i),
+    });
+    expect(describeTableQueryEvidence(blast.tableQueryEvidence, "orders")).toBe(
+      "Likely database query, not proven",
+    );
+    expect(describeTableQueryEvidence(blast.tableQueryEvidence, "items")).toMatch(
+      /reached.*likely.*not proven/i,
+    );
+    expect(computePrArchitectureDiff(ir, ir, ["read.ts"]).blastRadius).toEqual(blast);
+  });
+
+  it("keeps both query sources when a longer certain path reaches the same table", () => {
+    const edges = [
+      edge("read.ts", "orders", "db_query", "inferred"),
+      edge("read.ts", "load.ts", "import"),
+      edge("load.ts", "orders", "db_query"),
+    ];
+    const ir = graph(["orders"], ["read.ts", "load.ts"], edges);
+    for (const order of [edges, [...edges].reverse()]) {
+      ir.edges = order;
+      const blast = computeBlastRadius(ir, { changedNodeIds: ["read.ts"] });
+      expect(blast.riskLevel).toBe("high");
+      expect(blast.tableQueryEvidence).toMatchObject({
+        links: [
+          {
+            edgeId: "load.ts->orders",
+            sourceId: "load.ts",
+            tableId: "orders",
+            confidence: "certain",
+          },
+          {
+            edgeId: "read.ts->orders",
+            sourceId: "read.ts",
+            tableId: "orders",
+            confidence: "likely",
+          },
+        ],
+        likelyOnlyTableIds: [],
+        riskDependsOnLikelyQueries: false,
+        riskNote: expect.stringMatching(/not proven.*other evidence/i),
+      });
+      expect(describeTableQueryEvidence(blast.tableQueryEvidence, "orders")).toBe(
+        "Includes a likely database query, not proven",
+      );
+    }
+    const shorter = computeBlastRadius(ir, { changedNodeIds: ["read.ts"], maxDownstreamHops: 1 });
+    expect(shorter.tableQueryEvidence?.links.map((link) => link.sourceId)).toEqual(["read.ts"]);
+    expect(shorter.tableQueryEvidence?.riskDependsOnLikelyQueries).toBe(true);
+  });
+
+  it("does not attribute the risk to a likely query when a table itself changed or another table is reached", () => {
+    const ir = graph(
+      ["orders", "items"],
+      ["read.ts", "load.ts"],
+      [edge("read.ts", "orders", "db_query", "inferred"), edge("load.ts", "items", "db_query")],
+    );
+    const upstream = computeBlastRadius(ir, { changedNodeIds: ["orders"] });
+    expect(upstream.tableQueryEvidence).toMatchObject({
+      links: [{ sourceId: "read.ts", confidence: "likely" }],
+      likelyOnlyTableIds: [],
+      riskDependsOnLikelyQueries: false,
+    });
+    expect(describeTableQueryEvidence(upstream.tableQueryEvidence, "orders")).toMatch(/includes/i);
+    const separate = computeBlastRadius(ir, { changedNodeIds: ["read.ts", "load.ts"] });
+    expect(separate.tableQueryEvidence?.likelyOnlyTableIds).toEqual(["orders"]);
+    expect(separate.tableQueryEvidence?.riskDependsOnLikelyQueries).toBe(false);
+    expect(describeTableQueryEvidence(separate.tableQueryEvidence, "items")).toBeUndefined();
+  });
+
+  it("keeps likely links visible without attributing risk from sensitive code or a new import loop to them", () => {
+    const ir = graph(
+      ["orders"],
+      ["auth.ts", "read.ts", "load.ts"],
+      [
+        edge("auth.ts", "orders", "db_query", "inferred"),
+        edge("read.ts", "orders", "db_query", "inferred"),
+        edge("load.ts", "read.ts", "import"),
+      ],
+    );
+    const base = computeBlastRadius(ir, { changedNodeIds: ["auth.ts"] });
+    expect(base.riskLevel).toBe("high");
+    expect(base.tableQueryEvidence?.likelyOnlyTableIds).toEqual(["orders"]);
+    expect(base.tableQueryEvidence?.riskDependsOnLikelyQueries).toBe(false);
+
+    const head = { ...ir, edges: [...ir.edges, edge("read.ts", "load.ts", "import")] };
+    expect(
+      computeBlastRadius(head, { changedNodeIds: ["read.ts"] }).tableQueryEvidence,
+    ).toMatchObject({ riskDependsOnLikelyQueries: true });
+    const diff = computePrArchitectureDiff(ir, head, ["read.ts"]);
+    expect(diff.introducedCycles).toEqual([["load.ts", "read.ts"]]);
+    expect(diff.blastRadius.riskLevel).toBe("high");
+    expect(diff.blastRadius.tableQueryEvidence).toMatchObject({
+      likelyOnlyTableIds: ["orders"],
+      riskDependsOnLikelyQueries: false,
+      riskNote: describeQueryRisk("high", false),
+    });
+  });
+
+  it("keeps earlier blast results unchanged for certain queries, unvisited likely queries, and inferred non-query links", () => {
+    const ir = graph(
+      ["orders", "items"],
+      ["read.ts", "load.ts"],
+      [edge("read.ts", "orders", "db_query"), edge("load.ts", "items", "db_query", "inferred")],
+    );
+    ir.edges.push(edge("read.ts", "load.ts", "route_call", "inferred"));
+    const previous = {
+      hopLimits: { downstream: { maxHops: 1, truncated: true } },
+      changedNodeIds: ["read.ts"],
+      impactByNodeId: {
+        "read.ts": { direction: "changed", hops: 0 },
+        "load.ts": { direction: "downstream", hops: 1 },
+        orders: { direction: "downstream", hops: 1 },
+      },
+      impactedRoutes: [],
+      impactedApiRoutes: [],
+      impactedTables: ["orders"],
+      impactedExternals: [],
+      crossedDomains: [],
+      subgraphNodeIds: ["load.ts", "orders", "read.ts"],
+      subgraphEdgeIds: ["read.ts->load.ts", "read.ts->orders"],
+      riskLevel: "high",
+    };
+    for (const schemaVersion of ["1.0.0", "1.1.0"] as const) {
+      const parsed = parseGraphIR({ ...ir, schemaVersion });
+      expect(
+        computeBlastRadius(parsed, { changedNodeIds: ["read.ts"], maxDownstreamHops: 1 }),
+      ).toEqual(previous);
+    }
+    expect(describeTableQueryEvidence(undefined, "orders")).toBeUndefined();
   });
 });

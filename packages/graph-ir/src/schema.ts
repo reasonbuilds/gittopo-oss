@@ -171,6 +171,13 @@ export interface NodeImpact {
   hops: number;
 }
 
+export interface TableQueryEvidence {
+  links: { edgeId: string; sourceId: string; tableId: string; confidence: "likely" | "certain" }[];
+  likelyOnlyTableIds: string[];
+  riskDependsOnLikelyQueries: boolean;
+  riskNote: string;
+}
+
 export interface BlastRadiusResult {
   hopLimits?: Partial<Record<"upstream" | "downstream", { maxHops: number; truncated: boolean }>>;
   changedNodeIds: string[];
@@ -178,6 +185,7 @@ export interface BlastRadiusResult {
   impactedRoutes: string[];
   impactedApiRoutes: string[];
   impactedTables: string[];
+  tableQueryEvidence?: TableQueryEvidence;
   impactedExternals: string[];
   crossedDomains: string[];
   subgraphNodeIds: string[];

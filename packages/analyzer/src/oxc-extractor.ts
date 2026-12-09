@@ -4,6 +4,7 @@ import { DatabaseBindings, memberName } from "./database-bindings.js";
 import { takesDrizzleTable } from "./database-client.js";
 import { normalizeTableId } from "./prisma-extractor.js";
 import type {
+  DatabasePath,
   DatabaseRef,
   DrizzleForeignKeyRef,
   ParsedDrizzleTable,
@@ -27,14 +28,40 @@ const HTTP_METHODS = new Set<HttpMethod>([
   "OPTIONS",
 ]);
 
+const prismaRawQueries = new Set([
+  "$queryRaw",
+  "$executeRaw",
+  "$queryRawUnsafe",
+  "$executeRawUnsafe",
+  "$queryRawTyped",
+  "$runCommandRaw",
+]);
+const drizzleRawQueries = new Set(["execute", "run", "all", "get", "values"]);
+
 export function tableDialect(
   ref: DatabaseRef | undefined,
 ): ParsedDrizzleTable["dialect"] | undefined {
-  if (!ref || ref.conditional) return undefined;
+  const direct = (value: DatabaseRef): DatabasePath | undefined => {
+    if ("specifier" in value) return value;
+    if (value.kind !== "invoke" && value.kind !== "member") return undefined;
+    const base = direct(value.kind === "invoke" ? value.callee : value.object);
+    if (!base) return undefined;
+    if (value.kind === "member" && base.name === "*" && !base.steps.length)
+      return { ...base, name: value.name };
+    return {
+      ...base,
+      steps: [
+        ...base.steps,
+        value.kind === "member" ? `.${value.name}` : value.construct ? "new" : "call",
+      ],
+    };
+  };
+  const path = ref && direct(ref);
+  if (!path || path.conditional) return undefined;
   for (const dialect of ["pg", "mysql", "sqlite", "singlestore"] as const) {
-    if (ref.specifier !== `drizzle-orm/${dialect}-core`) continue;
-    if (ref.name === `${dialect}Table` && !ref.steps.length) return dialect;
-    if (ref.name === `${dialect}Schema` && ref.steps.join("/") === "call/.table") return dialect;
+    if (path.specifier !== `drizzle-orm/${dialect}-core`) continue;
+    if (path.name === `${dialect}Table` && !path.steps.length) return dialect;
+    if (path.name === `${dialect}Schema` && path.steps.join("/") === "call/.table") return dialect;
   }
 }
 
@@ -218,6 +245,7 @@ interface AstHandlers {
   BlockStatement?: (node: Extract<Node, { type: "BlockStatement" }>) => void;
   MemberExpression?: (node: Extract<Node, { type: "MemberExpression" }>) => void;
   CallExpression?: (node: Extract<Node, { type: "CallExpression" }>) => void;
+  TaggedTemplateExpression?: (node: Extract<Node, { type: "TaggedTemplateExpression" }>) => void;
   VariableDeclarator?: (node: Extract<Node, { type: "VariableDeclarator" }>) => void;
   IfStatement?: (node: Extract<Node, { type: "IfStatement" }>) => void;
   ConditionalExpression?: (node: Extract<Node, { type: "ConditionalExpression" }>) => void;
@@ -819,7 +847,9 @@ export function extractModuleInfo(
   const program = parsed.program;
   const mod = parsed.module;
   const bindings = new DatabaseBindings(program);
-  const databaseExports = new Map<string, DatabaseRef>();
+  const databaseExports = bindings.commonJSExports();
+  const commonJSValue = bindings.commonJSValue();
+  const parameterReceivers = new Map<number, DatabaseRef>();
   const exportedLocals = new Map<string, string>();
   for (const stmt of program.body) {
     if (
@@ -1020,6 +1050,21 @@ export function extractModuleInfo(
   const fetchCalls: ParsedFetchCall[] = [];
   const envKeySet = new Set<string>();
   const prismaCalls: ParsedPrismaCall[] = [];
+  const rawDatabaseCalls: ParsedModule["rawDatabaseCalls"] = [];
+  const recordRawQuery = (callee: Expression, start: number) => {
+    if (callee.type !== "MemberExpression") return;
+    const method = memberName(callee);
+    const library =
+      method &&
+      (prismaRawQueries.has(method)
+        ? "prisma"
+        : drizzleRawQueries.has(method)
+          ? "drizzle"
+          : undefined);
+    if (!library) return;
+    const client = bindings.trace(callee.object);
+    if (client) rawDatabaseCalls.push({ client, library, start });
+  };
   const tableArguments: {
     receiver: Expression;
     argument: Expression;
@@ -1086,7 +1131,11 @@ export function extractModuleInfo(
         }
       }
     },
+    TaggedTemplateExpression(node) {
+      recordRawQuery(node.tag, node.start);
+    },
     CallExpression(call) {
+      recordRawQuery(call.callee, call.start);
       // 1. Detect fetch("/api/...") calls
       const isFetchCall =
         (call.callee.type === "Identifier" && call.callee.name === "fetch") ||
@@ -1133,9 +1182,15 @@ export function extractModuleInfo(
         const inner = unwrapExpression(call.callee.object);
         if (inner.type === "MemberExpression") {
           const client = bindings.trace(inner.object);
+          const unbound =
+            client &&
+            "kind" in client &&
+            client.kind === "parameter" &&
+            !bindings.hasCallArgument(client.id);
+          if (client && unbound) parameterReceivers.set(call.start, client);
           prismaCalls.push({
             start: call.start,
-            ...(client ? { client } : {}),
+            ...(client && !unbound ? { client } : {}),
             modelDelegate: memberName(inner) ?? "",
             operation,
             line: offsetToLine(lineStarts, call.start),
@@ -1284,7 +1339,12 @@ export function extractModuleInfo(
     fetchCalls,
     envKeys: [...envKeySet].sort(),
     prismaCalls,
+    rawDatabaseCalls,
     databaseExports,
+    ...(commonJSValue ? { commonJSValue } : {}),
+    databaseArguments: bindings.arguments(),
+    importedDatabaseCalls: bindings.importedInvocations(),
+    parameterReceivers,
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,

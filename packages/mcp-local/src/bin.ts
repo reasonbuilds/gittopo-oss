@@ -55,7 +55,8 @@ export function parseBinArgs(argv: string[]): ParsedBinOptions {
 async function loadToolContext(options: ParsedBinOptions) {
   if (options.irPath) {
     const raw = await readFile(path.resolve(options.irPath), "utf8");
-    return { ir: parseGraphIR(JSON.parse(raw)), publicGitHub: options.publicGitHub === true };
+    const ir = parseGraphIR(JSON.parse(raw));
+    return { ir, publicGitHub: options.publicGitHub === true && ir.repo.owner !== "local" };
   }
 
   const targetDir = path.resolve(options.dir ?? ".");

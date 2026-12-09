@@ -17,7 +17,7 @@ function git(cwd: string, ...args: string[]): string | undefined {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-    }).trimEnd();
+    }).replace(/\r?\n$/, "");
   } catch {
     return undefined;
   }
@@ -34,10 +34,18 @@ function parseRemote(address: string) {
   }
   if (!["ssh:", "git:", "https:", "http:"].includes(url.protocol)) return;
   const segments = url.pathname.split("/").filter(Boolean);
-  const name = segments.pop()?.replace(/\.git$/, "");
-  if (url.hostname === "dev.azure.com" && segments.at(-1) === "_git") segments.pop();
-  if (name && segments.length)
-    return { owner: segments.join("/"), name, remoteHost: url.hostname.toLowerCase() };
+  const name = segments.pop()?.replace(/\.git$/i, "");
+  const remoteHost = url.hostname.toLowerCase();
+  if (remoteHost === "dev.azure.com" && segments.at(-1) === "_git") segments.pop();
+  if (url.protocol === "ssh:" && remoteHost === "ssh.dev.azure.com" && segments[0] === "v3")
+    segments.shift();
+  if (name && segments.length) return { owner: segments.join("/"), name, remoteHost };
+}
+
+function branchName(value: unknown): string | undefined {
+  // https://git-scm.com/docs/git-check-ref-format#Documentation/git-check-ref-format.txt---branch
+  if (typeof value !== "string" || !value || value.startsWith("refs/")) return undefined;
+  return git(process.cwd(), "check-ref-format", "--branch", value) === value ? value : undefined;
 }
 
 function eventFacts(env: NodeJS.ProcessEnv, slug: string) {
@@ -46,10 +54,7 @@ function eventFacts(env: NodeJS.ProcessEnv, slug: string) {
     const { repository } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
     if (repository?.full_name?.toLowerCase() !== slug.toLowerCase()) return;
     return {
-      defaultBranch:
-        typeof repository.default_branch === "string"
-          ? repository.default_branch.trim()
-          : undefined,
+      defaultBranch: branchName(repository.default_branch),
       publicGitHub:
         typeof repository.visibility === "string" ? repository.visibility === "public" : undefined,
     };
@@ -80,7 +85,10 @@ export function detectRepoMetadata(targetDir: string, env = process.env): Detect
       ? eventFacts(env, `${remote.owner}/${remote.name}`)
       : undefined;
   const defaultBranch =
-    event?.defaultBranch || (head?.startsWith(prefix) ? head.slice(prefix.length) : undefined);
+    event?.defaultBranch ??
+    (head?.startsWith(prefix) && git(cwd, "show-ref", "--verify", "--quiet", head) !== undefined
+      ? head.slice(prefix.length)
+      : undefined);
   return {
     ...local,
     ...remote,
@@ -92,17 +100,15 @@ export function detectRepoMetadata(targetDir: string, env = process.env): Detect
   };
 }
 
-export function detectActionDefaultBranch(cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+export function detectActionDefaultBranch(env: NodeJS.ProcessEnv): string | undefined {
   const slug = env.GITHUB_REPOSITORY;
   if (!slug) return undefined;
-  const fromEvent = eventFacts(env, slug)?.defaultBranch;
-  if (fromEvent) return fromEvent;
-  const root = git(cwd, "rev-parse", "--show-toplevel");
-  if (!root) return undefined;
-  const meta = detectRepoMetadata(root, env);
-  return meta.remoteHost &&
-    meta.remoteHost === gitHubHost(env) &&
-    `${meta.owner}/${meta.name}`.toLowerCase() === slug.toLowerCase()
-    ? meta.defaultBranch
-    : undefined;
+  // For schedule only, GITHUB_REF is the default branch: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
+  if (env.GITHUB_EVENT_NAME === "schedule") {
+    const prefix = "refs/heads/";
+    return env.GITHUB_REF?.startsWith(prefix)
+      ? branchName(env.GITHUB_REF.slice(prefix.length))
+      : undefined;
+  }
+  return eventFacts(env, slug)?.defaultBranch;
 }

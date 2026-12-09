@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { analyzeRepository } from "@gittopo/analyzer";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -77,6 +78,32 @@ function expectInitializeReply(stdout: string): void {
 }
 
 describe("gittopo-mcp built file", () => {
+  it("keeps saved maps with the local owner marker unlinked, even with the public flag", async () => {
+    const folder = await mkdtemp(path.join(os.tmpdir(), "gittopo-local-"));
+    tempDirs.push(folder);
+    const ir = await analyzeRepository({
+      rootDir: folder,
+      owner: "local",
+      name: "folder",
+      commitSha: "0000000",
+    });
+    const file = path.join(folder, "map.json");
+    await writeFile(file, JSON.stringify(ir));
+    const request = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "get_architecture_overview", arguments: {} },
+    };
+    const { stdout, code } = await run(
+      process.execPath,
+      [DIST_BIN, "--ir", file, "--public-github"],
+      `${JSON.stringify(request)}\n`,
+    );
+    expect(code).toBe(0);
+    expect(JSON.parse(JSON.parse(stdout).result.content[0].text)).not.toHaveProperty("canvasUrl");
+  });
+
   it("does not link a local folder or label it with the parent repository", async () => {
     const parent = await mkdtemp(path.join(os.tmpdir(), "gittopo-repo-"));
     tempDirs.push(parent);

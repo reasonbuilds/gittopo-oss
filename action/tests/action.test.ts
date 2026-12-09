@@ -11,6 +11,7 @@ import {
   parseGraphIR,
 } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import manifest from "../package.json" with { type: "json" };
 import {
   OidcTokenError,
   prepareUploadPayload,
@@ -117,6 +118,7 @@ describe("@gittopo/action", () => {
     const oidcReq = requests[0];
     expect(oidcReq?.url).toContain("audience=https%3A%2F%2Fapi.gittopo.com");
     const oidcHeaders = new Headers(oidcReq?.init?.headers);
+    expect(oidcHeaders.get("user-agent")).toBe(`gittopo-action/${manifest.version}`);
     expect(oidcHeaders.get("authorization")).toBe("Bearer gh-actions-request-token");
 
     // Verify gzipped GraphIR upload
@@ -124,6 +126,7 @@ describe("@gittopo/action", () => {
     expect(uploadReq?.url).toBe("https://api.gittopo.com/v1/oidc/upload");
     expect(uploadReq?.init?.method).toBe("POST");
     const uploadHeaders = new Headers(uploadReq?.init?.headers);
+    expect(uploadHeaders.get("user-agent")).toBe(`gittopo-action/${manifest.version}`);
     expect(uploadHeaders.get("authorization")).toBe("Bearer signed.oidc.jwt.token");
     expect(uploadHeaders.get("content-encoding")).toBe("gzip");
     expect(uploadHeaders.get("content-type")).toBe("application/json");

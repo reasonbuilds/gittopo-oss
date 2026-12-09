@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   GRAPH_IR_SCHEMA_VERSION,
+  type GraphIR,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
   parseGraphIR,
 } from "../src/index.js";
 
-function makeValidIR() {
+function makeValidIR(): GraphIR {
   return {
     schemaVersion: GRAPH_IR_SCHEMA_VERSION,
     repo: {

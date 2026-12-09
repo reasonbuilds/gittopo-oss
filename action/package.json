@@ -1,8 +1,18 @@
 {
   "name": "@gittopo/action",
   "version": "0.1.0",
+  "private": true,
   "description": "Zero-trust MIT GitHub Action that parses private repos inside customer CI and uploads sanitized GraphIR metadata via GitHub OIDC.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reasonbuilds/gittopo-oss.git",
+    "directory": "action"
+  },
+  "homepage": "https://github.com/reasonbuilds/gittopo-oss#readme",
+  "bugs": { "url": "https://github.com/reasonbuilds/gittopo-oss/issues" },
+  "engines": { "node": ">=22.12.0" },
+  "publishConfig": { "access": "public" },
   "type": "module",
   "exports": {
     ".": {

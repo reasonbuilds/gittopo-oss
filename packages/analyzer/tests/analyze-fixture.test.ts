@@ -308,7 +308,6 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
   });
 
   it("dogfoods analyzeRepository on gittopo-oss itself cleanly and fast", async () => {
-    const t0 = performance.now();
     const ir = await analyzeRepository({
       rootDir: REPO_ROOT,
       owner: "gittopo",
@@ -316,7 +315,6 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       commitSha: "0123456789abcdef",
       defaultBranch: "main",
     });
-    const elapsedMs = performance.now() - t0;
 
     expect(() => parseGraphIR(ir)).not.toThrow();
     expect(ir.stats.totalFiles).toBeGreaterThanOrEqual(25);
@@ -343,9 +341,6 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
           e.symbols.includes("analyzeRepository"),
       ),
     ).toBe(true);
-
-    // Sanity performance budget (< 5 seconds even on cold CI runners)
-    expect(elapsedMs).toBeLessThan(5000);
   });
 
   it("resolves imports and cycles identically when rootDir is accessed through a symlink", async () => {

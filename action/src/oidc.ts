@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ACTION_USER_AGENT } from "./user-agent.js";
 
 export interface GitHubOidcTokenOptions {
   requestUrl: string;
@@ -46,7 +47,7 @@ export async function requestGitHubOidcToken(options: GitHubOidcTokenOptions): P
     headers: {
       Authorization: `Bearer ${requestToken}`,
       Accept: "application/json; api-version=2.0",
-      "User-Agent": "gittopo-action/0.1.0",
+      "User-Agent": ACTION_USER_AGENT,
     },
   });
 

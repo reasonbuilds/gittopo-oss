@@ -1,6 +1,7 @@
 {
   "name": "@gittopo/mcp-local",
   "version": "0.1.0",
+  "private": true,
   "description": "Zero-install local stdio MCP server exposing GitTopo deterministic architecture and blast-radius tools to AI coding agents.",
   "license": "MIT",
   "repository": {
@@ -11,7 +12,6 @@
   "homepage": "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/mcp-local#readme",
   "bugs": { "url": "https://github.com/reasonbuilds/gittopo-oss/issues" },
   "engines": { "node": ">=22.12.0" },
-  "publishConfig": { "access": "public" },
   "type": "module",
   "bin": {
     "gittopo-mcp": "./dist/bin.js"

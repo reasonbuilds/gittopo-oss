@@ -1,6 +1,7 @@
 {
   "name": "@gittopo/analyzer",
   "version": "0.1.0",
+  "private": true,
   "description": "Deterministic Oxc, Prisma, Drizzle, and SQL codebase analyzer producing GraphIR v1 payloads.",
   "license": "MIT",
   "repository": {
@@ -11,7 +12,6 @@
   "homepage": "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/analyzer#readme",
   "bugs": { "url": "https://github.com/reasonbuilds/gittopo-oss/issues" },
   "engines": { "node": ">=22.12.0" },
-  "publishConfig": { "access": "public" },
   "type": "module",
   "exports": {
     ".": {

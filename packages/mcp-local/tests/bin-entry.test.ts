@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { analyzeRepository } from "@gittopo/analyzer";
+import { nodeCommandFor } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -34,9 +36,14 @@ interface RunResult {
   code: number | null;
 }
 
-function run(command: string, args: string[], stdin: string | null): Promise<RunResult> {
+function run(
+  command: string,
+  args: string[],
+  stdin: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -74,7 +81,7 @@ const INITIALIZE_REQUEST = `${JSON.stringify({
 function expectInitializeReply(stdout: string): void {
   const reply = JSON.parse(stdout.split("\n")[0] ?? "");
   expect(reply.id).toBe(1);
-  expect(reply.result.serverInfo.name).toBe("@gittopo/mcp-local");
+  expect(reply.result.serverInfo.name).toBe("gittopo");
 }
 
 describe("gittopo-mcp built file", () => {
@@ -152,9 +159,30 @@ describe("gittopo-mcp built file", () => {
   it("prints the help text when started through a symbolic link with --help", async () => {
     const link = await makeLink();
     const result = await run(process.execPath, [link, "--help"], null);
-    expect(result.stderr).toContain("Usage: gittopo-mcp");
+    const own = nodeCommandFor(realpathSync(DIST_BIN), os.homedir(), process.platform);
+    expect(result.stderr).toContain(`Usage: ${own} [--dir <path>`);
     expect(result.code).toBe(0);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "prints a usage command that starts the server again when copied into a shell",
+    async () => {
+      for (const home of [os.homedir(), path.dirname(path.dirname(realpathSync(DIST_BIN)))]) {
+        const env = { ...process.env, HOME: home };
+        const first = await run(process.execPath, [DIST_BIN, "--help"], null, env);
+        const printed = first.stderr.match(/^Usage: (.*?) \[--dir/)?.[1] ?? "";
+        expect(printed.startsWith("node ")).toBe(true);
+        const copied = await run(
+          "sh",
+          ["-c", `${printed.replace(/^node /, `"${process.execPath}" `)} --help`],
+          null,
+          env,
+        );
+        expect(copied.stderr).toBe(first.stderr);
+        expect(copied.code).toBe(0);
+      }
+    },
+  );
 
   it("prints one line and exits with code 1 when the start fails", async () => {
     const link = await makeLink();

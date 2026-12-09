@@ -1,15 +1,31 @@
-# @gittopo/mcp-local
+# The GitTopo tool server (packages/mcp-local)
 
-Give an MCP client local tools for exploring a GitTopo map and tracing the effect of a change. Configure the client to launch the installed `gittopo-mcp` command over standard input and output.
+Give an MCP client local tools for exploring a GitTopo map and tracing the effect of a change. The server answers over standard input and output. GitTopo is not on npm yet, so you run it from a build of this repository. You need Node.js 22.12 or newer and git, in a bash or zsh shell.
+
+Build it once:
+
+```sh
+git clone --depth 1 https://github.com/reasonbuilds/gittopo-oss.git ~/gittopo-oss
+npx -y pnpm@12.26.0 --dir ~/gittopo-oss install --frozen-lockfile
+npx -y pnpm@12.26.0 --dir ~/gittopo-oss build
+```
+
+Then add it to Claude Code from the checkout you want to explore:
+
+```sh
+claude mcp add gittopo -- node ~/gittopo-oss/packages/mcp-local/dist/bin.js --dir .
+```
+
+For a client that reads a JSON config, start the server through `sh`, because a config file does not expand `~`:
 
 ```json
 {
-  "command": "gittopo-mcp",
-  "args": ["--dir", "/path/to/checkout"]
+  "command": "sh",
+  "args": ["-c", "exec node ~/gittopo-oss/packages/mcp-local/dist/bin.js --dir ."]
 }
 ```
 
-Replace the example path with your local checkout. To read a saved map instead, pass `--ir` followed by the path to the JSON file from `gittopo analyze`.
+To read a saved map instead, pass `--ir` followed by the path to the JSON file from `node ~/gittopo-oss/packages/cli/dist/cli.js analyze`. The [repository README](../../README.md#mcp-setup-for-coding-agents) shows the configs for other clients.
 
 A saved map with the `local` owner marker never gets a public map link. Use the checkout to confirm the origin if the actual GitHub account is named `local`.
 

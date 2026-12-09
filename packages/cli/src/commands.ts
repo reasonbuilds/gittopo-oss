@@ -1,8 +1,23 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  type FileHandle,
+  access,
+  mkdir,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { ANALYZER_VERSION, analyzeRepository } from "@gittopo/analyzer";
 import {
+  GITTOPO_CLI_COMMAND,
   type GraphIR,
   type GraphNode,
   assertZeroSourceCodeEgress,
@@ -18,23 +33,33 @@ import { detectRepoMetadata } from "./git-meta.js";
 export interface CliIO {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
+  /** The command that runs this CLI for the user, used in printed texts. */
+  command?: string;
 }
+
+const CONTEXT_START = "<!-- gittopo-context:start -->";
+const CONTEXT_END = "<!-- gittopo-context:end -->";
 
 const DEFAULT_IO: CliIO = {
   stdout: (line) => process.stdout.write(`${line}\n`),
   stderr: (line) => process.stderr.write(`${line}\n`),
 };
 
+function commandOf(io: CliIO): string {
+  return io.command ?? GITTOPO_CLI_COMMAND;
+}
+
 function printUsage(io: CliIO): void {
+  const command = commandOf(io);
   io.stdout(`GitTopo CLI v${ANALYZER_VERSION}
 
 Usage:
-  gittopo [--json] [--max-files n] [--fail-below n]
-  gittopo score [dir] [--json] [--max-files n] [--fail-below n]
-  gittopo context [dir] [--out path] [--max-files n]
-  gittopo analyze [dir] [--out path] [--owner o] [--name n] [--sha s] [--branch b] [--redact] [--dry-run] [--max-files n]
-  gittopo blast <graph.json> --changed <file1,file2> [--hops 3] [--downstream-hops 1] [--include-utilities] [--json]
-  gittopo check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
+  ${command} [--json] [--max-files n] [--fail-below n]
+  ${command} score [dir] [--json] [--max-files n] [--fail-below n]
+  ${command} context [dir] [--out path] [--max-files n]
+  ${command} analyze [dir] [--out path] [--owner o] [--name n] [--sha s] [--branch b] [--redact] [--dry-run] [--max-files n]
+  ${command} blast <graph.json> --changed <file1,file2> [--hops 3] [--downstream-hops 1] [--include-utilities] [--json]
+  ${command} check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
 
 Options:
   -h, --help      Show help
@@ -467,7 +492,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const elapsedMs = Date.now() - startedAt;
 
   const health = scoreRepoHealth(ir);
-  const fixPrompts = generateFixPrompts(ir, health);
+  const fixPrompts = generateFixPrompts(ir, health, { command: commandOf(io) });
 
   if (parsed.values.json) {
     io.stdout(
@@ -536,7 +561,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
 
     io.stdout("");
     io.stdout("Next Steps");
-    io.stdout("  Export CLAUDE.md rules:  npx gittopo context --out CLAUDE.md");
+    io.stdout(`  Export CLAUDE.md rules:  ${commandOf(io)} context --out CLAUDE.md`);
     io.stdout("  Interactive map:         https://gittopo.com");
   }
 
@@ -599,11 +624,272 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
     return 0;
   }
 
-  const outPath = path.resolve(outArg);
-  await mkdir(path.dirname(outPath), { recursive: true });
-  await writeFile(outPath, `${contextMarkdown}\n`, "utf8");
+  return writeContextFile(path.resolve(outArg), contextMarkdown, io);
+}
+
+function describeFileError(err: unknown, filePath: string, outcome: string): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "EISDIR") {
+    return `Error: ${filePath} is a folder. Pass a file after --out, for example --out ${path.join(filePath, "CLAUDE.md")}. ${outcome}`;
+  }
+  if (code === "ENOTDIR") {
+    return `Error: A part of ${path.dirname(filePath)} is a file, not a folder. Pass a path inside a folder after --out. ${outcome}`;
+  }
+  if (code === "ENOSPC" || code === "EDQUOT") {
+    return `Error: There is no space left to write ${filePath}. Free some disk space and run the command again, or pass another file after --out. ${outcome}`;
+  }
+  if (code === "EFBIG") {
+    return `Error: ${filePath} would grow past the largest file size allowed here. Pass another file after --out. ${outcome}`;
+  }
+  if (code === "ERR_FS_FILE_TOO_LARGE" || code === "ERR_STRING_TOO_LONG") {
+    return `Error: ${filePath} is too large for GitTopo to read. Pass another file after --out. ${outcome}`;
+  }
+  const detail = code ?? (err instanceof Error ? err.message : String(err));
+  return `Error: GitTopo could not use ${filePath} (${detail}). Pass another file after --out. ${outcome}`;
+}
+
+type DecodedText =
+  | { text: string }
+  | { problem: "not-utf8" | "nul" | "too-large"; error?: unknown };
+
+function decodeUtf8Text(bytes: Buffer): DecodedText {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ERR_ENCODING_INVALID_ENCODED_DATA"
+      ? { problem: "not-utf8" }
+      : { problem: "too-large", error: err };
+  }
+  return text.includes("\u0000") ? { problem: "nul" } : { text };
+}
+
+function isPermissionError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EACCES" || code === "EPERM" || code === "EROFS";
+}
+
+async function removeCreatedFolders(folder: string, firstCreated: string | undefined) {
+  if (firstCreated === undefined) return;
+  let current = folder;
+  while (current.length >= firstCreated.length) {
+    try {
+      await rmdir(current);
+    } catch {
+      return;
+    }
+    if (current === firstCreated) return;
+    current = path.dirname(current);
+  }
+}
+
+async function writeNewContextFile(
+  outPath: string,
+  section: string,
+  noAccess: string,
+): Promise<string | null> {
+  const nothing = "Nothing was written.";
+  const folder = path.dirname(outPath);
+  let firstCreated: string | undefined;
+  try {
+    firstCreated = await mkdir(folder, { recursive: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOTDIR") {
+      return `Error: A part of ${folder} is a file, not a folder. Pass a path inside a folder after --out. ${nothing}`;
+    }
+    return isPermissionError(err)
+      ? `${noAccess} ${nothing}`
+      : describeFileError(err, outPath, nothing);
+  }
+
+  let handle: FileHandle;
+  try {
+    handle = await open(outPath, "wx");
+  } catch (err) {
+    await removeCreatedFolders(folder, firstCreated);
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      return `Error: ${outPath} was created by another program while GitTopo was running. Run the command again. ${nothing}`;
+    }
+    return isPermissionError(err)
+      ? `${noAccess} ${nothing}`
+      : describeFileError(err, outPath, nothing);
+  }
+
+  try {
+    await handle.writeFile(`${section}\n`, "utf8");
+    await handle.close();
+    return null;
+  } catch (err) {
+    await handle.close().catch(() => {});
+    const removed = await rm(outPath).then(
+      () => true,
+      () => false,
+    );
+    if (!removed) {
+      const detail = (err as NodeJS.ErrnoException).code ?? String(err);
+      return `Error: GitTopo could not finish writing ${outPath} (${detail}) and could not remove the unfinished file. Delete ${outPath}, then run the command again.`;
+    }
+    await removeCreatedFolders(folder, firstCreated);
+    return isPermissionError(err)
+      ? `${noAccess} ${nothing}`
+      : describeFileError(err, outPath, nothing);
+  }
+}
+
+async function appendContextSection(
+  outPath: string,
+  addition: string,
+  originalSize: number,
+  noAccess: string,
+  notChanged: string,
+): Promise<string | null> {
+  let handle: FileHandle;
+  try {
+    handle = await open(outPath, "a");
+  } catch (err) {
+    return isPermissionError(err)
+      ? `${noAccess} ${notChanged}`
+      : describeFileError(err, outPath, notChanged);
+  }
+  try {
+    await handle.appendFile(addition, "utf8");
+    await handle.close();
+    return null;
+  } catch (err) {
+    const restored = await handle.truncate(originalSize).then(
+      () => true,
+      () => false,
+    );
+    await handle.close().catch(() => {});
+    if (!restored) {
+      const detail = (err as NodeJS.ErrnoException).code ?? String(err);
+      return `Error: GitTopo could not finish writing ${outPath} (${detail}), and the end of the file may now hold part of the GitTopo section. Delete everything from the ${CONTEXT_START} line to the end of the file, then run the command again.`;
+    }
+    return isPermissionError(err)
+      ? `${noAccess} ${notChanged}`
+      : describeFileError(err, outPath, notChanged);
+  }
+}
+
+async function writeContextFile(
+  outPath: string,
+  contextMarkdown: string,
+  io: CliIO,
+): Promise<number> {
+  const section = `${CONTEXT_START}\n${contextMarkdown}\n${CONTEXT_END}`;
   const lineCount = contextMarkdown.split("\n").length;
-  io.stdout(`Wrote compact architecture context (${lineCount} lines) to ${outPath}`);
+  const notChanged = "The file was not changed.";
+  const noAccess = `Error: GitTopo may not write ${outPath}. Give your user write access to it and its folder, or pass another file after --out.`;
+
+  let bytes: Buffer | null;
+  try {
+    bytes = await readFile(outPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      io.stderr(
+        isPermissionError(err)
+          ? `Error: GitTopo may not read ${outPath}. Give your user read and write access to it, or pass another file after --out. ${notChanged}`
+          : describeFileError(err, outPath, notChanged),
+      );
+      return 1;
+    }
+    bytes = null;
+  }
+
+  if (bytes === null) {
+    const link = await readlink(outPath).catch(() => null);
+    if (link !== null) {
+      io.stderr(
+        `Error: ${outPath} is a symbolic link to ${link}, which does not exist. Create ${link} first, or pass another file after --out. Nothing was written.`,
+      );
+      return 1;
+    }
+    const problem = await writeNewContextFile(outPath, section, noAccess);
+    if (problem !== null) {
+      io.stderr(problem);
+      return 1;
+    }
+    io.stdout(`Wrote compact architecture context (${lineCount} lines) to ${outPath}`);
+    return 0;
+  }
+
+  const decoded = decodeUtf8Text(bytes);
+  if ("problem" in decoded) {
+    if (decoded.problem === "too-large") {
+      io.stderr(describeFileError(decoded.error, outPath, notChanged));
+    } else if (decoded.problem === "nul") {
+      io.stderr(
+        `Error: ${outPath} holds a NUL character, which only binary files have, so GitTopo will not touch it. Remove the NUL characters, or pass another file after --out. ${notChanged}`,
+      );
+    } else {
+      io.stderr(
+        `Error: ${outPath} is not UTF-8 text, so GitTopo will not touch it. Save it as UTF-8, or pass another file after --out. ${notChanged}`,
+      );
+    }
+    return 1;
+  }
+  const existing = decoded.text;
+
+  const starts = existing.split(CONTEXT_START).length - 1;
+  const ends = existing.split(CONTEXT_END).length - 1;
+  const start = existing.indexOf(CONTEXT_START);
+  const end = existing.indexOf(CONTEXT_END);
+  const hasNoSection = starts === 0 && ends === 0;
+
+  if (!hasNoSection && (starts !== 1 || ends !== 1 || end < start)) {
+    io.stderr(
+      `Error: ${outPath} must hold one ${CONTEXT_START} line followed by one ${CONTEXT_END} line. Fix or remove them, then run the command again, or pass another file after --out. ${notChanged}`,
+    );
+    return 1;
+  }
+
+  try {
+    await access(outPath, constants.W_OK);
+  } catch {
+    io.stderr(`${noAccess} ${notChanged}`);
+    return 1;
+  }
+
+  if (hasNoSection) {
+    const separator = existing.length === 0 || existing.endsWith("\n") ? "\n" : "\n\n";
+    const problem = await appendContextSection(
+      outPath,
+      `${separator}${section}\n`,
+      bytes.length,
+      noAccess,
+      notChanged,
+    );
+    if (problem !== null) {
+      io.stderr(problem);
+      return 1;
+    }
+    io.stdout(
+      `Added the GitTopo section (${lineCount} lines) to the end of ${outPath}. The text that was already there is unchanged.`,
+    );
+    return 0;
+  }
+
+  const updated = existing.slice(0, start) + section + existing.slice(end + CONTEXT_END.length);
+  const target = await realpath(outPath);
+  const temporary = `${target}.gittopo-${process.pid}.tmp`;
+  try {
+    const { mode } = await stat(target);
+    await writeFile(temporary, updated, { encoding: "utf8", mode, flag: "wx" });
+    await rename(temporary, target);
+  } catch (err) {
+    await rm(temporary, { force: true }).catch(() => {});
+    io.stderr(
+      isPermissionError(err)
+        ? `${noAccess} ${notChanged}`
+        : describeFileError(err, outPath, notChanged),
+    );
+    return 1;
+  }
+  io.stdout(
+    `Updated the GitTopo section (${lineCount} lines) in ${outPath}. Everything outside the section is as GitTopo read it.`,
+  );
   return 0;
 }
 
@@ -648,6 +934,6 @@ export async function runCli(argv: string[], io: CliIO = DEFAULT_IO): Promise<nu
     return runScoreCommand(argv, io);
   }
 
-  io.stderr(`Error: unknown command "${command}". Run "gittopo --help" for usage.`);
+  io.stderr(`Error: unknown command "${command}". Run "${commandOf(io)} --help" for usage.`);
   return 1;
 }

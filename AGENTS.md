@@ -12,9 +12,9 @@ Engineering guardrails for AI coding agents working in `gittopo-oss`.
   - `packages/analyzer` (`@gittopo/analyzer`, `packages/analyzer/src/index.ts`):
     - `analyzeRepository` (`src/analyze.ts`), `extractModuleInfo` (`src/oxc-extractor.ts`), `extractPrismaSchema` (`src/prisma-extractor.ts`), `extractDrizzleSchemas` (`src/drizzle-extractor.ts`), `extractSqlSchema` (`src/sql-extractor.ts`).
     - `redactGraphIR` (`src/redactor.ts`), `classifyCodeFile` & `formatDomainLabel` (`src/classifier.ts`), `BarrelSymbolResolver` (`src/barrel-resolver.ts`).
-  - `packages/cli` (`@gittopo/cli`, `packages/cli/src/cli.ts`, `src/index.ts`, bin `gittopo`):
+  - `packages/cli` (`@gittopo/cli`, `packages/cli/src/cli.ts`, `src/index.ts`, bin named gittopo):
     - `analyze`, `blast`, `check` commands (`src/commands.ts`), repo metadata detection (`src/git-meta.ts`).
-  - `packages/mcp-local` (`@gittopo/mcp-local`, `packages/mcp-local/src/bin.ts`, `src/index.ts`, bin `gittopo-mcp`):
+  - `packages/mcp-local` (`@gittopo/mcp-local`, `packages/mcp-local/src/bin.ts`, `src/index.ts`, bin named gittopo-mcp):
     - Stdio MCP server (`src/server.ts`) exposing `get_architecture_overview`, `get_blast_radius`, `trace_path`, `get_pr_architecture_diff`, and `check_boundary_health` (`src/tools.ts`, output capped at `MAX_TOOL_OUTPUT_CHARS = 7600`).
   - `action` (`@gittopo/action`, `action/src/main.ts`, `src/index.ts`, `action/action.yml`):
     - Zero-trust GitHub OIDC CI uploader (`src/runner.ts`, `src/oidc.ts`).
@@ -30,6 +30,7 @@ Run from repo root before committing (mirrors `.github/workflows/ci.yml`):
 - **Typecheck**: `pnpm typecheck` (`turbo run typecheck`)
 - **Test**: `pnpm test` (`turbo run test --concurrency=1`; `@gittopo/cli` runs `tsc -p tsconfig.json && vitest run`)
 - **Build**: `pnpm build` (`turbo run build`)
+- **Publish**: only `pnpm run release` from the root of a clean `main` checkout, as `PUBLISHING.md` describes. Never `npm publish` inside a package folder.
 
 ## Pure ESM Vercel Lambda Safety Contract
 

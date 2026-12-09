@@ -1,6 +1,7 @@
 {
   "name": "@gittopo/cli",
   "version": "0.1.0",
+  "private": true,
   "description": "Local CLI for GitTopo architecture mapping, blast-radius simulation, and circular dependency checks.",
   "license": "MIT",
   "repository": {
@@ -11,7 +12,6 @@
   "homepage": "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/cli#readme",
   "bugs": { "url": "https://github.com/reasonbuilds/gittopo-oss/issues" },
   "engines": { "node": ">=22.12.0" },
-  "publishConfig": { "access": "public" },
   "type": "module",
   "bin": {
     "gittopo": "./dist/cli.js"

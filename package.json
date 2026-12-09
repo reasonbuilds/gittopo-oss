@@ -14,10 +14,12 @@
     "typecheck": "turbo run typecheck && tsc -p tsconfig.tests.json",
     "test": "turbo run test --concurrency=1",
     "lint": "biome check .",
-    "lint:fix": "biome check --write ."
+    "lint:fix": "biome check --write .",
+    "release": "pnpm install --frozen-lockfile && pnpm build && pnpm test && bash scripts/test-packages.sh && node scripts/check-release.mjs && pnpm -r --filter gittopo --filter gittopo-mcp publish"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
+    "esbuild": "0.28.2",
     "turbo": "^2.5.0",
     "typescript": "^5.8.0",
     "vitest": "^3.1.0"

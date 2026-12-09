@@ -13,7 +13,7 @@ inputs:
   api-url:
     description: "GitTopo Cloud ingest API base URL."
     required: false
-    default: "https://api.gittopo.com"
+    default: "https://gittopo.com"
   web-url:
     description: "Base URL for links to the repository map."
     required: false
@@ -34,6 +34,10 @@ inputs:
     description: "Exit non-zero if circular dependencies are detected."
     required: false
     default: "false"
+  fail-on-upload-error:
+    description: "Fail the step if the upload fails. Set to false to warn and keep the local results."
+    required: false
+    default: "true"
   out-file:
     description: "Optional path to write the generated GraphIR artifact (.json or .json.gz)."
     required: false

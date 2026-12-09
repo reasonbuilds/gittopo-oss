@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -5,6 +7,7 @@ import {
   DEFAULT_WEB_URL,
   type ZeroTrustActionOptions,
   type ZeroTrustActionResult,
+  defaultAudience,
   runZeroTrustAction,
 } from "./runner.js";
 
@@ -29,7 +32,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const workingDirectory = readInput(env, "working-directory") ?? ".";
   const apiUrl = readInput(env, "api-url") ?? DEFAULT_API_URL;
   const webUrl = readInput(env, "web-url") ?? DEFAULT_WEB_URL;
-  const audience = readInput(env, "audience") ?? apiUrl;
+  const audience = readInput(env, "audience") ?? defaultAudience(apiUrl);
   const redact = parseBoolInput(readInput(env, "redact"), false);
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
@@ -60,6 +63,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     redact,
     dryRun,
     failOnCycles,
+    failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(ref ? { ref } : {}),
@@ -75,6 +79,33 @@ export async function runMain(
   fetchImpl?: typeof fetch,
 ): Promise<ZeroTrustActionResult> {
   const options = readActionOptionsFromEnv(env);
+  if (env.GITHUB_EVENT_NAME === "pull_request" || env.GITHUB_EVENT_NAME === "pull_request_target") {
+    if (!env.GITHUB_EVENT_PATH) throw new Error("Missing pull request event file.");
+    const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
+    const base = event?.pull_request?.base?.sha;
+    const head = event?.pull_request?.head?.sha;
+    if (![base, head].every((sha) => typeof sha === "string" && /^[a-f\d]{40}$/i.test(sha))) {
+      throw new Error("The pull request event is missing its base or head commit.");
+    }
+    try {
+      options.changedFiles = execFileSync(
+        "git",
+        ["diff", "--name-only", "-z", "--no-renames", "--relative", `${base}...${head}`, "--", "."],
+        {
+          cwd: options.workingDirectory,
+          encoding: "utf8",
+          maxBuffer: Number.POSITIVE_INFINITY,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      )
+        .split("\0")
+        .filter(Boolean);
+    } catch {
+      throw new Error(
+        "Cannot read the pull request changes. Set fetch-depth: 0 on the checkout step.",
+      );
+    }
+  }
   return runZeroTrustAction({
     ...options,
     ...(fetchImpl ? { fetchImpl } : {}),
@@ -90,6 +121,7 @@ if (isEntrypoint) {
       process.stdout.write(
         `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}\n`,
       );
+      if (result.warning) process.stderr.write(`::warning::${result.warning}\n`);
       if (!result.ok) {
         process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}\n`);
         process.exitCode = result.exitCode;

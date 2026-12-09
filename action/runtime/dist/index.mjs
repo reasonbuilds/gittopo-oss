@@ -5,6 +5,8 @@ var __export = (target, all) => {
 };
 
 // src/main.ts
+import { execFileSync } from "node:child_process";
+import { readFile as readFile3 } from "node:fs/promises";
 import path7 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
@@ -7677,12 +7679,13 @@ async function requestGitHubOidcToken(options) {
   try {
     targetUrl = new URL(requestUrl);
   } catch {
-    throw new OidcTokenError(`Invalid ACTIONS_ID_TOKEN_REQUEST_URL: "${requestUrl}"`);
+    throw new OidcTokenError("Invalid ACTIONS_ID_TOKEN_REQUEST_URL.");
   }
   targetUrl.searchParams.set("audience", audience);
   const fetchFn = options.fetchImpl ?? fetch;
   const response = await fetchFn(targetUrl.toString(), {
     method: "GET",
+    ...options.signal ? { signal: options.signal } : {},
     headers: {
       Authorization: `Bearer ${requestToken}`,
       Accept: "application/json; api-version=2.0",
@@ -7690,12 +7693,10 @@ async function requestGitHubOidcToken(options) {
     }
   });
   if (!response.ok) {
-    const errorText = await response.text().catch(() => "");
-    throw new OidcTokenError(
-      `GitHub OIDC token request failed with HTTP ${response.status}${errorText ? `: ${errorText.slice(0, 200)}` : ""}`
-    );
+    await response.body?.cancel();
+    throw new OidcTokenError(`GitHub OIDC token request failed with HTTP ${response.status}.`);
   }
-  const json = await response.json();
+  const json = await response.json().catch(() => null);
   const parsed = GitHubOidcResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new OidcTokenError("GitHub OIDC token endpoint returned an unexpected payload.");
@@ -7704,19 +7705,31 @@ async function requestGitHubOidcToken(options) {
 }
 
 // src/runner.ts
-var DEFAULT_API_URL = "https://api.gittopo.com";
+var DEFAULT_API_URL = "https://gittopo.com";
 var DEFAULT_WEB_URL = "https://gittopo.com";
-var UploadResponseSchema = external_exports.object({
-  mapUrl: external_exports.string().url().optional()
-}).passthrough();
+var UPLOAD_TIMEOUT_MS = 6e4;
+var UploadResponseSchema = external_exports.object({ ok: external_exports.literal(true), mapUrl: external_exports.unknown() });
 var ActionUploadError = class extends Error {
-  constructor(message) {
+  constructor(message, retryable = false) {
     super(message);
+    this.retryable = retryable;
     this.name = "ActionUploadError";
   }
+  retryable;
 };
+function safeMapUrl(value, webUrl) {
+  if (/[\r\n\u0085\u2028\u2029]/u.test(value) || !URL.canParse(value)) return void 0;
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.origin !== new URL(webUrl).origin || url.username || url.password) {
+    return void 0;
+  }
+  return url.href;
+}
 function normalizeUrl(url) {
   return url.replace(/\/+$/, "");
+}
+function defaultAudience(apiUrl) {
+  return normalizeUrl(apiUrl) === DEFAULT_API_URL ? "https://api.gittopo.com" : apiUrl;
 }
 function buildDefaultMapUrl(webUrl, owner, name, commitSha) {
   const base = normalizeUrl(webUrl);
@@ -7736,26 +7749,19 @@ function prepareUploadPayload(payload) {
   };
 }
 function computeActionRiskLevel(ir, cycleReport, changedFiles) {
-  if (cycleReport.hasCycles) {
-    return "high";
-  }
-  if (changedFiles && changedFiles.length > 0) {
-    const normalized = new Set(
-      changedFiles.map((f) => f.trim().replace(/^\.\//, "").replace(/^\/+/, ""))
-    );
+  if (changedFiles !== void 0) {
+    const normalized = new Set(changedFiles.map((f) => f.replace(/^\.\//, "").replace(/^\/+/, "")));
     const matchedIds = ir.nodes.filter(
       (n) => normalized.has(n.id) || n.filePath !== void 0 && normalized.has(n.filePath.replace(/^\/+/, ""))
     ).map((n) => n.id);
-    if (matchedIds.length > 0) {
-      return computeBlastRadius(ir, { changedNodeIds: matchedIds }).riskLevel;
-    }
+    return computeBlastRadius(ir, { changedNodeIds: matchedIds }).riskLevel;
   }
-  return "low";
+  return cycleReport.hasCycles ? "high" : "low";
 }
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
-  const statusLabel = failedCycleGate ? "FAILED (circular dependencies detected)" : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : "COMPLETE";
+  const statusLabel = failedCycleGate ? "FAILED (circular dependencies detected)" : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : "Upload failed";
   const lines = [
     "## GitTopo Zero-Trust Architecture Sync",
     "",
@@ -7764,7 +7770,8 @@ function renderActionStepSummary(params) {
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
-    `- **Interactive Map:** [Explore on GitTopo](${outputs.mapUrl})`,
+    ...outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : [],
+    ...!dryRun && !uploaded && failedCycleGate ? ["- Upload failed"] : [],
     "",
     "| Metric | Value |",
     "| --- | ---: |",
@@ -7789,14 +7796,62 @@ function formatGitHubOutputs(outputs) {
     `edge-count=${outputs.edgeCount}`,
     `cycle-count=${outputs.cycleCount}`,
     `risk-level=${outputs.riskLevel}`,
-    `map-url=${outputs.mapUrl}`,
     ""
   ].join("\n");
+}
+async function uploadMap(options, prepared, apiUrl, webUrl) {
+  const oidcToken = await requestGitHubOidcToken({
+    requestUrl: options.oidcRequestUrl ?? "",
+    requestToken: options.oidcRequestToken ?? "",
+    audience: options.audience ?? defaultAudience(apiUrl),
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    ...options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}
+  });
+  const fetchFn = options.fetchImpl ?? fetch;
+  for (let attempt = 0; ; attempt++) {
+    const signal = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+    try {
+      const response = await fetchFn(`${apiUrl}/v1/oidc/upload`, {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: `Bearer ${oidcToken}`,
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+          "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
+          "X-GitTopo-Repo": `${options.owner}/${options.name}`,
+          "X-GitTopo-Commit": options.commitSha,
+          "User-Agent": ACTION_USER_AGENT
+        },
+        body: new Uint8Array(prepared.gzipped)
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new ActionUploadError(
+          `GitTopo upload failed with HTTP ${response.status}.`,
+          response.status === 408 || response.status === 429 || response.status >= 500
+        );
+      }
+      if (!response.headers.get("content-type")?.includes("application/json")) {
+        await response.body?.cancel();
+        throw new ActionUploadError("GitTopo did not confirm the upload.");
+      }
+      const parsed = UploadResponseSchema.safeParse(await response.json());
+      if (!parsed.success) throw new ActionUploadError("GitTopo did not confirm the upload.");
+      return typeof parsed.data.mapUrl === "string" ? safeMapUrl(parsed.data.mapUrl, webUrl) : void 0;
+    } catch (err) {
+      if (err instanceof SyntaxError) throw new ActionUploadError("GitTopo returned invalid JSON.");
+      if (attempt === 0 && (!(err instanceof ActionUploadError) || err.retryable)) continue;
+      if (signal.aborted) throw new ActionUploadError("GitTopo upload timed out after 60 seconds.");
+      if (err instanceof ActionUploadError) throw err;
+      throw new ActionUploadError("Could not reach the GitTopo upload service.");
+    }
+  }
 }
 async function runZeroTrustAction(options) {
   const apiUrl = normalizeUrl(options.apiUrl ?? DEFAULT_API_URL);
   const webUrl = normalizeUrl(options.webUrl ?? DEFAULT_WEB_URL);
-  const audience = options.audience ?? apiUrl;
   const redact = options.redact ?? false;
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
@@ -7807,12 +7862,13 @@ async function runZeroTrustAction(options) {
     commitSha: options.commitSha,
     ...options.defaultBranch !== void 0 ? { defaultBranch: options.defaultBranch } : {},
     ...options.ref !== void 0 ? { ref: options.ref } : {},
-    redact,
     ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
   });
-  const prepared = prepareUploadPayload(analyzed);
+  const prepared = prepareUploadPayload(
+    redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed
+  );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
-  const riskLevel = computeActionRiskLevel(prepared.ir, cycles, options.changedFiles);
+  const riskLevel = computeActionRiskLevel(analyzed, cycles, options.changedFiles);
   let writtenOutFile;
   if (options.outFile && options.outFile.trim().length > 0) {
     const resolvedOut = path6.resolve(options.outFile.trim());
@@ -7825,52 +7881,37 @@ async function runZeroTrustAction(options) {
     }
     writtenOutFile = resolvedOut;
   }
-  let mapUrl = buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha);
-  let uploaded = false;
-  if (!dryRun) {
-    const oidcToken = await requestGitHubOidcToken({
-      requestUrl: options.oidcRequestUrl ?? "",
-      requestToken: options.oidcRequestToken ?? "",
-      audience,
-      ...options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}
-    });
-    const fetchFn = options.fetchImpl ?? fetch;
-    const uploadResponse = await fetchFn(`${apiUrl}/v1/oidc/upload`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${oidcToken}`,
-        "Content-Type": "application/json",
-        "Content-Encoding": "gzip",
-        "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
-        "X-GitTopo-Repo": `${options.owner}/${options.name}`,
-        "X-GitTopo-Commit": options.commitSha,
-        "User-Agent": ACTION_USER_AGENT
-      },
-      body: new Uint8Array(prepared.gzipped)
-    });
-    if (!uploadResponse.ok) {
-      const errBody = await uploadResponse.text().catch(() => "");
-      throw new ActionUploadError(
-        `GitTopo OIDC upload failed with HTTP ${uploadResponse.status}${errBody ? `: ${errBody.slice(0, 200)}` : ""}`
-      );
-    }
-    uploaded = true;
-    const contentType = uploadResponse.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
-      const responseJson = await uploadResponse.json().catch(() => null);
-      const parsedResp = UploadResponseSchema.safeParse(responseJson);
-      if (parsedResp.success && parsedResp.data.mapUrl) {
-        mapUrl = parsedResp.data.mapUrl;
-      }
-    }
-  }
   const outputs = {
     nodeCount: prepared.ir.stats.totalNodes,
     edgeCount: prepared.ir.stats.totalEdges,
     cycleCount: cycles.cycles.length,
     riskLevel,
-    mapUrl
+    mapUrl: ""
   };
+  if (options.githubOutputPath) {
+    await appendFile(options.githubOutputPath, formatGitHubOutputs(outputs), "utf8");
+  }
+  const defaultMap = safeMapUrl(
+    buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
+    webUrl
+  );
+  if (!defaultMap) throw new Error("The web-url input must be an HTTPS address.");
+  let uploaded = false;
+  let uploadFailure;
+  if (dryRun) {
+    outputs.mapUrl = defaultMap;
+  } else {
+    try {
+      outputs.mapUrl = await uploadMap(options, prepared, apiUrl, webUrl) ?? defaultMap;
+      uploaded = true;
+    } catch (err) {
+      uploadFailure = err instanceof Error ? err.message : "GitTopo upload failed.";
+    }
+  }
+  if (outputs.mapUrl && options.githubOutputPath) {
+    await appendFile(options.githubOutputPath, `map-url=${outputs.mapUrl}
+`, "utf8");
+  }
   const failedCycleGate = failOnCycles && cycles.hasCycles;
   const stepSummary = renderActionStepSummary({
     ir: prepared.ir,
@@ -7882,32 +7923,15 @@ async function runZeroTrustAction(options) {
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate
   });
-  if (options.githubOutputPath) {
-    await appendFile(options.githubOutputPath, formatGitHubOutputs(outputs), "utf8");
-  }
   if (options.stepSummaryPath) {
     await appendFile(options.stepSummaryPath, stepSummary, "utf8");
   }
-  if (failedCycleGate) {
-    return {
-      ok: false,
-      exitCode: 1,
-      failureReason: `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.`,
-      uploaded,
-      dryRun,
-      redacted: prepared.ir.redacted,
-      rawBytes: prepared.rawBytes,
-      gzipBytes: prepared.gzipped.byteLength,
-      ...writtenOutFile !== void 0 ? { outFile: writtenOutFile } : {},
-      outputs,
-      cycles,
-      stepSummary,
-      ir: prepared.ir
-    };
-  }
+  const failureReason = failedCycleGate ? `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.` : options.failOnUploadError !== false ? uploadFailure : void 0;
   return {
-    ok: true,
-    exitCode: 0,
+    ok: !failureReason,
+    exitCode: failureReason ? 1 : 0,
+    ...failureReason ? { failureReason } : {},
+    ...uploadFailure && options.failOnUploadError === false ? { warning: uploadFailure } : {},
     uploaded,
     dryRun,
     redacted: prepared.ir.redacted,
@@ -7941,7 +7965,7 @@ function readActionOptionsFromEnv(env) {
   const workingDirectory = readInput(env, "working-directory") ?? ".";
   const apiUrl = readInput(env, "api-url") ?? DEFAULT_API_URL;
   const webUrl = readInput(env, "web-url") ?? DEFAULT_WEB_URL;
-  const audience = readInput(env, "audience") ?? apiUrl;
+  const audience = readInput(env, "audience") ?? defaultAudience(apiUrl);
   const redact = parseBoolInput(readInput(env, "redact"), false);
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
@@ -7969,6 +7993,7 @@ function readActionOptionsFromEnv(env) {
     redact,
     dryRun,
     failOnCycles,
+    failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...defaultBranch ? { defaultBranch } : {},
     ...ref ? { ref } : {},
@@ -7980,6 +8005,31 @@ function readActionOptionsFromEnv(env) {
 }
 async function runMain(env = process.env, fetchImpl) {
   const options = readActionOptionsFromEnv(env);
+  if (env.GITHUB_EVENT_NAME === "pull_request" || env.GITHUB_EVENT_NAME === "pull_request_target") {
+    if (!env.GITHUB_EVENT_PATH) throw new Error("Missing pull request event file.");
+    const event = JSON.parse(await readFile3(env.GITHUB_EVENT_PATH, "utf8"));
+    const base = event?.pull_request?.base?.sha;
+    const head = event?.pull_request?.head?.sha;
+    if (![base, head].every((sha) => typeof sha === "string" && /^[a-f\d]{40}$/i.test(sha))) {
+      throw new Error("The pull request event is missing its base or head commit.");
+    }
+    try {
+      options.changedFiles = execFileSync(
+        "git",
+        ["diff", "--name-only", "-z", "--no-renames", "--relative", `${base}...${head}`, "--", "."],
+        {
+          cwd: options.workingDirectory,
+          encoding: "utf8",
+          maxBuffer: Number.POSITIVE_INFINITY,
+          stdio: ["ignore", "pipe", "pipe"]
+        }
+      ).split("\0").filter(Boolean);
+    } catch {
+      throw new Error(
+        "Cannot read the pull request changes. Set fetch-depth: 0 on the checkout step."
+      );
+    }
+  }
   return runZeroTrustAction({
     ...options,
     ...fetchImpl ? { fetchImpl } : {}
@@ -7992,6 +8042,8 @@ if (isEntrypoint) {
       `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}
 `
     );
+    if (result.warning) process.stderr.write(`::warning::${result.warning}
+`);
     if (!result.ok) {
       process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}
 `);

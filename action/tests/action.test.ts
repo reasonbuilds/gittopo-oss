@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,7 @@ describe("@gittopo/action", () => {
         });
       }
 
-      if (url === "https://api.gittopo.com/v1/oidc/upload") {
+      if (url === "https://gittopo.com/v1/oidc/upload") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -95,8 +95,6 @@ describe("@gittopo/action", () => {
       name: "next-saas-demo",
       commitSha: "abcdef1234567890",
       defaultBranch: "main",
-      apiUrl: "https://api.gittopo.com",
-      audience: "https://api.gittopo.com",
       oidcRequestUrl: "https://token.actions.githubusercontent.com/oidc?existing=1",
       oidcRequestToken: "gh-actions-request-token",
       githubOutputPath: outputFile,
@@ -123,7 +121,7 @@ describe("@gittopo/action", () => {
 
     // Verify gzipped GraphIR upload
     const uploadReq = requests[1];
-    expect(uploadReq?.url).toBe("https://api.gittopo.com/v1/oidc/upload");
+    expect(uploadReq?.url).toBe("https://gittopo.com/v1/oidc/upload");
     expect(uploadReq?.init?.method).toBe("POST");
     const uploadHeaders = new Headers(uploadReq?.init?.headers);
     expect(uploadHeaders.get("user-agent")).toBe(`gittopo-action/${manifest.version}`);
@@ -219,6 +217,20 @@ describe("@gittopo/action", () => {
     expect(result.stepSummary).toContain("FAILED");
   });
 
+  it("keeps the cycle gate separate from the risk of the changed files", async () => {
+    const result = await runZeroTrustAction({
+      workingDirectory: FIXTURE_DIR,
+      owner: "acme",
+      name: "demo",
+      commitSha: "1234567",
+      dryRun: true,
+      failOnCycles: true,
+      changedFiles: ["lib/cycle-a.ts"],
+    });
+    expect(result.outputs.riskLevel).toBe("medium");
+    expect(result.exitCode).toBe(1);
+  });
+
   it("throws actionable OidcTokenError when OIDC env credentials are missing", async () => {
     await expect(
       requestGitHubOidcToken({
@@ -251,6 +263,58 @@ describe("@gittopo/action", () => {
     expect(result.ok).toBe(true);
     expect(result.redacted).toBe(true);
     expect(result.uploaded).toBe(false);
+  });
+
+  it("rates the pull request's billing change before hiding file names", async () => {
+    const cwd = await makeTempDir();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    const billing =
+      'import Stripe from "stripe";\nexport function charge(){ return new Stripe("x") }\n';
+    const page =
+      'import { charge } from "../../lib/billing";\nexport default function P(){ charge(); return null }\n';
+    execFileSync("git", ["fast-import", "--quiet"], {
+      cwd,
+      input: [
+        "commit refs/heads/base",
+        "committer GitTopo <> 0 +0000",
+        "data 4",
+        "base",
+        "commit refs/heads/head",
+        "committer GitTopo <> 1 +0000",
+        "data 4",
+        "head",
+        "from refs/heads/base",
+        "M 100644 inline app/lib/billing.ts",
+        `data ${Buffer.byteLength(billing)}`,
+        billing,
+        "M 100644 inline app/app/pay/page.tsx",
+        `data ${Buffer.byteLength(page)}`,
+        page,
+        "done\n",
+      ].join("\n"),
+    });
+    git("checkout", "--quiet", "head");
+    const event = path.join(cwd, "event.json");
+    await writeFile(
+      event,
+      JSON.stringify({
+        pull_request: {
+          base: { sha: git("rev-parse", "base") },
+          head: { sha: git("rev-parse", "HEAD") },
+        },
+      }),
+    );
+    const result = await runMain({
+      INPUT_WORKING_DIRECTORY: path.join(cwd, "app"),
+      INPUT_DRY_RUN: "true",
+      INPUT_REDACT: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_PATH: event,
+    });
+    expect(result.outputs.riskLevel).toBe("high");
+    expect(result.outputs.cycleCount).toBe(0);
+    expect(JSON.stringify(result.ir)).not.toContain("lib/billing.ts");
   });
 
   it("starts the shipped Action without a workspace install", async () => {

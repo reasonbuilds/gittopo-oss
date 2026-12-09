@@ -6,6 +6,7 @@ export interface GitHubOidcTokenOptions {
   requestToken: string;
   audience: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 const GitHubOidcResponseSchema = z.object({
@@ -37,13 +38,14 @@ export async function requestGitHubOidcToken(options: GitHubOidcTokenOptions): P
   try {
     targetUrl = new URL(requestUrl);
   } catch {
-    throw new OidcTokenError(`Invalid ACTIONS_ID_TOKEN_REQUEST_URL: "${requestUrl}"`);
+    throw new OidcTokenError("Invalid ACTIONS_ID_TOKEN_REQUEST_URL.");
   }
   targetUrl.searchParams.set("audience", audience);
 
   const fetchFn = options.fetchImpl ?? fetch;
   const response = await fetchFn(targetUrl.toString(), {
     method: "GET",
+    ...(options.signal ? { signal: options.signal } : {}),
     headers: {
       Authorization: `Bearer ${requestToken}`,
       Accept: "application/json; api-version=2.0",
@@ -52,13 +54,11 @@ export async function requestGitHubOidcToken(options: GitHubOidcTokenOptions): P
   });
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => "");
-    throw new OidcTokenError(
-      `GitHub OIDC token request failed with HTTP ${response.status}${errorText ? `: ${errorText.slice(0, 200)}` : ""}`,
-    );
+    await response.body?.cancel();
+    throw new OidcTokenError(`GitHub OIDC token request failed with HTTP ${response.status}.`);
   }
 
-  const json: unknown = await response.json();
+  const json: unknown = await response.json().catch(() => null);
   const parsed = GitHubOidcResponseSchema.safeParse(json);
   if (!parsed.success) {
     throw new OidcTokenError("GitHub OIDC token endpoint returned an unexpected payload.");

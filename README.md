@@ -143,6 +143,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Compare the pull request with its base without a network call
 
       - name: Analyze & Sync Sanitized GraphIR
         id: gittopo
@@ -151,10 +153,14 @@ jobs:
           working-directory: "."
           redact: "false" # Set "true" to SHA-256 hash file paths & symbol names
           fail-on-cycles: "false" # Set "true" to gate PRs on circular dependencies
+          fail-on-upload-error: "true" # Set "false" to warn and keep local results during an outage
           dry-run: "false" # Set "true" to audit payload offline with zero network calls
 ```
 
 **Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
+
+On pull requests, `risk-level` measures the files changed inside `working-directory`.
+The four local results are available even if the upload fails. A failed upload does not produce a map link.
 
 ---
 

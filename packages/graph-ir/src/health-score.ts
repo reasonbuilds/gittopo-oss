@@ -720,7 +720,6 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
       changedNodeIds: [node.id],
       maxUpstreamHops: 3,
       maxDownstreamHops: 1,
-      includeUtilities: false,
     });
 
     let upstreamCount = 0;

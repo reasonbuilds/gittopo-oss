@@ -15,7 +15,6 @@ export interface BlastRadiusOptions {
   changedNodeIds: string[];
   maxUpstreamHops?: number;
   maxDownstreamHops?: number;
-  includeUtilities?: boolean;
 }
 
 const sensitivePrefixes = [

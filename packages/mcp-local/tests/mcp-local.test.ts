@@ -595,6 +595,147 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
+  it("keeps a stored helper mark in the coupling list and does not offer a change-impact switch", async () => {
+    const marked: GraphIR = {
+      schemaVersion: "1.1.0",
+      repo: { owner: "acme", name: "shop", commitSha: "abcdef1234567890" },
+      generatedAt: "2026-12-09T00:00:00.000Z",
+      analyzerVersion: "0.1.0",
+      redacted: false,
+      stats: { totalFiles: 2, totalNodes: 2, totalEdges: 1, truncated: false },
+      domains: [],
+      nodes: [
+        {
+          id: "file:lib/orders.ts",
+          label: "orders.ts",
+          kind: "service",
+          lane: "domain",
+          filePath: "lib/orders.ts",
+          isUtility: true,
+          exportedSymbols: ["total"],
+        },
+        {
+          id: "file:app/pay/page.tsx",
+          label: "pay/page.tsx",
+          kind: "route",
+          lane: "ui",
+          filePath: "app/pay/page.tsx",
+          exportedSymbols: ["default"],
+        },
+      ],
+      edges: [
+        {
+          id: "page->orders",
+          source: "file:app/pay/page.tsx",
+          target: "file:lib/orders.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["total"],
+        },
+      ],
+    };
+    const throughHelper: GraphIR = {
+      ...marked,
+      stats: { totalFiles: 3, totalNodes: 3, totalEdges: 2, truncated: false },
+      nodes: [
+        {
+          id: "file:core.ts",
+          label: "core.ts",
+          kind: "service",
+          lane: "domain",
+          filePath: "core.ts",
+          exportedSymbols: ["run"],
+        },
+        {
+          id: "file:shared/wrap.ts",
+          label: "wrap.ts",
+          kind: "utility",
+          lane: "domain",
+          filePath: "shared/wrap.ts",
+          isUtility: true,
+          exportedSymbols: ["wrap"],
+        },
+        {
+          id: "file:app/pay/page.tsx",
+          label: "pay/page.tsx",
+          kind: "route",
+          lane: "ui",
+          filePath: "app/pay/page.tsx",
+          exportedSymbols: ["default"],
+        },
+      ],
+      edges: [
+        {
+          id: "wrap->core",
+          source: "file:shared/wrap.ts",
+          target: "file:core.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["run"],
+        },
+        {
+          id: "page->wrap",
+          source: "file:app/pay/page.tsx",
+          target: "file:shared/wrap.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["wrap"],
+        },
+      ],
+    };
+
+    const server = createLocalMcpServer({ ir: marked });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const listed = await client.listTools();
+      const blastTool = listed.tools.find((tool) => tool.name === "get_blast_radius");
+      const healthTool = listed.tools.find((tool) => tool.name === "check_boundary_health");
+      const blastSchema = JSON.stringify(blastTool?.inputSchema ?? {});
+      expect(blastSchema).not.toContain("include_utilities");
+      expect(blastTool?.description).toContain("A path through a shared helper is always kept");
+      expect(healthTool?.description).toContain("loop check");
+      expect(healthTool?.description).toContain("coupling list");
+      expect(healthTool?.description).toContain("does not change which files change impact lists");
+      const healthSchema = JSON.stringify(healthTool?.inputSchema ?? {});
+      expect(healthSchema).toContain("exclude_utilities");
+      expect(healthSchema).toContain("loop check");
+      expect(healthSchema).toContain("coupling list");
+
+      const healthCall = await client.callTool({
+        name: "check_boundary_health",
+        arguments: { exclude_utilities: true },
+      });
+      const health = JSON.parse(
+        (healthCall.content as Array<{ text?: string }>)[0]?.text ?? "{}",
+      ) as { topCoupledNodes: Array<{ filePath?: string }> };
+      expect(health.topCoupledNodes.map((node) => node.filePath)).toContain("lib/orders.ts");
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+
+    const blastServer = createLocalMcpServer({ ir: throughHelper });
+    const blastClient = new Client({ name: "test-client", version: "0.1.0" });
+    const [blastClientTransport, blastServerTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([
+      blastServer.connect(blastServerTransport),
+      blastClient.connect(blastClientTransport),
+    ]);
+    try {
+      const blastCall = await blastClient.callTool({
+        name: "get_blast_radius",
+        arguments: { targets: ["core.ts"], include_utilities: false },
+      });
+      const blast = JSON.parse(
+        (blastCall.content as Array<{ text?: string }>)[0]?.text ?? "{}",
+      ) as { impactedRoutes: Array<{ filePath?: string }> };
+      expect(blast.impactedRoutes.map((route) => route.filePath)).toContain("app/pay/page.tsx");
+    } finally {
+      await Promise.all([blastClient.close(), blastServer.close()]);
+    }
+  });
+
   it("parses bin CLI arguments cleanly", () => {
     const parsedDir = parseBinArgs(["--dir", "./repo", "--base-url", "https://custom.example"]);
     expect(parsedDir.dir).toBe("./repo");

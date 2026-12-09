@@ -697,6 +697,109 @@ describe("@gittopo/cli", () => {
     },
   );
 
+  it("does not offer a switch that drops a helper path from change impact", async () => {
+    const help = createCaptureIO();
+    expect(await runCli(["--help"], help.io)).toBe(0);
+    const text = help.stdout.join("\n");
+    const blastLine = text.split("\n").find((line) => line.includes(" blast "));
+    expect(blastLine).toBeDefined();
+    expect(blastLine).not.toContain("--include-utilities");
+    const checkLine = text.split("\n").find((line) => line.includes(" check "));
+    expect(checkLine).toContain("--include-utilities");
+    expect(text).toContain(
+      "On check, include a true shared helper in the loop check. Does not change which files change impact lists.",
+    );
+
+    const rejected = createCaptureIO();
+    expect(
+      await runCli(
+        ["blast", "missing.json", "--changed", "a.ts", "--include-utilities"],
+        rejected.io,
+      ),
+    ).toBe(1);
+    expect(rejected.stderr.join("\n")).toContain("Unknown option '--include-utilities'");
+  });
+
+  it("lists a page reached through a helper when change impact is run from the command", async () => {
+    const dir = await makeTempDir();
+    const graphPath = path.join(dir, "graph.json");
+    await writeFile(
+      graphPath,
+      JSON.stringify({
+        schemaVersion: "1.1.0",
+        repo: { owner: "acme", name: "shop", commitSha: "abcdef1234567890" },
+        generatedAt: "2026-12-09T00:00:00.000Z",
+        analyzerVersion: "0.1.0",
+        redacted: false,
+        stats: { totalFiles: 3, totalNodes: 3, totalEdges: 2, truncated: false },
+        domains: [],
+        nodes: [
+          {
+            id: "file:core.ts",
+            label: "core.ts",
+            kind: "service",
+            lane: "domain",
+            filePath: "core.ts",
+            exportedSymbols: ["run"],
+          },
+          {
+            id: "file:shared/wrap.ts",
+            label: "wrap.ts",
+            kind: "utility",
+            lane: "domain",
+            filePath: "shared/wrap.ts",
+            isUtility: true,
+            exportedSymbols: ["wrap"],
+          },
+          {
+            id: "file:app/pay/page.tsx",
+            label: "pay/page.tsx",
+            kind: "route",
+            lane: "ui",
+            filePath: "app/pay/page.tsx",
+            exportedSymbols: ["default"],
+          },
+        ],
+        edges: [
+          {
+            id: "wrap->core",
+            source: "file:shared/wrap.ts",
+            target: "file:core.ts",
+            kind: "import",
+            confidence: "deterministic",
+            symbols: ["run"],
+          },
+          {
+            id: "page->wrap",
+            source: "file:app/pay/page.tsx",
+            target: "file:shared/wrap.ts",
+            kind: "import",
+            confidence: "deterministic",
+            symbols: ["wrap"],
+          },
+        ],
+      }),
+    );
+    const cap = createCaptureIO();
+    expect(await runCli(["blast", graphPath, "--changed", "core.ts"], cap.io)).toBe(0);
+    expect(cap.stdout.join("\n")).toContain("app/pay/page.tsx");
+  });
+
+  it("does not count a stored helper mark alone in the analysis summary", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "lib"));
+    await writeFile(path.join(dir, "lib", "utils.ts"), "export const id = 1;\n");
+    const outFile = path.join(dir, "graph.json");
+    const cap = createCaptureIO();
+    expect(await runCli(["analyze", dir, "--out", outFile], cap.io)).toBe(0);
+    const nodesLine = cap.stdout.find((line) => line.includes("utilities)"));
+    expect(nodesLine).toMatch(/\b0 utilities\)/);
+    const ir = parseGraphIR(JSON.parse(await readFile(outFile, "utf8")));
+    expect(ir.nodes.some((node) => node.filePath?.endsWith("utils.ts") && node.isUtility)).toBe(
+      true,
+    );
+  });
+
   it("executes the built CLI binary directly via Node subprocess (including bare `gittopo` default scorecard)", async () => {
     const { stdout } = await execFileAsync(process.execPath, [
       CLI_DIST_BIN,

@@ -62,7 +62,6 @@ export const GetBlastRadiusInputSchema = z.object({
   targets: z.array(z.string().min(1)).min(1).max(50),
   max_hops: z.number().int().min(0).optional(),
   downstream_hops: z.number().int().min(0).optional(),
-  include_utilities: z.boolean().optional(),
 });
 export type GetBlastRadiusInput = z.infer<typeof GetBlastRadiusInputSchema>;
 
@@ -81,7 +80,12 @@ export const GetPrArchitectureDiffInputSchema = z.object({
 export type GetPrArchitectureDiffInput = z.infer<typeof GetPrArchitectureDiffInputSchema>;
 
 export const CheckBoundaryHealthInputSchema = z.object({
-  exclude_utilities: z.boolean().optional(),
+  exclude_utilities: z
+    .boolean()
+    .optional()
+    .describe(
+      "Leave a true shared helper out of the loop check and the coupling list. Does not change which files change impact lists. Defaults to true.",
+    ),
 });
 export type CheckBoundaryHealthInput = z.infer<typeof CheckBoundaryHealthInputSchema>;
 
@@ -525,7 +529,6 @@ export function getBlastRadius(
   const input = GetBlastRadiusInputSchema.parse(rawInput);
   const maxHops = input.max_hops;
   const downstreamHops = input.downstream_hops;
-  const includeUtilities = input.include_utilities ?? false;
 
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
   const domainMap = new Map(ctx.ir.domains.map((d) => [d.id, d.label]));
@@ -546,7 +549,6 @@ export function getBlastRadius(
     changedNodeIds: resolvedIds,
     ...(maxHops !== undefined && { maxUpstreamHops: maxHops }),
     ...(downstreamHops !== undefined && { maxDownstreamHops: downstreamHops }),
-    includeUtilities,
   });
 
   const hopBreakdown: Record<string, BlastRadiusHopEntry[]> = {};

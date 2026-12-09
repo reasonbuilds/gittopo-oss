@@ -16,8 +16,11 @@ concurrency:
 
 jobs:
   action:
-    name: Action from a clean checkout
-    runs-on: ubuntu-latest
+    name: Action from a clean checkout (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Analyze the fixture without installing anything
@@ -27,6 +30,7 @@ jobs:
           working-directory: fixtures/next-saas-demo
           dry-run: "true"
       - name: Verify the fixture cycle was found
+        shell: bash
         env:
           CYCLES: ${{ steps.analysis.outputs.cycle-count }}
         run: test "$CYCLES" = 1

@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,25 +18,12 @@ await build({
   target: "node24",
   format: "esm",
   bundle: true,
-  plugins: [
-    {
-      name: "shipped-native-packages",
-      setup(build) {
-        build.onResolve({ filter: /^oxc-(parser|resolver)$/ }, ({ path: name }) => ({
-          path: name === "oxc-parser" ? "./parser/index.js" : "./resolver.cjs",
-          external: true,
-        }));
-      },
-    },
-  ],
+  alias: {
+    "oxc-parser": fromAnalyzer.resolve("oxc-parser/src-js/wasm"),
+    "@oxc-parser/binding-wasm32-wasip1": "./native-bindings.mjs",
+    "oxc-resolver": "./native-bindings.mjs",
+  },
 });
-
-await cp(path.dirname(parser), path.join(out, "parser"), {
-  recursive: true,
-  filter: (file) => !file.endsWith(".ts"),
-});
-await writeFile(path.join(out, "parser/package.json"), '{"type":"module"}\n');
-await copyFile(resolver, path.join(out, "resolver.cjs"));
 
 const targets = [
   "darwin-arm64",
@@ -46,14 +33,14 @@ const targets = [
   "win32-arm64-msvc",
   "win32-x64-msvc",
 ];
-for (const [kind, entry, directory] of [
-  ["parser", parser, path.join(out, "parser")],
-  ["resolver", resolver, out],
+for (const [kind, entry] of [
+  ["parser", parser],
+  ["resolver", resolver],
 ]) {
   const fromPackage = createRequire(entry);
   for (const target of targets) {
     const binding = fromPackage.resolve(`@oxc-${kind}/binding-${target}`);
-    await copyFile(binding, path.join(directory, path.basename(binding)));
+    await copyFile(binding, path.join(out, path.basename(binding)));
   }
 }
 

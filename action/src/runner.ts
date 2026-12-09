@@ -13,6 +13,7 @@ import {
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 import { requestGitHubOidcToken } from "./oidc.js";
+import { ACTION_USER_AGENT } from "./user-agent.js";
 
 export const DEFAULT_API_URL = "https://api.gittopo.com";
 export const DEFAULT_WEB_URL = "https://gittopo.com";
@@ -261,7 +262,7 @@ export async function runZeroTrustAction(
         "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
         "X-GitTopo-Repo": `${options.owner}/${options.name}`,
         "X-GitTopo-Commit": options.commitSha,
-        "User-Agent": "gittopo-action/0.1.0",
+        "User-Agent": ACTION_USER_AGENT,
       },
       body: new Uint8Array(prepared.gzipped),
     });

@@ -5,3 +5,8 @@ packages:
 allowBuilds:
   "@biomejs/biome": true
   esbuild: true
+
+auditConfig:
+  ignoreGhsas:
+    # W47 removes this exception when both GitTopo repositories move to the fixed Zod version.
+    - GHSA-mrhx-c7xc-m3w5

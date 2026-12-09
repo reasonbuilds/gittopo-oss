@@ -4587,6 +4587,46 @@ function canonicalizeGraphIR(ir) {
 import { readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
 import path5 from "node:path";
 
+// ../packages/analyzer/package.json
+var package_default = {
+  name: "@gittopo/analyzer",
+  version: "0.1.0",
+  description: "Deterministic Oxc, Prisma, Drizzle, and SQL codebase analyzer producing GraphIR v1 payloads.",
+  license: "MIT",
+  repository: {
+    type: "git",
+    url: "git+https://github.com/reasonbuilds/gittopo-oss.git",
+    directory: "packages/analyzer"
+  },
+  homepage: "https://github.com/reasonbuilds/gittopo-oss/tree/main/packages/analyzer#readme",
+  bugs: { url: "https://github.com/reasonbuilds/gittopo-oss/issues" },
+  engines: { node: ">=22.12.0" },
+  publishConfig: { access: "public" },
+  type: "module",
+  exports: {
+    ".": {
+      types: "./dist/index.d.ts",
+      import: "./dist/index.js"
+    }
+  },
+  files: ["dist", "src"],
+  scripts: {
+    build: "tsc -p tsconfig.json",
+    typecheck: "tsc -p tsconfig.json --noEmit",
+    test: "vitest run"
+  },
+  dependencies: {
+    "@gittopo/graph-ir": "workspace:*",
+    "oxc-parser": "^0.161.0",
+    "oxc-resolver": "^11.25.0"
+  },
+  devDependencies: {
+    "@types/node": "^22.15.0",
+    typescript: "^5.8.0",
+    vitest: "^3.1.0"
+  }
+};
+
 // ../packages/analyzer/dist/barrel-resolver.js
 var BarrelSymbolResolver = class {
   index = /* @__PURE__ */ new Map();
@@ -7209,7 +7249,7 @@ function extractSqlSchema(filePath, sourceText) {
 }
 
 // ../packages/analyzer/dist/analyze.js
-var ANALYZER_VERSION = "0.1.0";
+var ANALYZER_VERSION = package_default.version;
 var LIVE_SECRET_GUARD = /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 function addEdge(edges, params) {
   if (params.source === params.target)
@@ -7563,6 +7603,51 @@ async function analyzeRepository(options) {
   return parseGraphIR(ir);
 }
 
+// package.json
+var package_default2 = {
+  name: "@gittopo/action",
+  version: "0.1.0",
+  private: true,
+  description: "Zero-trust MIT GitHub Action that parses private repos inside customer CI and uploads sanitized GraphIR metadata via GitHub OIDC.",
+  license: "MIT",
+  repository: {
+    type: "git",
+    url: "git+https://github.com/reasonbuilds/gittopo-oss.git",
+    directory: "action"
+  },
+  homepage: "https://github.com/reasonbuilds/gittopo-oss#readme",
+  bugs: { url: "https://github.com/reasonbuilds/gittopo-oss/issues" },
+  engines: { node: ">=22.12.0" },
+  publishConfig: { access: "public" },
+  type: "module",
+  exports: {
+    ".": {
+      types: "./dist/index.d.ts",
+      import: "./dist/index.js"
+    }
+  },
+  scripts: {
+    build: "tsc -p tsconfig.json",
+    bundle: "node build-runtime.mjs",
+    typecheck: "tsc -p tsconfig.json --noEmit",
+    test: "vitest run"
+  },
+  dependencies: {
+    "@gittopo/analyzer": "workspace:*",
+    "@gittopo/graph-ir": "workspace:*",
+    zod: "^3.24.2"
+  },
+  devDependencies: {
+    "@types/node": "^22.15.0",
+    esbuild: "0.28.2",
+    typescript: "^5.8.0",
+    vitest: "^3.1.0"
+  }
+};
+
+// src/user-agent.ts
+var ACTION_USER_AGENT = `gittopo-action/${package_default2.version}`;
+
 // src/oidc.ts
 var GitHubOidcResponseSchema = external_exports.object({
   value: external_exports.string().min(1)
@@ -7598,7 +7683,7 @@ async function requestGitHubOidcToken(options) {
     headers: {
       Authorization: `Bearer ${requestToken}`,
       Accept: "application/json; api-version=2.0",
-      "User-Agent": "gittopo-action/0.1.0"
+      "User-Agent": ACTION_USER_AGENT
     }
   });
   if (!response.ok) {
@@ -7756,7 +7841,7 @@ async function runZeroTrustAction(options) {
         "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
         "X-GitTopo-Repo": `${options.owner}/${options.name}`,
         "X-GitTopo-Commit": options.commitSha,
-        "User-Agent": "gittopo-action/0.1.0"
+        "User-Agent": ACTION_USER_AGENT
       },
       body: new Uint8Array(prepared.gzipped)
     });

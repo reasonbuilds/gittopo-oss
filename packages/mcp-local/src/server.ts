@@ -1,5 +1,6 @@
 import type { GraphIR } from "@gittopo/graph-ir";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import manifest from "../package.json" with { type: "json" };
 import {
   CheckBoundaryHealthInputSchema,
   DEFAULT_GITTOPO_BASE_URL,
@@ -30,7 +31,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
 
   const server = new McpServer({
     name: options.name ?? "@gittopo/mcp-local",
-    version: options.version ?? "0.1.0",
+    version: options.version ?? manifest.version,
   });
 
   server.registerTool(

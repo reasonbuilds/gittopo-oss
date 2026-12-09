@@ -11,6 +11,7 @@ import {
   canonicalizeGraphIR,
   parseGraphIR,
 } from "@gittopo/graph-ir";
+import manifest from "../package.json" with { type: "json" };
 import { BarrelSymbolResolver } from "./barrel-resolver.js";
 import { buildDomains, classifyCodeFile, matchApiRouteUrl } from "./classifier.js";
 import { extractDrizzleSchemas } from "./drizzle-extractor.js";
@@ -28,7 +29,7 @@ import type {
   ParsedModule,
 } from "./types.js";
 
-export const ANALYZER_VERSION = "0.1.0";
+export const ANALYZER_VERSION = manifest.version;
 
 const LIVE_SECRET_GUARD =
   /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;

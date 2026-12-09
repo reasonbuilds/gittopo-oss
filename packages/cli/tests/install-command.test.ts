@@ -372,12 +372,71 @@ function readDoc(markdown: string): { prose: string[]; code: string[] } {
   return { prose: [...prose, ...paragraphs], code };
 }
 
+/** The only lines where a package runner may stand next to a GitTopo name: the two pnpm steps of the setup. */
+const ALLOWED_RUNNER_LINES = [
+  "npx -y pnpm@12.26.0 --dir ~/gittopo-oss install --frozen-lockfile",
+  "npx -y pnpm@12.26.0 --dir ~/gittopo-oss build",
+];
+const RUNNER_WORD_RE = /(?<![\w.@-])(?:npx|pnpx|bunx)(?![\w-])/i;
+const TOOL_WORD_RE = /(?<![\w.@-])(?:npm|pnpm|yarn|bun)(?![\w@-])/i;
+const ACTION_WORD_RE =
+  /(?<![\w.@-])(?:exec|x|dlx|install|i|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add)(?![\w-])/;
+const PACKAGE_NAME_RE = /(?<![\w.-])@?gittopo(?![a-z0-9])/;
+
+/** Splits a text into lines joined by paragraph, with each fenced block whole, so a block, a config entry or a wrapped sentence is read as one piece. */
+function textPieces(text: string): string[] {
+  const pieces: string[] = [];
+  let piece: string[] = [];
+  let fence: string | null = null;
+  const end = () => {
+    if (piece.length > 0) pieces.push(piece.join("\n"));
+    piece = [];
+  };
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    const bare = line.replace(/^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?/, "");
+    if (fence !== null) {
+      piece.push(line);
+      if (bare.startsWith(fence) && bare.slice(fence.length).trim() === "") {
+        end();
+        fence = null;
+      }
+      continue;
+    }
+    const open = bare.match(/^(`{3,}|~{3,})/)?.[1];
+    if (open) {
+      end();
+      piece.push(line);
+      fence = open;
+      continue;
+    }
+    if (line.trim() === "") end();
+    else piece.push(line);
+  }
+  end();
+  return pieces;
+}
+
+/** Every piece where a runner or installer word and a GitTopo package name stand together, in any order and whatever stands between them. */
+function runnerNextToName(text: string): string[] {
+  return textPieces(text).filter((piece) => {
+    const rest = ALLOWED_RUNNER_LINES.reduce(
+      (left, line) => left.split(line).join(" "),
+      piece.replace(/\s+/g, " "),
+    );
+    return (
+      PACKAGE_NAME_RE.test(rest) &&
+      (RUNNER_WORD_RE.test(rest) || (TOOL_WORD_RE.test(rest) && ACTION_WORD_RE.test(rest)))
+    );
+  });
+}
+
 function findDocProblems(markdown: string): string[] {
   const { prose, code } = readDoc(markdown);
   return [
     ...runnerProblems(prose.join("\n")),
     ...runnerProblems(code.join("\n")),
     ...code.flatMap((line) => bareProblems(line)),
+    ...runnerNextToName(markdown),
   ];
 }
 
@@ -425,6 +484,7 @@ describe("the run command", () => {
       `npx -y ${root.packageManager} --dir ${GITTOPO_CHECKOUT} install --frozen-lockfile`,
       `npx -y ${root.packageManager} --dir ${GITTOPO_CHECKOUT} build`,
     ]);
+    expect(GITTOPO_SETUP_COMMAND.split(" && ").slice(1)).toEqual(ALLOWED_RUNNER_LINES);
     for (const command of [GITTOPO_CLI_COMMAND, GITTOPO_MCP_COMMAND]) {
       const file = command.replace(`node ${GITTOPO_CHECKOUT}/`, "");
       expect(command).toBe(`node ${GITTOPO_CHECKOUT}/${file}`);
@@ -445,6 +505,7 @@ describe("the run command", () => {
       if (
         BARE_COMMAND_RE.test(text) ||
         runnerProblems(text).length > 0 ||
+        runnerNextToName(text).length > 0 ||
         text.includes(GITTOPO_CHECKOUT) ||
         text.includes("pnpm@")
       ) {
@@ -455,12 +516,17 @@ describe("the run command", () => {
   });
 
   it("is the only way to run GitTopo in the built Action and in every package description", async () => {
-    const texts: [string, string][] = [
-      [
-        "action/runtime/dist/index.mjs",
-        await readFile(path.join(REPO_ROOT, "action/runtime/dist/index.mjs"), "utf8"),
-      ],
-    ];
+    const bundledCommandLines = new Set(
+      (await readFile(path.join(REPO_ROOT, COMMAND_FILE), "utf8"))
+        .split("\n")
+        .filter((line) => line.startsWith("export const "))
+        .map((line) => line.replace(/^export const /, "var ")),
+    );
+    const bundle = (await readFile(path.join(REPO_ROOT, "action/runtime/dist/index.mjs"), "utf8"))
+      .split("\n")
+      .filter((line) => !bundledCommandLines.has(line))
+      .join("\n");
+    const texts: [string, string][] = [["action/runtime/dist/index.mjs", bundle]];
     const manifests = ["package.json", "action/package.json"];
     for (const dir of await readdir(path.join(REPO_ROOT, "packages"))) {
       manifests.push(`packages/${dir}/package.json`);
@@ -474,6 +540,7 @@ describe("the run command", () => {
     for (const [file, text] of texts) {
       expect(BARE_COMMAND_RE.test(text), file).toBe(false);
       expect(runnerProblems(text), file).toEqual([]);
+      expect(runnerNextToName(text), file).toEqual([]);
       expect(text, file).not.toMatch(/zero-install/i);
     }
   });
@@ -679,6 +746,29 @@ describe("the run command", () => {
       "```toml\n[mcp_servers.gittopo]\ncommand = 'npx'\nargs = ['-y', 'gittopo-mcp']\n```\n",
       "```yaml\nmcpServers:\n  gittopo:\n    command: npx\n    args:\n      - -y\n      - gittopo-mcp\n```\n",
       "```yaml\nmcpServers:\n  gittopo:\n    command: gittopo-mcp\n    args: [--dir, .]\n```\n",
+      sh("pnpm --dir . dlx gittopo"),
+      "To try it, run pnpm --dir . dlx gittopo in a terminal.\n",
+      sh("pnpm -C . dlx gittopo"),
+      "To try it, run pnpm -C . dlx gittopo in a terminal.\n",
+      sh("yarn --cwd . dlx gittopo"),
+      sh("npm --prefix . exec gittopo"),
+      sh("npx --prefix . gittopo"),
+      sh("npm --prefix . install gittopo"),
+      sh("npm install --prefix . gittopo"),
+      sh("npm -w . exec gittopo"),
+      sh("npx --scope @acme gittopo"),
+      sh("npx --script-shell bash gittopo score ."),
+      sh("pnpm --config.registry https://r dlx gittopo"),
+      sh("npx @someone/gittopo"),
+      "To try it, run npx @someone/gittopo in a terminal.\n",
+      "Install gittopo once.\nThe runner is npx, with no options.\n",
+      "The gittopo package runs\nthrough `npm exec`.\n",
+      '```toml\n[mcp_servers.gittopo]\ncommand = """npx"""\nargs = ["-y", "gittopo-mcp"]\n```\n',
+      "```toml\n[mcp_servers.gittopo]\ncommand = '''npx'''\nargs = ['gittopo-mcp']\n```\n",
+      '```toml\n[mcp_servers.gittopo]\ncommand = "npx" # runner\nargs = ["-y", "gittopo-mcp"] # name\n```\n',
+      '```toml\n[mcp_servers.gittopo]\nargs = ["-y", "gittopo-mcp"]\ncommand = "npx"\n```\n',
+      "```yaml\nmcpServers:\n  gittopo:\n    args: [-y, gittopo-mcp]\n    command: npx\n```\n",
+      '```json\n{\n  "args": ["gittopo-mcp"],\n\n  "command": "npx"\n}\n```\n',
     ];
     for (const doc of caught) expect(findDocProblems(doc), doc).not.toEqual([]);
 
@@ -703,6 +793,10 @@ describe("the run command", () => {
       "<!-- gittopo-context:start -->\n",
       `\`\`\`yaml\nmcpServers:\n  gittopo:\n    command: sh\n    args: ["-c", "exec ${GITTOPO_MCP_COMMAND} --dir ."]\n\`\`\`\n`,
       "Run **pnpm install** in the clone.\n",
+      "GitTopo is not on npm. Run npx -y pnpm@12.26.0 install in the clone.\n",
+      "Nothing is on npm.\nGitTopo builds from source.\n",
+      "Build it with npx -y\npnpm@12.26.0 --dir ~/gittopo-oss build once.\n",
+      `Build it in \`${GITTOPO_CHECKOUT}\`, then run ${ALLOWED_RUNNER_LINES.join(" and ")}.\n`,
     ];
     for (const doc of allowed) expect(findDocProblems(doc), doc).toEqual([]);
   });

@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   readlink,
   rm,
   stat,
@@ -456,6 +457,37 @@ describe("@gittopo/cli", () => {
       await writeFile(parent, "my notes\n");
       await expectRefusal(path.join(parent, "CLAUDE.md"), parent, /is a file, not a folder/);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "a folder name too long, after GitTopo made the folder above it",
+      async () => {
+        const dir = await makeTempDir();
+        const outFile = path.join(dir, "notes", "n".repeat(300), "CLAUDE.md");
+        const cap = createCaptureIO();
+        expect(await runCli(["context", FIXTURE_DIR, "--out", outFile], cap.io)).toBe(1);
+        expect(cap.stderr).toEqual([
+          `Error: GitTopo could not use ${outFile} (ENAMETOOLONG). Pass another file after --out. Nothing was written.`,
+        ]);
+        expect(await readdir(dir)).toEqual([]);
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "a symbolic link to a folder that does not exist, in the folders to make",
+      async () => {
+        const dir = await makeTempDir();
+        const link = path.join(dir, "docs");
+        const target = path.join(dir, "missing");
+        await symlink(target, link);
+        await expectRefusal(
+          path.join(link, "agents", "CLAUDE.md"),
+          target,
+          /^Error: .*docs is a symbolic link to .*missing, which does not exist\. .*Nothing was written\.$/,
+        );
+        expect(await readlink(link)).toBe(target);
+        expect((await readdir(dir)).sort()).toEqual(["docs"]);
+      },
+    );
 
     it.skipIf(!posixPermissions)("a read-only file", async () => {
       const outFile = path.join(await makeTempDir(), "CLAUDE.md");

@@ -15,7 +15,7 @@ After the first publish, a separate change switches the one place in the code th
 Two packages: gittopo (the command line tool) and gittopo-mcp (the tool server for coding agents).
 Each holds the code of the workspace packages it uses (`@gittopo/cli` or `@gittopo/mcp-local`, with `@gittopo/analyzer` and `@gittopo/graph-ir`), built into one file by `scripts/bundle-command.mjs`. Outside packages such as the parser stay ordinary dependencies, with the exact versions the lock file holds. The build stops if code from an outside package would end up inside the file, so no outside licence ships inside it.
 
-Nobody owns the npm name group `@gittopo`. The four `@gittopo/...` packages are private: they live in this repository, `gittopo-cloud` and the GitHub Action use them from here, and they are never published. The two published packages do not depend on any `@gittopo` package, and no text may tell a user to install one (a test enforces this).
+Nobody owns the npm name group `@gittopo`. The four `@gittopo/...` packages are private: they live in this repository, `gittopo-cloud` and the GitHub Action use them from here, and they are never published. The two published packages do not depend on any `@gittopo` package, and no text a user reads may name one (a test enforces this).
 
 All six packages in `packages/` keep the same version number, because the `-v` option of the command line tool prints the version of `@gittopo/analyzer` and the tool server reports the version of `@gittopo/mcp-local`.
 
@@ -52,7 +52,7 @@ No npm organization is needed, because neither gittopo nor gittopo-mcp starts wi
    pnpm run release
    ```
 
-   It installs the locked dependencies, builds, runs every test, packs gittopo and gittopo-mcp, installs them in a fresh folder and runs them there with no `@gittopo` package installed (`scripts/test-packages.sh`), checks the versions and that every `@gittopo` package is private (`scripts/check-release.mjs`), and then runs `pnpm -r --filter gittopo --filter gittopo-mcp publish`.
+   It sets up the locked dependencies, builds, runs every test, packs gittopo and gittopo-mcp, sets them up in a fresh folder and runs them there with no `@gittopo` package present (`scripts/test-packages.sh`), checks the versions and that every `@gittopo` package is private (`scripts/check-release.mjs`), and then runs `pnpm -r --filter gittopo --filter gittopo-mcp publish`.
    pnpm publishes gittopo, then gittopo-mcp, and skips a package whose version is already on npm.
    pnpm checks that the checkout has no changes, that the branch is `main` and that `main` matches GitHub. Without a terminal it stops when a check fails. In a terminal it can ask "Do you want to continue?". Answer `n`, fix the checkout, and run the command again.
    While the build and the tests run, pnpm can print "Failed to replace env in config: ${NPM_TOKEN}". Only the publish step reads the token, so this warning does not matter.
@@ -67,8 +67,8 @@ No npm organization is needed, because neither gittopo nor gittopo-mcp starts wi
    pnpm -r --filter "./packages/*" exec npm version 0.1.1 --no-git-tag-version
    pnpm lint:fix
    pnpm install --frozen-lockfile --os linux,darwin,win32 --cpu x64,arm64 --libc glibc
-   pnpm --filter @gittopo/action... build
-   pnpm --filter @gittopo/action bundle
+   pnpm --filter "{./action}..." build
+   pnpm --filter ./action bundle
    ```
 
 2. Commit the six `package.json` files and `action/runtime/dist`, open a pull request, merge it when its checks pass, then follow "Publish a version".

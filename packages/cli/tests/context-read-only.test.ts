@@ -15,6 +15,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     mkdir: async (target: string, options?: { recursive?: boolean }) => {
+      if (path.basename(String(target)) === "no-room") {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
       const exists = await actual.stat(target).then(
         () => true,
         () => false,
@@ -26,6 +29,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         throw readOnlyError();
       }
       return actual.mkdir(target, options);
+    },
+    rmdir: async (target: string) => {
+      if (path.basename(String(target)) === "kept") {
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      }
+      return actual.rmdir(target);
     },
     access: async (target: string, mode?: number) => {
       if (onReadOnlyDisk(target) && mode) throw readOnlyError();
@@ -109,5 +118,40 @@ describe("context --out on a read-only file system", () => {
       `Error: ${outFile} is on a read-only file system, so GitTopo cannot write there. Pass a path on a writable disk after --out. Nothing was written.`,
     ]);
     expect(await readdir(disk)).toEqual([]);
+  });
+});
+
+describe("context --out when GitTopo cannot make every new folder", () => {
+  const noSpace = (outFile: string) =>
+    `Error: There is no space left to write ${outFile}. Free some disk space and run the command again, or pass another file after --out.`;
+
+  it("removes the folders it made and says nothing was written", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-folders-"));
+    tempDirs.push(dir);
+    const outFile = path.join(dir, "notes", "agents", "no-room", "CLAUDE.md");
+    const result = await runContext(outFile);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toEqual([`${noSpace(outFile)} Nothing was written.`]);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("names the folders it made and could not remove", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-folders-"));
+    tempDirs.push(dir);
+    const kept = path.join(dir, "kept");
+    const outFile = path.join(kept, "no-room", "CLAUDE.md");
+    const result = await runContext(outFile);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toEqual([
+      `${noSpace(outFile)} GitTopo wrote no file, but it made the folder ${kept} and could not remove it. Delete it if you do not need it.`,
+    ]);
+    expect(await readdir(kept)).toEqual([]);
+
+    const inner = path.join(kept, "notes", "kept");
+    const deeper = path.join(inner, "no-room", "CLAUDE.md");
+    const again = await runContext(deeper);
+    expect(again.stderr).toEqual([
+      `${noSpace(deeper)} GitTopo wrote no file, but it made the folders ${path.join(kept, "notes")}, ${inner} and could not remove them. Delete them if you do not need them.`,
+    ]);
   });
 });

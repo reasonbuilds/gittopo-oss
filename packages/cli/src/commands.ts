@@ -672,42 +672,30 @@ function isPermissionError(err: unknown): boolean {
   return code === "EACCES" || code === "EPERM";
 }
 
-async function removeCreatedFolders(folder: string, firstCreated: string | undefined) {
-  if (firstCreated === undefined) return;
+async function missingFolders(folder: string): Promise<string[]> {
+  const missing: string[] = [];
   let current = folder;
-  while (current.length >= firstCreated.length) {
-    try {
-      await rmdir(current);
-    } catch {
-      return;
-    }
-    if (current === firstCreated) return;
+  while (path.dirname(current) !== current) {
+    const code = await stat(current).then(
+      () => null,
+      (err: NodeJS.ErrnoException) => err.code,
+    );
+    if (code !== "ENOENT") break;
+    missing.unshift(current);
     current = path.dirname(current);
   }
+  return missing;
 }
 
-async function firstFolderError(folder: string, err: unknown): Promise<unknown> {
-  if ((err as NodeJS.ErrnoException).code !== "ENOENT") return err;
-  let missing = folder;
-  for (;;) {
-    const parent = path.dirname(missing);
-    if (parent === missing) return err;
-    if (
-      await stat(parent).then(
-        () => true,
-        () => false,
-      )
-    )
-      break;
-    missing = parent;
+async function removeMadeFolders(made: string[]): Promise<string> {
+  const left: string[] = [];
+  for (const folder of [...made].reverse()) {
+    await rmdir(folder).catch(() => left.unshift(folder));
   }
-  try {
-    await mkdir(missing);
-  } catch (firstErr) {
-    return firstErr;
-  }
-  await rmdir(missing).catch(() => {});
-  return err;
+  if (left.length === 0) return "Nothing was written.";
+  return left.length === 1
+    ? `GitTopo wrote no file, but it made the folder ${left[0]} and could not remove it. Delete it if you do not need it.`
+    : `GitTopo wrote no file, but it made the folders ${left.join(", ")} and could not remove them. Delete them if you do not need them.`;
 }
 
 async function writeNewContextFile(
@@ -715,33 +703,48 @@ async function writeNewContextFile(
   section: string,
   noAccess: string,
 ): Promise<string | null> {
-  const nothing = "Nothing was written.";
   const folder = path.dirname(outPath);
-  let firstCreated: string | undefined;
-  try {
-    firstCreated = await mkdir(folder, { recursive: true });
-  } catch (recursiveErr) {
-    const err = await firstFolderError(folder, recursiveErr);
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "EEXIST" || code === "ENOTDIR") {
-      return `Error: A part of ${folder} is a file, not a folder. Pass a path inside a folder after --out. ${nothing}`;
+  const made: string[] = [];
+  for (const missing of await missingFolders(folder)) {
+    try {
+      await mkdir(missing);
+      made.push(missing);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        code === "EEXIST" &&
+        (await stat(missing).then(
+          (s) => s.isDirectory(),
+          () => false,
+        ))
+      ) {
+        continue;
+      }
+      const outcome = await removeMadeFolders(made);
+      const link = code === "EEXIST" ? await readlink(missing).catch(() => null) : null;
+      if (link !== null) {
+        return `Error: ${missing} is a symbolic link to ${link}, which does not exist. Create ${link} first, or pass another file after --out. ${outcome}`;
+      }
+      if (code === "EEXIST" || code === "ENOTDIR") {
+        return `Error: A part of ${folder} is a file, not a folder. Pass a path inside a folder after --out. ${outcome}`;
+      }
+      return isPermissionError(err)
+        ? `${noAccess} ${outcome}`
+        : describeFileError(err, outPath, outcome);
     }
-    return isPermissionError(err)
-      ? `${noAccess} ${nothing}`
-      : describeFileError(err, outPath, nothing);
   }
 
   let handle: FileHandle;
   try {
     handle = await open(outPath, "wx");
   } catch (err) {
-    await removeCreatedFolders(folder, firstCreated);
+    const outcome = await removeMadeFolders(made);
     if ((err as NodeJS.ErrnoException).code === "EEXIST") {
-      return `Error: ${outPath} was created by another program while GitTopo was running. Run the command again. ${nothing}`;
+      return `Error: ${outPath} was created by another program while GitTopo was running. Run the command again. ${outcome}`;
     }
     return isPermissionError(err)
-      ? `${noAccess} ${nothing}`
-      : describeFileError(err, outPath, nothing);
+      ? `${noAccess} ${outcome}`
+      : describeFileError(err, outPath, outcome);
   }
 
   try {
@@ -758,10 +761,10 @@ async function writeNewContextFile(
       const detail = (err as NodeJS.ErrnoException).code ?? String(err);
       return `Error: GitTopo could not finish writing ${outPath} (${detail}) and could not remove the unfinished file. Delete ${outPath}, then run the command again.`;
     }
-    await removeCreatedFolders(folder, firstCreated);
+    const outcome = await removeMadeFolders(made);
     return isPermissionError(err)
-      ? `${noAccess} ${nothing}`
-      : describeFileError(err, outPath, nothing);
+      ? `${noAccess} ${outcome}`
+      : describeFileError(err, outPath, outcome);
   }
 }
 

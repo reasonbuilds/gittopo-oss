@@ -80,7 +80,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     {
       title: "Blast Radius Analysis",
       description:
-        "Computes deterministic upstream and downstream blast radius for target files or node IDs, returning risk level, impacted routes/APIs/tables/SDKs, crossed domains, hop breakdown, and a GitTopo deep-link.",
+        "Computes deterministic upstream and downstream blast radius for target files or node IDs, returning risk level, impacted routes/APIs/tables/SDKs, crossed domains, hop breakdown, and a GitTopo deep-link. A path through a shared helper is always kept.",
       inputSchema: GetBlastRadiusInputSchema.shape,
     },
     async (args) => answer(() => getBlastRadius(ctx, args)),
@@ -113,7 +113,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     {
       title: "Boundary Health Check",
       description:
-        "Runs Tarjan SCC circular dependency detection, checks client-to-server boundary leaks ('use client' importing DB tables or non-action server modules), and lists the top 10 highest-coupling nodes.",
+        "Runs Tarjan SCC circular dependency detection, checks client-to-server boundary leaks ('use client' importing DB tables or non-action server modules), and lists the top 10 highest-coupling nodes. exclude_utilities leaves a true shared helper out of the loop check and the coupling list. It does not change which files change impact lists.",
       inputSchema: CheckBoundaryHealthInputSchema.shape,
     },
     async (args) => answer(() => checkBoundaryHealth(ctx, args)),

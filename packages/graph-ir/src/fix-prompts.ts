@@ -335,7 +335,6 @@ function buildCircularDepPrompt(
           changedNodeIds: cycleNodeIds,
           maxUpstreamHops: 2,
           maxDownstreamHops: 1,
-          includeUtilities: false,
         })
       : null;
 

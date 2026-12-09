@@ -1,3 +1,12 @@
+import {
+  HELPER_IMPORTER_RATIO,
+  HELPER_MIN_IMPORTERS,
+  HELPER_NAME_PATTERNS,
+  codeNodeCount,
+  importerCounts,
+  matchesHelperName,
+  sharedHelperIds,
+} from "./helper-rule.js";
 import type { GraphIR, GraphNode, NodeKind } from "./schema.js";
 
 export interface UtilityScoreOptions {
@@ -21,73 +30,82 @@ const PROTECTED_KINDS = new Set<NodeKind>([
   "external_sdk",
 ]);
 
-const UTILITY_PATH_PATTERNS: ReadonlyArray<RegExp> = [
-  /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
-  /(^|\/)components\/ui\//i,
-  /(^|\/)ui\/primitives?\//i,
-];
+export function scoreUtilities(ir: GraphIR, options: UtilityScoreOptions = {}): UtilityReport {
+  const counts = importerCounts(ir);
+  const inDegreeByNodeId: Record<string, number> = {};
+  for (const [id, count] of counts) inDegreeByNodeId[id] = count;
 
-function matchesUtilityHeuristic(node: GraphNode): boolean {
-  if (node.kind === "utility" || node.isUtility === true) {
-    return true;
-  }
-  const candidate = node.filePath ?? node.label;
-  return UTILITY_PATH_PATTERNS.some((regex) => regex.test(candidate));
+  const utilityNodeIds = usesDefaultThreshold(options)
+    ? sharedHelperIds(ir)
+    : helperIdsAtThreshold(ir, counts, options);
+  const utilityDock = dock(ir, utilityNodeIds, inDegreeByNodeId);
+  return { utilityNodeIds, utilityDock, inDegreeByNodeId };
 }
 
-export function scoreUtilities(ir: GraphIR, options: UtilityScoreOptions = {}): UtilityReport {
-  const minInDegree = options.minInDegree ?? 8;
-  const fanInRatio = options.fanInRatio ?? 0.05;
+function usesDefaultThreshold(options: UtilityScoreOptions): boolean {
+  return (
+    (options.minInDegree === undefined || options.minInDegree === HELPER_MIN_IMPORTERS) &&
+    (options.fanInRatio === undefined || options.fanInRatio === HELPER_IMPORTER_RATIO)
+  );
+}
 
-  const inDegreeByNodeId: Record<string, number> = {};
+function helperIdsAtThreshold(
+  ir: GraphIR,
+  counts: Map<string, number>,
+  options: UtilityScoreOptions,
+): Set<string> {
+  const threshold = Math.max(
+    options.minInDegree ?? HELPER_MIN_IMPORTERS,
+    Math.ceil(codeNodeCount(ir.nodes) * (options.fanInRatio ?? HELPER_IMPORTER_RATIO)),
+  );
+  const ids = new Set<string>();
   for (const node of ir.nodes) {
-    inDegreeByNodeId[node.id] = 0;
+    if (PROTECTED_KINDS.has(node.kind)) continue;
+    if (!matchesHelperName(node.filePath ?? node.label)) continue;
+    if ((counts.get(node.id) ?? 0) >= threshold) ids.add(node.id);
   }
+  return ids;
+}
 
-  for (const edge of ir.edges) {
-    if (edge.typeOnly === true) continue;
-    inDegreeByNodeId[edge.target] = (inDegreeByNodeId[edge.target] ?? 0) + 1;
-  }
-
-  const codeNodeCount = ir.nodes.filter(
-    (n) =>
-      n.kind !== "db_table" && n.kind !== "external_sdk" && n.kind !== "domain" && n.kind !== "app",
-  ).length;
-  const dynamicThreshold = Math.max(minInDegree, Math.ceil(codeNodeCount * fanInRatio));
-
-  const utilityNodeIds = new Set<string>();
-  const utilityDock: GraphNode[] = [];
-
+/**
+ * Marks stored on a map stay as they are today. A stored helper mark is kept, and a
+ * named file with enough links is marked. Reading a map uses the stricter rule.
+ */
+function utilityIdsWrittenToMap(ir: GraphIR, options: UtilityScoreOptions = {}): Set<string> {
+  const minInDegree = options.minInDegree ?? HELPER_MIN_IMPORTERS;
+  const fanInRatio = options.fanInRatio ?? HELPER_IMPORTER_RATIO;
+  const counts = importerCounts(ir);
+  const threshold = Math.max(minInDegree, Math.ceil(codeNodeCount(ir.nodes) * fanInRatio));
+  const ids = new Set<string>();
   for (const node of ir.nodes) {
-    if (PROTECTED_KINDS.has(node.kind)) {
-      continue;
-    }
-
-    const inDegree = inDegreeByNodeId[node.id] ?? 0;
-    const explicitlyMarked = node.isUtility === true || node.kind === "utility";
-    const isGravitySink = inDegree >= dynamicThreshold && matchesUtilityHeuristic(node);
-
-    if (explicitlyMarked || isGravitySink) {
-      utilityNodeIds.add(node.id);
-      utilityDock.push(node);
-    }
+    if (PROTECTED_KINDS.has(node.kind)) continue;
+    const stored = node.isUtility === true || node.kind === "utility";
+    const named =
+      stored || HELPER_NAME_PATTERNS.some((pattern) => pattern.test(node.filePath ?? node.label));
+    if (stored || ((counts.get(node.id) ?? 0) >= threshold && named)) ids.add(node.id);
   }
+  return ids;
+}
 
+function dock(
+  ir: GraphIR,
+  utilityNodeIds: Set<string>,
+  inDegreeByNodeId: Record<string, number>,
+): GraphNode[] {
+  const utilityDock = ir.nodes.filter((node) => utilityNodeIds.has(node.id));
   utilityDock.sort((a, b) => {
     const degDiff = (inDegreeByNodeId[b.id] ?? 0) - (inDegreeByNodeId[a.id] ?? 0);
     if (degDiff !== 0) return degDiff;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
-
-  return {
-    utilityNodeIds,
-    utilityDock,
-    inDegreeByNodeId,
-  };
+  return utilityDock;
 }
 
 export function applyUtilityScoring(ir: GraphIR, options: UtilityScoreOptions = {}): GraphIR {
-  const { utilityNodeIds } = scoreUtilities(ir, options);
+  const counts = importerCounts(ir);
+  const inDegreeByNodeId: Record<string, number> = {};
+  for (const [id, count] of counts) inDegreeByNodeId[id] = count;
+  const utilityNodeIds = utilityIdsWrittenToMap(ir, options);
 
   return {
     ...ir,

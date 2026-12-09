@@ -1,5 +1,6 @@
 import { computeBlastRadius } from "./blast-radius.js";
 import { detectCycles, isSourceImport } from "./cycles.js";
+import { sharedHelperIds } from "./helper-rule.js";
 import type {
   BlastRadiusResult,
   EdgeConfidence,
@@ -226,8 +227,8 @@ function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function isUtilityNode(node: GraphNode): boolean {
-  return node.isUtility === true || node.kind === "utility";
+function isUtilityNode(helpers: ReadonlySet<string>, node: GraphNode): boolean {
+  return helpers.has(node.id);
 }
 
 function isCodeNode(node: GraphNode): boolean {
@@ -287,8 +288,8 @@ function isSharedFoundationDomain(domainId: string): boolean {
   return SHARED_FOUNDATION_DOMAIN_SLUGS.has(slug);
 }
 
-function isExemptHotspotModule(node: GraphNode): boolean {
-  if (isUtilityNode(node)) return true;
+function isExemptHotspotModule(helpers: ReadonlySet<string>, node: GraphNode): boolean {
+  if (isUtilityNode(helpers, node)) return true;
   if (node.kind === "component" || node.lane === "ui") return true;
   if (isTestOrExampleNode(node)) return true;
   const domainSlug = node.domainId?.replace(/^domain:/, "") ?? "";
@@ -677,6 +678,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
   const directThreshold = Math.max(8, Math.round(Math.sqrt(totalFiles) * 1.5));
   const minCandidateInDegree = totalFiles <= 250 ? 3 : directThreshold;
 
+  const helpers = sharedHelperIds(graph);
   const inDegree = new Map<string, number>();
   const outDegree = new Map<string, number>();
   const directCallersByTarget = new Map<string, Set<string>>();
@@ -686,7 +688,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-    if (isUtilityNode(src) || isUtilityNode(tgt)) continue;
+    if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
     if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
 
     outDegree.set(src.id, (outDegree.get(src.id) ?? 0) + 1);
@@ -701,7 +703,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     .filter(
       (node) =>
         isCodeNode(node) &&
-        !isExemptHotspotModule(node) &&
+        !isExemptHotspotModule(helpers, node) &&
         (inDegree.get(node.id) ?? 0) >= minCandidateInDegree,
     )
     .sort((a, b) => {
@@ -718,7 +720,6 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
       changedNodeIds: [node.id],
       maxUpstreamHops: 3,
       maxDownstreamHops: 1,
-      includeUtilities: false,
     });
 
     let upstreamCount = 0;
@@ -833,6 +834,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
   const knownCycleEdges =
     cycleEdgeIds ?? new Set(detectCycles(graph, { excludeUtilities: true }).cycleEdgeIds);
 
+  const helpers = sharedHelperIds(graph);
   const directedEdgesByPair = new Map<string, GraphEdge[]>();
   let totalModuleEdges = 0;
   let crossDomainEdgeCount = 0;
@@ -843,7 +845,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
     if (!isCodeNode(src) || !isCodeNode(tgt)) continue;
-    if (isUtilityNode(src) || isUtilityNode(tgt)) continue;
+    if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
     if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
 
     totalModuleEdges += 1;

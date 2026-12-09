@@ -10,7 +10,7 @@
 GitTopo turns any TypeScript, JavaScript, or Next.js repository into a deterministic architectural map you can zoom like Google Maps, query from AI coding agents over MCP, and diff on every pull request—without uploading a single line of private source code.
 
 - **Source-based connections:** GitTopo reads source files. A database query link is certain when the code shows which client and table it uses. A likely link reaches the code that makes the client but has a step GitTopo cannot prove. A matching table name or a table import alone gives no query link.
-- **Google-Maps semantic zoom (`L0`–`L3`):** Enforces a hard `<= 150` mounted node budget with gravity-sink utility demotion (`cn`, `logger`, `env`), eliminating hairball diagrams on 50k+ LOC monorepos.
+- **Google-Maps semantic zoom (`L0`–`L3`):** Enforces a hard `<= 150` mounted node budget. When a map is read, a file is set aside as a shared helper only when its path is named like one (`utils`, `helpers`, `common`, `shared`, `constants`, `types`, `logger`, `logging`, `formatters`, `cn`, `components/ui`, or `ui/primitives`) and at least 8 files link to it at run time, or 5% of the code files, whichever is larger. A link that imports types only does not count. That floor is the gravity-sink floor already used by the scorer. A stored helper mark or a folder name alone does not hide a file. `env` is not a helper name. Change impact still follows a path through a helper.
 - **Deterministic PR blast radius & cycle detection:** N-hop upstream/downstream BFS impact analysis and Tarjan SCC circular dependency checks run locally, in CI, or on GitHub PRs.
 - **Zero-trust private CI:** Run the MIT GitHub Action inside your own runner—`0 bytes` of source code leave your environment, and only sanitized `GraphIR` metadata is uploaded via short-lived GitHub OIDC.
 
@@ -234,7 +234,7 @@ The four local results are available even if the upload fails. Only a confirmed 
 
 ### How GitTopo finds affected files
 
-`blast` and the local `get_blast_radius` tool follow callers and dependencies until neither walk finds another node. The existing shared-helper filter still applies unless you request `--include-utilities` (or `include_utilities`). Use `--hops` to limit caller steps or `--downstream-hops` to limit dependency steps. In the tool, use `max_hops` or `downstream_hops`. Each limit applies only to its own direction. The report shows the limit and whether it stopped the walk before it followed all connections in that direction. In JSON, see `hopLimits`.
+`blast` and the local `get_blast_radius` tool follow callers and dependencies until neither walk finds another node. A path through a shared helper is never dropped. `blast` and `get_blast_radius` do not take a switch to drop one. The loop check still leaves out a true shared helper unless you pass `--include-utilities` to `check`, or set `exclude_utilities` to false on `check_boundary_health`. That flag and that setting change only the loop check and, for the tool, the coupling list. Use `--hops` to limit caller steps or `--downstream-hops` to limit dependency steps. In the tool, use `max_hops` or `downstream_hops`. Each limit applies only to its own direction. The report shows the limit and whether it stopped the walk before it followed all connections in that direction. In JSON, see `hopLimits`.
 
 An import link marked `typeOnly` in the map carries only types, so TypeScript removes it from the built code. It never counts as a run-time import: not in the risk level, the import loop check, the client-to-server check, the hotspot and cross-area counts, the shared-helper caller count or the score. Callers that depend on a change only through such a link are listed as a build-time impact: the change can break their build, but it does not change what runs. A caller that also uses the change at run time is listed with the run-time results only. `blast` prints build-time callers under `Build-time Impact`, the local tools return them as `buildTimeImpact` (and `trace_path` marks such a step), and the Action names them in its summary. In JSON, see `buildTimeImpact`. The caller step limit applies to this walk too.
 
@@ -255,7 +255,7 @@ This is a guess from a name: it can flag unrelated code or miss real sign-in or 
                          ▼
          packages/graph-ir (GraphIR v1 Zod Schema)
          ├─ Semantic Zoom Projector (L0–L3, <= 150 mounted nodes)
-         ├─ Gravity-Sink Utility Demotion (high in-degree utils -> dock)
+         ├─ Shared helpers (named like one, and linked from enough files) move to the dock
          ├─ N-Hop Blast-Radius BFS + PR Architecture Diff
          └─ Tarjan SCC Cycle Detection
                          │

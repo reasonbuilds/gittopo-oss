@@ -109,7 +109,6 @@ describe("2-pass symbol-level barrel re-export resolver", () => {
     const blast = computeBlastRadius(ir, {
       changedNodeIds: ["file:lib/services/billing.ts"],
       maxUpstreamHops: 3,
-      includeUtilities: true,
     });
     expect(blast.impactedRoutes).toEqual(["file:app/checkout/page.tsx"]);
     expect(blast.subgraphNodeIds).not.toContain("file:app/invoices/page.tsx");

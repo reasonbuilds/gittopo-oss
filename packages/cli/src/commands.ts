@@ -36,6 +36,7 @@ import {
   parseGraphIR,
   runCoverageNotices,
   scoreRepoHealth,
+  sharedHelperIds,
 } from "@gittopo/graph-ir";
 import { detectRepoMetadata } from "./git-meta.js";
 
@@ -88,13 +89,14 @@ Usage:
   ${command} score [dir] [--json] [--max-files n] [--fail-below n]
   ${command} context [dir] [--out path] [--max-files n]
   ${command} analyze [dir] [--out path] [--owner o] [--name n] [--sha s] [--branch b] [--redact] [--dry-run] [--max-files n]
-  ${command} blast <graph.json> --changed <file1,file2> [--hops n] [--downstream-hops n] [--include-utilities] [--json]
+  ${command} blast <graph.json> --changed <file1,file2> [--hops n] [--downstream-hops n] [--json]
   ${command} check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
 
 Options:
-  --max-files n   Read at most n code files (default: all); dropped files are reported
-  -h, --help      Show help
-  -v, --version   Show CLI version`);
+  --include-utilities  On check, include a true shared helper in the loop check. Does not change which files change impact lists.
+  --max-files n        Read at most n code files (default: all); dropped files are reported
+  -h, --help           Show help
+  -v, --version        Show CLI version`);
 }
 
 function likelyQuerySummary(ir: GraphIR): string | undefined {
@@ -111,7 +113,7 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number, unlinkedDatabaseCalls:
   ).length;
   const tables = ir.nodes.filter((n) => n.kind === "db_table").length;
   const sdks = ir.nodes.filter((n) => n.kind === "external_sdk").length;
-  const utilities = ir.nodes.filter((n) => n.isUtility === true || n.kind === "utility").length;
+  const utilities = sharedHelperIds(ir).size;
   const likely = likelyQuerySummary(ir);
 
   return [
@@ -276,7 +278,6 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
         changed: { type: "string", multiple: true },
         hops: { type: "string" },
         "downstream-hops": { type: "string" },
-        "include-utilities": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -368,7 +369,6 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     changedNodeIds: [...matchedIds],
     ...(parsed.values.hops !== undefined && { maxUpstreamHops: hops }),
     ...(parsed.values["downstream-hops"] !== undefined && { maxDownstreamHops: downstreamHops }),
-    includeUtilities: Boolean(parsed.values["include-utilities"]),
   });
 
   if (parsed.values.json) {

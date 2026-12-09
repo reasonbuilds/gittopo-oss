@@ -137,13 +137,17 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
   const measure = (excluded?: Set<string>) =>
     measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
-  const buildTimeImpact = measureBuildTimeImpact(
-    changedNodeIds,
-    reverseAdj,
-    typeReverseAdj,
-    result,
-    options.maxUpstreamHops,
-  );
+  const buildTimeImpact =
+    typeReverseAdj.size > 0
+      ? measureBuildTimeImpact(
+          changedNodeIds,
+          reverseAdj,
+          typeReverseAdj,
+          result,
+          options.maxUpstreamHops,
+          () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj),
+        )
+      : undefined;
   if (buildTimeImpact) result.buildTimeImpact = buildTimeImpact;
   if (!hasLikelyQuery || !result.impactedTables.length) return result;
 
@@ -176,6 +180,9 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
 }
 
 function describeBuildTimeImpact(count: number): string {
+  if (count === 0) {
+    return "The step limit stopped the walk before it reached any file that depends on the change only through imports of types.";
+  }
   return `${count} ${count === 1 ? "file depends" : "files depend"} on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.`;
 }
 
@@ -184,38 +191,60 @@ function describeBuildTimeImpact(count: number): string {
  * change can break the caller's build but not what it runs. Only callers are followed: importing
  * a type from a file does not make that file depend on the change.
  */
+function collectBuildTimeCallers(
+  changedNodeIds: string[],
+  reverseAdj: Map<string, GraphEdge[]>,
+  typeReverseAdj: Map<string, GraphEdge[]>,
+  runtimeImpact: Record<string, NodeImpact>,
+  maxHops: number | undefined,
+): { impactByNodeId: Record<string, NodeImpact>; edgeIds: Set<string> } {
+  const impactByNodeId: Record<string, NodeImpact> = Object.create(null);
+  const edgeIds = new Set<string>();
+  const queue = changedNodeIds.map((id) => ({ id, hops: 0 }));
+  const visited = new Set(changedNodeIds);
+  for (const { id, hops } of queue) {
+    if (maxHops !== undefined && hops >= maxHops) continue;
+    for (const edge of [...(reverseAdj.get(id) ?? []), ...(typeReverseAdj.get(id) ?? [])]) {
+      const next = edge.source;
+      if (!runtimeImpact[next]) edgeIds.add(edge.id);
+      if (visited.has(next)) continue;
+      visited.add(next);
+      if (!runtimeImpact[next]) impactByNodeId[next] = { direction: "upstream", hops: hops + 1 };
+      queue.push({ id: next, hops: hops + 1 });
+    }
+  }
+  return { impactByNodeId, edgeIds };
+}
+
+/** With a caller step limit, the walk is cut only when the whole walk finds a file the limited one missed. */
 function measureBuildTimeImpact(
   changedNodeIds: string[],
   reverseAdj: Map<string, GraphEdge[]>,
   typeReverseAdj: Map<string, GraphEdge[]>,
   runtime: BlastRadiusResult,
   maxHops: number | undefined,
+  measureWholeRuntime: () => BlastRadiusResult,
 ): BuildTimeImpact | undefined {
-  if (!typeReverseAdj.size) return undefined;
-  const impactByNodeId: Record<string, NodeImpact> = Object.create(null);
-  const edgeIds = new Set<string>();
-  const queue = changedNodeIds.map((id) => ({ id, hops: 0 }));
-  const visited = new Set(changedNodeIds);
-  let truncated = false;
-  for (const { id, hops } of queue) {
-    const edges = [...(reverseAdj.get(id) ?? []), ...(typeReverseAdj.get(id) ?? [])];
-    if (maxHops !== undefined && hops >= maxHops) {
-      truncated ||= edges.some((edge) => !visited.has(edge.source));
-      continue;
-    }
-    for (const edge of edges) {
-      const next = edge.source;
-      if (!runtime.impactByNodeId[next]) edgeIds.add(edge.id);
-      if (visited.has(next)) continue;
-      visited.add(next);
-      if (!runtime.impactByNodeId[next]) {
-        impactByNodeId[next] = { direction: "upstream", hops: hops + 1 };
-      }
-      queue.push({ id: next, hops: hops + 1 });
-    }
-  }
+  const { impactByNodeId, edgeIds } = collectBuildTimeCallers(
+    changedNodeIds,
+    reverseAdj,
+    typeReverseAdj,
+    runtime.impactByNodeId,
+    maxHops,
+  );
+  const truncated =
+    maxHops !== undefined &&
+    Object.keys(
+      collectBuildTimeCallers(
+        changedNodeIds,
+        reverseAdj,
+        typeReverseAdj,
+        measureWholeRuntime().impactByNodeId,
+        undefined,
+      ).impactByNodeId,
+    ).some((id) => !impactByNodeId[id]);
   const nodeIds = Object.keys(impactByNodeId).sort(compareLex);
-  if (!nodeIds.length) return undefined;
+  if (!nodeIds.length && !truncated) return undefined;
   return {
     nodeIds,
     edgeIds: [...edgeIds].sort(compareLex),

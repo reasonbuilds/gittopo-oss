@@ -394,7 +394,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   const buildTime = result.buildTimeImpact;
   if (buildTime) {
     io.stdout(
-      `  Build-time Impact:  ${buildTime.nodeIds.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ")}`,
+      `  Build-time Impact:  ${buildTime.nodeIds.length > 0 ? buildTime.nodeIds.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ") : "none"}`,
     );
     io.stdout(`  ${buildTime.note}`);
     if (buildTime.hopLimit) {

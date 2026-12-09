@@ -132,6 +132,17 @@ describe("@gittopo/cli", () => {
     expect(cut).toContain("Build-time Impact:  format.ts (service)");
     expect(cut).toContain("build-time step limit: 1 (stopped before following all connections)");
 
+    const hiddenCap = createCaptureIO();
+    expect(await runCli(["blast", map, "--changed", "model.ts", "--hops", "0"], hiddenCap.io)).toBe(
+      0,
+    );
+    const hidden = hiddenCap.stdout.join("\n");
+    expect(hidden).toContain("Build-time Impact:  none");
+    expect(hidden).toContain(
+      "The step limit stopped the walk before it reached any file that depends on the change only through imports of types.",
+    );
+    expect(hidden).toContain("build-time step limit: 0 (stopped before following all connections)");
+
     const jsonCap = createCaptureIO();
     expect(await runCli(["blast", map, "--changed", "model.ts", "--json"], jsonCap.io)).toBe(0);
     const json = JSON.parse(jsonCap.stdout.join("\n"));

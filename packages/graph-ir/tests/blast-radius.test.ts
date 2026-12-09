@@ -644,4 +644,41 @@ describe("build-time impact through imports of types", () => {
     });
     expect(whole.buildTimeImpact?.hopLimit).toEqual({ maxHops: 2, truncated: false });
   });
+
+  it("says when the step limit hides every file that depends on the change only through types", () => {
+    const ir = typesGraph();
+    const note =
+      "The step limit stopped the walk before it reached any file that depends on the change only through imports of types.";
+    ir.edges.push(link("app/b/page.tsx", "app/d/page.tsx", true));
+    const hidden = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/order.ts"],
+      maxUpstreamHops: 1,
+    });
+    expect(hidden.subgraphNodeIds).toEqual(["file:app/d/page.tsx", "file:lib/order.ts"]);
+    expect(hidden.buildTimeImpact).toEqual({
+      nodeIds: [],
+      edgeIds: [],
+      impactByNodeId: {},
+      hopLimit: { maxHops: 1, truncated: true },
+      note,
+    });
+    const direct = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/types.ts"],
+      maxUpstreamHops: 0,
+    });
+    expect(direct.buildTimeImpact).toMatchObject({
+      nodeIds: [],
+      hopLimit: { maxHops: 0, truncated: true },
+      note,
+    });
+  });
+
+  it("does not report a build-time cut when only run-time callers lie beyond the step limit", () => {
+    const result = computeBlastRadius(typesGraph(), {
+      changedNodeIds: ["file:lib/order.ts"],
+      maxUpstreamHops: 0,
+    });
+    expect(result.hopLimits).toEqual({ upstream: { maxHops: 0, truncated: true } });
+    expect(result.buildTimeImpact).toBeUndefined();
+  });
 });

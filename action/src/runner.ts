@@ -1,7 +1,7 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { analyzeRepository, redactGraphIR } from "@gittopo/analyzer";
+import { analyzeRepositoryWithCoverage, redactGraphIR } from "@gittopo/analyzer";
 import {
   type CycleReport,
   type GraphIR,
@@ -9,6 +9,7 @@ import {
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
   detectCycles,
+  fileLimitNotice,
   parseGraphIR,
 } from "@gittopo/graph-ir";
 import { z } from "zod";
@@ -53,6 +54,8 @@ export interface ZeroTrustActionOutputs {
   edgeCount: number;
   cycleCount: number;
   riskLevel: RiskLevel | "unknown";
+  droppedCodeFiles: number;
+  baseDroppedCodeFiles?: number;
   mapUrl: string;
 }
 
@@ -82,10 +85,27 @@ export interface PreparedUploadPayload {
 
 const UploadResponseSchema = z.object({ ok: z.literal(true) });
 
+const MAP_TOO_LARGE_MESSAGE =
+  "GitTopo upload failed with HTTP 413: the map is too large to upload. To upload a smaller map, set the max-files input to the number of code files you want to keep.";
+
+function isSizeRefusal(text: string): boolean {
+  try {
+    const body = JSON.parse(text);
+    return (
+      typeof body?.error === "string" &&
+      Object.keys(body).length === 1 &&
+      /^(?:Payload|Decompressed payload) exceeds maximum size of \d+ bytes$/.test(body.error)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class ActionUploadError extends Error {
   constructor(
     message: string,
     readonly retryable = false,
+    readonly tooLarge = false,
   ) {
     super(message);
     this.name = "ActionUploadError";
@@ -178,6 +198,7 @@ export function renderActionStepSummary(params: {
   failedCycleGate: boolean;
   localOnly?: boolean;
   riskNote?: string;
+  fileLimitNotices?: string[];
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -197,6 +218,7 @@ export function renderActionStepSummary(params: {
     `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\`${params.localOnly ? " (local checkout)" : ` @ \`${ir.repo.commitSha.slice(0, 12)}\``}`,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
+    ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
     ...(params.riskNote
       ? [
           `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`,
@@ -227,12 +249,25 @@ export function renderActionStepSummary(params: {
   return lines.join("\n");
 }
 
+const BASE_PREFIX = "Pull request base: ";
+
+function collectFileLimitNotices(head?: string, base?: string): string[] {
+  if (head && base && head === base) {
+    return [`${head} The pull request base was cut the same way.`];
+  }
+  return [head, base ? `${BASE_PREFIX}${base}` : undefined].filter(
+    (notice): notice is string => notice !== undefined,
+  );
+}
+
 function formatGitHubOutputs(outputs: ZeroTrustActionOutputs): string {
   return [
     `node-count=${outputs.nodeCount}`,
     `edge-count=${outputs.edgeCount}`,
     `cycle-count=${outputs.cycleCount}`,
     `risk-level=${outputs.riskLevel}`,
+    ...(outputs.droppedCodeFiles > 0 ? [`dropped-files=${outputs.droppedCodeFiles}`] : []),
+    ...(outputs.baseDroppedCodeFiles ? [`base-dropped-files=${outputs.baseDroppedCodeFiles}`] : []),
     "",
   ].join("\n");
 }
@@ -290,7 +325,11 @@ async function uploadMap(
         );
       }
       if (!response.ok) {
-        const reason = serverReason(await readResponseText(response, signal), [
+        const text = await readResponseText(response, signal);
+        if (response.status === 413 && isSizeRefusal(text)) {
+          throw new ActionUploadError(MAP_TOO_LARGE_MESSAGE, false, true);
+        }
+        const reason = serverReason(text, [
           oidcToken,
           options.oidcRequestToken ?? "",
           options.workspaceToken ?? "",
@@ -331,7 +370,7 @@ export async function runZeroTrustAction(
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
 
-  const analyzed = await analyzeRepository({
+  const { ir: analyzed, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: path.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
@@ -341,6 +380,14 @@ export async function runZeroTrustAction(
     ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
   });
 
+  const baseLimit =
+    options.pullRequest && "files" in options.pullRequest
+      ? options.pullRequest.ancestorFileLimit
+      : undefined;
+  const fileLimitNotices = collectFileLimitNotices(
+    fileLimitNotice(analyzed, droppedCodeFiles),
+    baseLimit?.notice,
+  );
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed,
   );
@@ -372,6 +419,8 @@ export async function runZeroTrustAction(
     edgeCount: prepared.ir.stats.totalEdges,
     cycleCount: cycles.cycles.length,
     riskLevel,
+    droppedCodeFiles,
+    ...(baseLimit ? { baseDroppedCodeFiles: baseLimit.droppedCodeFiles } : {}),
     mapUrl: "",
   };
   if (options.githubOutputPath) {
@@ -384,6 +433,7 @@ export async function runZeroTrustAction(
       : undefined;
   let uploaded = false;
   let uploadFailure: string | undefined;
+  let mapTooLarge = false;
   if (!dryRun && !localOnly) {
     const defaultMap = safeMapUrl(
       buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
@@ -397,6 +447,7 @@ export async function runZeroTrustAction(
       uploaded = true;
     } catch (err) {
       uploadFailure = err instanceof Error ? err.message : "GitTopo upload failed.";
+      mapTooLarge = err instanceof ActionUploadError && err.tooLarge;
     }
   }
   if (outputs.mapUrl && options.githubOutputPath) {
@@ -411,6 +462,7 @@ export async function runZeroTrustAction(
   const riskNote = [
     riskWarning,
     uploadWarning,
+    mapTooLarge ? uploadFailure : undefined,
     ...unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`),
   ]
     .filter(Boolean)
@@ -425,6 +477,7 @@ export async function runZeroTrustAction(
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
     localOnly,
+    fileLimitNotices,
     ...(riskNote ? { riskNote } : {}),
   });
 
@@ -446,6 +499,7 @@ export async function runZeroTrustAction(
     exitCode: failureReason ? 1 : 0,
     ...(failureReason ? { failureReason } : {}),
     warnings: [
+      ...fileLimitNotices,
       ...(riskWarning ? [riskWarning] : []),
       ...(uploadWarning ? [uploadWarning] : []),
       ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),

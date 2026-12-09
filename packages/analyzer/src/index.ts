@@ -10,7 +10,8 @@ export {
   generateFixPrompts,
   scoreRepoHealth,
 } from "@gittopo/graph-ir";
-export { ANALYZER_VERSION, analyzeRepository } from "./analyze.js";
+export { ANALYZER_VERSION, analyzeRepository, analyzeRepositoryWithCoverage } from "./analyze.js";
+export { parseWholeNumber } from "./options.js";
 export { BarrelSymbolResolver, type SymbolOrigin } from "./barrel-resolver.js";
 export {
   type FileClassification,

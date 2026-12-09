@@ -2,12 +2,22 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { analyzeRepository, mapInputKind } from "@gittopo/analyzer";
-import { type GraphIR, type RiskLevel, computeBlastRadius } from "@gittopo/graph-ir";
+import { analyzeRepositoryWithCoverage, mapInputKind } from "@gittopo/analyzer";
+import {
+  type GraphIR,
+  type RiskLevel,
+  computeBlastRadius,
+  fileLimitNotice,
+} from "@gittopo/graph-ir";
 import type { ZeroTrustActionOptions } from "./runner.js";
 
 export type PullRequestChanges = (
-  | { files: string[]; ancestorRisk?: RiskLevel; unmappedRemoved: string[] }
+  | {
+      files: string[];
+      ancestorRisk?: RiskLevel;
+      ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
+      unmappedRemoved: string[];
+    }
   | { warning: string }
 ) & { skipUpload?: true };
 
@@ -85,7 +95,7 @@ async function scoreAncestor(
     await mkdir(snapshot);
     git(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
     git(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path.sep, "/")}/`], env);
-    const graph = await analyzeRepository({
+    const { ir: graph, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
       rootDir: snapshot,
       owner: options.owner,
       name: options.name,
@@ -94,8 +104,12 @@ async function scoreAncestor(
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const ancestorRisk = changedFileRisk(graph, [...removed, ...files]);
+    const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     return {
       ...(ancestorRisk ? { ancestorRisk } : {}),
+      ...(ancestorFileLimit
+        ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
+        : {}),
       unmappedRemoved: removed.filter((p) => !mapped.has(p)),
     };
   } finally {

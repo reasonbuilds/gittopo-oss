@@ -52,6 +52,7 @@ export interface ScannedRepository {
   babelConfigFiles: string[];
   totalFilesDiscovered: number;
   truncated: boolean;
+  droppedCodeFiles: number;
 }
 
 function compareLex(a: string, b: string): number {
@@ -86,8 +87,11 @@ export function mapInputKind(relPath: string): "code" | "sql" | "prisma" | undef
 
 export async function scanRepositoryFiles(
   rootDir: string,
-  maxFiles = 5000,
+  maxFiles?: number,
 ): Promise<ScannedRepository> {
+  if (maxFiles !== undefined && (!Number.isSafeInteger(maxFiles) || maxFiles < 0)) {
+    throw new Error("maxFiles must be a non-negative whole number");
+  }
   const resolvedRoot = path.resolve(rootDir);
   const codeFiles: string[] = [];
   const prismaFiles: string[] = [];
@@ -141,12 +145,8 @@ export async function scanRepositoryFiles(
   babelConfigFiles.sort(compareLex);
 
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
-  let truncated = false;
-
-  if (maxFiles > 0 && codeFiles.length > maxFiles) {
-    codeFiles.splice(maxFiles);
-    truncated = true;
-  }
+  const droppedCodeFiles = maxFiles === undefined ? 0 : Math.max(0, codeFiles.length - maxFiles);
+  if (maxFiles !== undefined && droppedCodeFiles > 0) codeFiles.length = maxFiles;
 
   return {
     codeFiles,
@@ -155,6 +155,7 @@ export async function scanRepositoryFiles(
     packageJsonFiles,
     babelConfigFiles,
     totalFilesDiscovered,
-    truncated,
+    truncated: droppedCodeFiles > 0,
+    droppedCodeFiles,
   };
 }

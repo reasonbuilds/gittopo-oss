@@ -42,6 +42,10 @@ inputs:
     description: "Optional GitTopo workspace token. Store it as a GitHub secret and pass the secret here. The Action sends it in the x-gittopo-workspace-token header of the upload request only, never in a dry run or a skipped upload, and removes it from its own environment before it starts any program. It registers a valid value with GitHub's add-mask command first. It hides only an exact repeat of the token in a server message; upper case, URL-encoded, base64 or partial forms are not hidden by the Action. Spaces around the value are removed. A value with a line break, a control character or a non-ASCII character is refused and not printed. If the server answers HTTP 431 or 494 (headers too large), the Action says so and names this input as a possible cause, with its character count. Left empty, no header is sent. By default GitHub gives no secrets to pull requests from forks, so no header is sent there; a private repository can turn on sending secrets to them."
     required: false
     default: ""
+  max-files:
+    description: "Optional whole-number limit on the code files read, taken in alphabetical order. Leave empty to read every code file. A limit of 0 reads none. A value that is not a whole number fails the step before any analysis or upload."
+    required: false
+    default: ""
   out-file:
     description: "Optional path to write the generated GraphIR artifact (.json or .json.gz)."
     required: false
@@ -56,6 +60,10 @@ outputs:
     description: "Number of circular dependency SCCs detected."
   risk-level:
     description: "Pull request risk is low, medium, or high. It is unknown outside a pull request, with missing history, or with no matched files. On pull_request_target, or a pull_request in a plain folder or the wrong checkout, the step warns and writes local counts and unknown risk without uploading."
+  dropped-files:
+    description: "Number of code files left out of the current map by max-files. Absent when none were dropped."
+  base-dropped-files:
+    description: "Number of code files left out of the pull request base comparison. Absent when no base files were dropped."
   map-url:
     description: "Repository map link after a confirmed upload. Absent when the upload is skipped or fails, including dry runs."
 

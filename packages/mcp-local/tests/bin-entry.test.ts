@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { analyzeRepository } from "@gittopo/analyzer";
 import { nodeCommandFor } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it } from "vitest";
@@ -85,6 +87,34 @@ function expectInitializeReply(stdout: string): void {
 }
 
 describe("gittopo-mcp built file", () => {
+  it("answers successive requests on the same live stream until the client closes stdin", async () => {
+    const child = spawn(process.execPath, [DIST_BIN, "--dir", FIXTURE_DIR], { stdio: "pipe" });
+    const closed = once(child, "close");
+    const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const stderr: Buffer[] = [];
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    try {
+      child.stdin.write(INITIALIZE_REQUEST);
+      expectInitializeReply((await reader.next()).value);
+      child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+      for (const [index, name] of [
+        "get_architecture_overview",
+        "check_boundary_health",
+      ].entries()) {
+        const id = index + 2;
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } })}\n`,
+        );
+        const reply = JSON.parse((await reader.next()).value);
+        expect(reply.id).toBe(id);
+        expect(JSON.parse(reply.result.content[0].text)).toHaveProperty("repo");
+      }
+    } finally {
+      child.stdin.end();
+    }
+    expect(await closed).toEqual([0, null]);
+    expect(Buffer.concat(stderr)).toHaveLength(0);
+  });
   it("keeps saved maps with the local owner marker unlinked, even with the public flag", async () => {
     const folder = await mkdtemp(path.join(os.tmpdir(), "gittopo-local-"));
     tempDirs.push(folder);
@@ -191,5 +221,95 @@ describe("gittopo-mcp built file", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^gittopo-mcp fatal error: /);
     expect(result.code).toBe(1);
+  });
+});
+
+describe("gittopo-mcp file limit", () => {
+  const overviewRequest = `${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "get_architecture_overview", arguments: {} },
+  })}\n`;
+
+  async function makeFolder(fileCount: number): Promise<string> {
+    const folder = await mkdtemp(path.join(os.tmpdir(), "gittopo-limit-"));
+    tempDirs.push(folder);
+    for (let i = 0; i < fileCount; i += 1) {
+      await writeFile(path.join(folder, `file${i}.ts`), `export const value${i} = ${i};`);
+    }
+    return folder;
+  }
+
+  function answerOf(stdout: string): Record<string, unknown> {
+    return JSON.parse(JSON.parse(stdout).result.content[0].text);
+  }
+
+  it("says how many code files were dropped when --max-files cuts a folder", async () => {
+    const folder = await makeFolder(3);
+    const { stdout, code } = await run(
+      process.execPath,
+      [DIST_BIN, "--dir", folder, "--max-files", "1"],
+      overviewRequest,
+    );
+    expect(code).toBe(0);
+    expect(answerOf(stdout).fileLimitNotice).toBe("File limit: 2 code files dropped.");
+  });
+
+  it("reads every code file and adds no notice without --max-files", async () => {
+    const folder = await makeFolder(3);
+    const { stdout, code } = await run(
+      process.execPath,
+      [DIST_BIN, "--dir", folder],
+      overviewRequest,
+    );
+    expect(code).toBe(0);
+    const answer = answerOf(stdout);
+    expect(answer).not.toHaveProperty("fileLimitNotice");
+    expect(answer.stats).toMatchObject({ totalFiles: 3, truncated: false });
+  });
+
+  it("says the count is unknown for an older saved map that was cut", async () => {
+    const folder = await makeFolder(1);
+    const ir = await analyzeRepository({
+      rootDir: folder,
+      owner: "local",
+      name: "folder",
+      commitSha: "0000000",
+    });
+    const file = path.join(folder, "map.json");
+    await writeFile(file, JSON.stringify({ ...ir, stats: { ...ir.stats, truncated: true } }));
+    const { stdout, code } = await run(process.execPath, [DIST_BIN, "--ir", file], overviewRequest);
+    expect(code).toBe(0);
+    expect(answerOf(stdout).fileLimitNotice).toBe(
+      "File limit: code files were dropped, but this map does not record how many.",
+    );
+  });
+
+  it.each([["3abc"], ["1.9"], ["-1"]])("refuses --max-files %s with one line", async (value) => {
+    const folder = await makeFolder(1);
+    const { stdout, stderr, code } = await run(
+      process.execPath,
+      [DIST_BIN, "--dir", folder, "--max-files", value],
+      null,
+    );
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toBe(
+      "gittopo-mcp fatal error: --max-files must be a non-negative whole number\n",
+    );
+  });
+
+  it("refuses --max-files together with --ir with one line", async () => {
+    const folder = await makeFolder(1);
+    const { stderr, code } = await run(
+      process.execPath,
+      [DIST_BIN, "--ir", path.join(folder, "map.json"), "--max-files", "5"],
+      null,
+    );
+    expect(code).toBe(1);
+    expect(stderr).toBe(
+      "gittopo-mcp fatal error: --max-files cannot be used with --ir because a saved map is not scanned again\n",
+    );
   });
 });

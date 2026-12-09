@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { detectActionDefaultBranch } from "@gittopo/analyzer";
+import { detectActionDefaultBranch, parseWholeNumber } from "@gittopo/analyzer";
 import { readPullRequestChanges } from "./pr-risk.js";
 import {
   DEFAULT_API_URL,
@@ -12,10 +12,14 @@ import {
   runZeroTrustAction,
 } from "./runner.js";
 
-function readInput(env: NodeJS.ProcessEnv, name: string, edges?: RegExp): string | undefined {
+function readRawInput(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
-  const raw = env[hyphenKey] ?? env[underscoreKey];
+  return env[hyphenKey] ?? env[underscoreKey];
+}
+
+function readInput(env: NodeJS.ProcessEnv, name: string, edges?: RegExp): string | undefined {
+  const raw = readRawInput(env, name);
   if (raw === undefined) return undefined;
   const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
@@ -43,6 +47,11 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
   const workspaceToken = readWorkspaceToken(env);
+  const rawMaxFiles = readRawInput(env, "max-files");
+  const maxFiles =
+    rawMaxFiles === undefined || rawMaxFiles === ""
+      ? undefined
+      : parseWholeNumber(rawMaxFiles, "max-files");
 
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
@@ -72,6 +81,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(workspaceToken ? { workspaceToken } : {}),
+    ...(maxFiles !== undefined ? { maxFiles } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(ref ? { ref } : {}),
     ...(oidcRequestUrl ? { oidcRequestUrl } : {}),
@@ -116,6 +126,12 @@ function escapeCommandData(message: string): string {
   return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
+export function formatSyncLine(result: ZeroTrustActionResult): string {
+  const { nodeCount, edgeCount, cycleCount, riskLevel, droppedCodeFiles } = result.outputs;
+  const dropped = droppedCodeFiles > 0 ? ` dropped-files=${droppedCodeFiles}` : "";
+  return `GitTopo sync: nodes=${nodeCount} edges=${edgeCount} cycles=${cycleCount} risk=${riskLevel} uploaded=${result.uploaded}${dropped}`;
+}
+
 function annotate(level: "warning" | "error", message: string) {
   process.stderr.write(`::${level}::${escapeCommandData(message)}\n`);
 }
@@ -123,9 +139,7 @@ function annotate(level: "warning" | "error", message: string) {
 if (isEntrypoint) {
   runMain()
     .then((result) => {
-      process.stdout.write(
-        `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}\n`,
-      );
+      process.stdout.write(`${formatSyncLine(result)}\n`);
       for (const warning of result.warnings) {
         annotate("warning", warning);
       }

@@ -83,6 +83,9 @@ export function parseGraphIR(input: unknown): GraphIR {
   }
 
   const ir = parsed.data;
+  if (!ir.stats.truncated && ir.stats.droppedCodeFiles !== undefined) {
+    throw new GraphIRValidationError("A complete map cannot have dropped code files");
+  }
   const nodeIds = new Set<string>();
 
   for (const node of ir.nodes) {

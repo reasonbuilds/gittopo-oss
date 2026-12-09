@@ -81,6 +81,20 @@ node ~/gittopo-oss/packages/cli/dist/cli.js check . --fail-on-cycles
 
 Replace the example paths after `--changed` with files from your map. Run `node ~/gittopo-oss/packages/cli/dist/cli.js --help` for every command and option.
 
+### Large repositories and memory
+
+GitTopo reads every supported code file unless you choose a limit. On December 9, 2026, GitTopo's maintainers measured the `check` command on `vercel/ai` at commit `88a4b68` and on larger trees made from copies of that checkout. All runs used Node 24.22.3 on Linux cloud machines with four CPUs and 15.6 GiB of RAM.
+
+| Input | Code files | Time | Peak memory |
+| --- | ---: | ---: | ---: |
+| Original checkout | 8,457 | 6.59 seconds | 421 MiB |
+| 20 copies | 169,140 | 144 seconds | 2.24 GiB |
+| 40 copies | 338,280 | 284 seconds | 3.20 GiB |
+
+These are measurements, not limits or guarantees for other repositories.
+
+If Node runs out of JavaScript heap, it stops and prints a diagnostic containing `JavaScript heap out of memory`. To get a partial map, pass `--max-files N` to the CLI or local tool server, or set the Action's `max-files` input. To keep all files, use a machine with enough free memory and raise [Node's `--max-old-space-size` setting](https://nodejs.org/docs/latest-v22.x/api/cli.html#--max-old-space-sizesize-in-mib) through `NODE_OPTIONS`. Choose a size in MiB that leaves room for the rest of the process and the operating system.
+
 ---
 
 ## MCP Setup for Coding Agents
@@ -187,7 +201,9 @@ jobs:
 
 **Workspace token (optional):** `workspace-token` is a GitTopo workspace token that you store as a GitHub secret (here `GITTOPO_WORKSPACE_TOKEN`). The Action sends it in the `x-gittopo-workspace-token` header of the upload request, and nowhere else. It is not sent to GitHub, in a dry run, or when the upload is skipped, and the Action removes it from its own environment before it starts any program, so `git` and other programs it starts do not receive it. The Action registers a valid value with GitHub's [`add-mask` command](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#masking-a-value-in-a-log) before it prints anything, and it never writes the value to an output, the step summary or `out-file`. If a server repeats the exact value in an error message, the Action prints `[redacted]` instead. The Action hides only an exact repeat of the token. A changed form of it (upper case, URL-encoded, base64, or only a part of it) is not hidden by the Action. If the input is empty or missing, no header is sent and the upload is the same as before. By default GitHub passes no secrets to workflows triggered by pull requests from forks, so no header is sent there. A private repository can turn on ["Send secrets to workflows from pull requests"](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#enabling-workflows-for-forks-of-private-repositories); then the secret reaches those runs and the header is sent as on any other run. Spaces at the start or end of the value are removed; nothing else is changed. A value with a line break, another control character or a non-ASCII character is refused with a plain message that does not print it. If the server answers HTTP 431 or 494 (headers too large; 494 is the status Vercel lists for its REQUEST_HEADER_TOO_LARGE error, see [Vercel errors](https://vercel.com/docs/errors)), the Action says so, names the `workspace-token` input as a possible cause with its character count, and shows no part of it. Other answers to a large header, such as HTTP 400 or 413, or a closed connection, get the usual messages. This page only describes what the Action sends.
 
-**Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
+The Action reads every supported code file by default, just like the CLI and local tool server. To read fewer files, set the `max-files` input to a whole number, or pass `--max-files N` to a local scan. The first N code files in path order are kept. Zero keeps none. The limit does not apply to SQL or Prisma files.
+
+**Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`. When a limit leaves files out, `dropped-files` gives the number missing from the current map. `base-dropped-files` gives the number missing from the pull request base when that comparison was cut. The log and summary also report the cut. A saved partial map made by this version records that files were dropped, but not how many.
 
 With `fail-on-upload-error: "false"` an upload failure warns and the build can continue; the default `"true"` fails the step.
 

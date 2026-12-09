@@ -36,6 +36,18 @@ jobs:
         env:
           CYCLES: ${{ steps.analysis.outputs.cycle-count }}
         run: test "$CYCLES" = 1
+      - name: Read only the first code file
+        uses: ./action
+        id: limited
+        with:
+          working-directory: fixtures/next-saas-demo
+          max-files: "1"
+          dry-run: "true"
+      - name: Verify the number of omitted code files
+        shell: bash
+        env:
+          DROPPED: ${{ steps.limited.outputs.dropped-files }}
+        run: test "$DROPPED" = 15
       - name: Verify that a push does not report pull request risk
         shell: bash
         run: |

@@ -6,6 +6,7 @@ import {
   GraphIRValidationError,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
+  fileLimitNotice,
   parseGraphIR,
 } from "../src/index.js";
 import { GraphIRSchema as GraphIRSchemaAt2837ba6 } from "./fixtures/schema-at-2837ba6.js";
@@ -71,6 +72,23 @@ function makeValidIR(): GraphIR {
 }
 
 describe("GraphIR boundary validation and zero-trust guard", () => {
+  it("distinguishes a complete map, an old partial map and a counted partial map", () => {
+    const full = makeValidIR();
+    expect(fileLimitNotice(full)).toBeUndefined();
+    const old = parseGraphIR({ ...full, stats: { ...full.stats, truncated: true } });
+    expect(fileLimitNotice(old)).toContain("does not record how many");
+    const counted = parseGraphIR({ ...old, stats: { ...old.stats, droppedCodeFiles: 3 } });
+    expect(fileLimitNotice(counted)).toBe("File limit: 3 code files dropped.");
+    expect(fileLimitNotice(old, 1)).toBe("File limit: 1 code file dropped.");
+    for (const invalid of [-1, 0, 1.9]) {
+      expect(() =>
+        parseGraphIR({ ...old, stats: { ...old.stats, droppedCodeFiles: invalid } }),
+      ).toThrow();
+    }
+    expect(() =>
+      parseGraphIR({ ...full, stats: { ...full.stats, droppedCodeFiles: 1 } }),
+    ).toThrow();
+  });
   it("parses a valid GraphIR v1 payload", () => {
     const parsed = parseGraphIR(makeValidIR());
 

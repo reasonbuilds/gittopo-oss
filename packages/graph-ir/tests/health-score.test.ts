@@ -638,7 +638,15 @@ describe("scoreRepoHealth", () => {
       targetCount: number,
       callersPerTarget: number,
     ): GraphIR {
-      const nodes: GraphIR["nodes"] = [];
+      const nodes: GraphIR["nodes"] = [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+      ];
       const edges: GraphIR["edges"] = [];
       for (let t = 0; t < targetCount; t += 1) {
         nodes.push({
@@ -650,6 +658,14 @@ describe("scoreRepoHealth", () => {
           domainId: "domain:billing",
           exportedSymbols: ["getSecret"],
           summary: "Env keys: DATABASE_URL, STRIPE_SECRET_KEY",
+        });
+        edges.push({
+          id: `e-pg-${t}`,
+          source: `file:lib/server-config-${t}.ts`,
+          target: "sdk:postgres",
+          kind: "sdk_call",
+          confidence: "deterministic",
+          symbols: ["Pool"],
         });
         for (let c = 0; c < callersPerTarget; c += 1) {
           const clientId = `file:app/feature-${t}-${c}/page.tsx`;

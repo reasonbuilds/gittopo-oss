@@ -115,22 +115,6 @@ export const KNOWN_AI_SDK_IDS: ReadonlySet<string> = new Set([
   "sdk:aws-bedrock",
 ]);
 
-const SERVER_ONLY_SDK_IDS: ReadonlySet<string> = new Set([
-  "sdk:prisma",
-  "sdk:drizzle",
-  "sdk:postgres",
-  "sdk:mysql",
-  "sdk:mongodb",
-  "sdk:neon",
-  "sdk:planetscale",
-  "sdk:turso",
-  "sdk:kysely",
-  "sdk:typeorm",
-  "sdk:redis",
-  "sdk:bullmq",
-  "sdk:nodemailer",
-]);
-
 const SHARED_FOUNDATION_DOMAIN_SLUGS: ReadonlySet<string> = new Set([
   "ui",
   "components",
@@ -201,22 +185,10 @@ const TEST_OR_STORY_PATH_RE =
 
 const EXAMPLE_PATH_RE = /(^|\/)(?:examples?|demos?)(\/|$)/i;
 
-const DATA_LANE_NON_SERVER_PATH_RE =
-  /(^|[/._-])(docs|examples?|browser|zod|types?|utils?|utilities|helpers?|config|constants?|consts?|variables?|enums?)([/._-]|$)/i;
-
 const EXEMPT_HOTSPOT_PATH_RE =
   /(^|[/._-])(ui|design-system|components?|primitives?|buttons?|icons?|badges?|tooltips?|spinners?|modals?|dialogs?|inputs?|hooks?|utils?|utilities|helpers?|cn|classnames|clsx|types?|constants?|consts?|styles?|themes?|locales?|i18n|translations?|dayjs|dates?|errors?|errorHandler|generated|generated-metadata|__generated__|schema|schemas|version|isomorphic|params|swr)([/._-]|$)/i;
 
 const REACT_HOOK_FILE_RE = /(^|\/)(?:use[A-Z]|use-)[^/]*\.[cm]?[tj]sx?$/;
-
-const DRIZZLE_TYPE_ONLY_SYMBOLS: ReadonlySet<string> = new Set([
-  "InferSelectModel",
-  "InferInsertModel",
-  "InferModel",
-  "SQL",
-  "Column",
-  "Table",
-]);
 
 const MAX_BOUNDARY_LEAK_DEDUCTION = 35;
 const MAX_CIRCULAR_DEP_DEDUCTION = 25;
@@ -274,30 +246,6 @@ function isExemptHotspotModule(node: GraphNode): boolean {
   const candidatePath = node.filePath ?? node.label ?? "";
   if (REACT_HOOK_FILE_RE.test(candidatePath)) return true;
   return EXEMPT_HOTSPOT_PATH_RE.test(candidatePath);
-}
-
-function isRuntimeServerSdkEdge(edge: GraphEdge): boolean {
-  if (!SERVER_ONLY_SDK_IDS.has(edge.target)) {
-    return false;
-  }
-  if (edge.target === "sdk:prisma") {
-    if (edge.symbols.length === 0) return true;
-    return edge.symbols.some(
-      (sym) =>
-        sym === "PrismaClient" ||
-        sym === "default" ||
-        sym === "*" ||
-        sym === "prisma" ||
-        sym.startsWith("@prisma/") ||
-        /(?:Client|Adapter|Extension|Accelerate|Pool|Driver|Engine)/.test(sym) ||
-        /^[a-z]/.test(sym),
-    );
-  }
-  if (edge.target === "sdk:drizzle") {
-    if (edge.symbols.length === 0) return true;
-    return edge.symbols.some((sym) => !DRIZZLE_TYPE_ONLY_SYMBOLS.has(sym));
-  }
-  return true;
 }
 
 function computeLeakPerTargetDeduction(totalFiles: number): number {

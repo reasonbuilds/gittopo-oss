@@ -1658,7 +1658,10 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       name: "prisma-type-only",
       commitSha: "aaaaaaa",
     });
-    expect(cleanIr.nodes.find((n) => n.id === "sdk:prisma")).toBeUndefined();
+    const typesToPrisma = cleanIr.edges
+      .filter((e) => e.source === "file:lib/types.ts" && e.target === "sdk:prisma")
+      .map((e) => [e.kind, [...e.symbols].sort(), e.typeOnly === true]);
+    expect(typesToPrisma).toEqual([["sdk_call", ["Prisma", "User", "WorkspaceRole"], false]]);
     const cleanHealth = scoreRepoHealth(cleanIr);
     expect(cleanHealth.metrics.clientToServerLeaks).toBe(0);
     expect(cleanHealth.score).toBe(100);

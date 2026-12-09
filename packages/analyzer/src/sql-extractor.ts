@@ -80,24 +80,6 @@ function escapeStringAt(sql: string, quote: number): boolean {
   return !/[A-Za-z0-9_]/.test(sql[quote - 2] ?? "");
 }
 
-/**
- * A backtick identifier means MySQL, whose ordinary strings treat a backslash as an escape
- * (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html). PostgreSQL does not use
- * backticks for identifiers.
- */
-function mysqlIdentifierQuotes(sql: string): boolean {
-  let quoted = false;
-  for (let i = 0; i < sql.length; i += 1) {
-    if (!quoted && sql[i] === "`") return true;
-    if (sql[i] === "'" && sql[i + 1] === "'") {
-      i += 1;
-      continue;
-    }
-    if (sql[i] === "'") quoted = !quoted;
-  }
-  return false;
-}
-
 function readString(sql: string, quote: number, escapes: boolean): { body: string; end: number } {
   let body = "";
   let i = quote + 1;
@@ -127,7 +109,11 @@ function sqlForStatements(sql: string): string {
   // DO [ LANGUAGE name ] code. The body is a string literal and it runs
   // (https://www.postgresql.org/docs/current/sql-do.html).
   let pendingDo = false;
-  const mysqlEscapes = mysqlIdentifierQuotes(sql);
+  // Set only when a backtick-quoted identifier is read as code. MySQL uses that
+  // quoting, and then a backslash escapes a quote in an ordinary string
+  // (https://dev.mysql.com/doc/refman/8.4/en/string-literals.html). A backtick
+  // inside a comment, a dollar quote, or a double-quoted identifier does not.
+  let mysqlEscapes = false;
   const write = (text: string, keep: boolean) => {
     for (const ch of text) out += keep && forward ? ch : ch === "\n" ? "\n" : " ";
   };
@@ -147,8 +133,26 @@ function sqlForStatements(sql: string): string {
       continue;
     }
     if (ch === "/" && next === "*") {
-      const close = sql.indexOf("*/", i + 2);
-      blankTo(close === -1 ? sql.length : close + 2);
+      // Block comments nest (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS).
+      let depth = 1;
+      write(sql.slice(i, i + 2), false);
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth += 1;
+          write(sql.slice(i, i + 2), false);
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth -= 1;
+          write(sql.slice(i, i + 2), false);
+          i += 2;
+          continue;
+        }
+        write(sql[i] ?? "", false);
+        i += 1;
+      }
       continue;
     }
     if (
@@ -200,6 +204,7 @@ function sqlForStatements(sql: string): string {
         end += 1;
       }
       write(sql.slice(i, end), true);
+      if (quote === "`") mysqlEscapes = true;
       i = end;
       continue;
     }

@@ -335,6 +335,35 @@ describe("SQL migrations applied in file order", () => {
     expect(selected.tables.map((t) => t.id)).toEqual(["table:later"]);
   });
 
+  it("does not let a backtick in a comment, a dollar quote, or a quoted identifier change a later standard string", () => {
+    const after = "\nINSERT INTO keep VALUES ('C:\\');\nCREATE TABLE later (id int);\n";
+    const files = [
+      `CREATE TABLE keep (id int);\n-- a \`backtick\` in a comment${after}`,
+      `CREATE TABLE keep (id int);\n/* a \`backtick\` in a block */${after}`,
+      `CREATE TABLE keep (id int);\nSELECT $$ a \`backtick\` $$;${after}`,
+      `CREATE TABLE keep (id int);\nSELECT "col\`name";${after}`,
+    ];
+    for (const sql of files) {
+      expect(extractSqlSchema("migrations/001.sql", sql).tables.map((t) => t.id)).toEqual([
+        "table:keep",
+        "table:later",
+      ]);
+    }
+  });
+
+  it("does not apply a statement that is still inside a nested block comment", () => {
+    const dropped = extractSqlSchema(
+      "migrations/001.sql",
+      "CREATE TABLE keep (id int);\n/* outer /* inner */ DROP TABLE keep; */\n",
+    );
+    const created = extractSqlSchema(
+      "migrations/001.sql",
+      "/* outer /* inner */ CREATE TABLE ghost (id int); */\nCREATE TABLE keep (id int);\n",
+    );
+    expect(dropped.tables.map((t) => t.id)).toEqual(["table:keep"]);
+    expect(created.tables.map((t) => t.id)).toEqual(["table:keep"]);
+  });
+
   it("applies a DO body after space or a comment, and a DO body written as a string", () => {
     const spaced = extractSqlSchema(
       "migrations/001.sql",

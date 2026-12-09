@@ -53,6 +53,7 @@ export {
   type ArchLane,
   ArchLaneSchema,
   type BlastRadiusResult,
+  type BuildTimeImpact,
   type Directive,
   DirectiveSchema,
   type EdgeConfidence,

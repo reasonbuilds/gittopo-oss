@@ -16,7 +16,14 @@ afterEach(async () => {
 async function history(
   caller: boolean,
   shallow?: "head" | "both",
-  change: "deletion" | "mixed" | "docs" | "sql" | "newPayment" | "removeLikelyQuery" = "deletion",
+  change:
+    | "deletion"
+    | "mixed"
+    | "docs"
+    | "sql"
+    | "newPayment"
+    | "removeLikelyQuery"
+    | "removeTypes" = "deletion",
   sha256 = false,
 ) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-pr-risk-"));
@@ -29,12 +36,16 @@ async function history(
   const feature =
     change === "removeLikelyQuery"
       ? 'import {PrismaClient} from "@prisma/client"; const db = globalThis.cached ?? new PrismaClient(); export const value = () => db.parcel.findMany();\n'
-      : module;
+      : change === "removeTypes"
+        ? "export interface Feature { on: boolean }\n"
+        : module;
   const schema = "model Parcel {\n id Int @id\n}\n";
   const otherPage = 'import { value } from "../../lib/solo";\nexport default () => value;\n';
-  const page = caller
-    ? 'import { value } from "../lib/feature";\nexport default () => value;\n'
-    : "export default () => null;\n";
+  const page = !caller
+    ? "export default () => null;\n"
+    : change === "removeTypes"
+      ? 'import { Feature } from "../lib/feature";\nexport default (f?: Feature) => f;\n'
+      : 'import { value } from "../lib/feature";\nexport default () => value;\n';
   execFileSync("git", ["fast-import", "--quiet"], {
     cwd: source,
     input: [
@@ -68,7 +79,7 @@ async function history(
       ...(change === "docs"
         ? ["M 100644 inline project/guide.md", "data 4", "docs"]
         : ["D project/empty.sql"]),
-      ...(["deletion", "mixed", "newPayment", "removeLikelyQuery"].includes(change)
+      ...(["deletion", "mixed", "newPayment", "removeLikelyQuery", "removeTypes"].includes(change)
         ? ["D project/lib/feature.ts"]
         : []),
       ...(change === "newPayment"
@@ -108,6 +119,14 @@ it("keeps the likely query note when a removed file supplies the pull request ri
   expect(result.ir.edges.some((e) => e.kind === "db_query")).toBe(false);
   expect(result.stepSummary).toMatch(
     /high risk level depends on a likely database query that is not proven/i,
+  );
+});
+
+it("names the former users of a removed file of types as a build-time impact, at low risk", async () => {
+  const result = await runMain(await history(true, undefined, "removeTypes"));
+  expect(result.outputs.riskLevel).toBe("low");
+  expect(result.stepSummary).toContain(
+    "- Pull request base: 1 file depends on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.",
   );
 });
 

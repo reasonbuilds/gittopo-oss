@@ -49,6 +49,8 @@ export function detectCycles(ir: GraphIR, options: CycleDetectOptions = {}): Cyc
   }
 
   const activeEdges = ir.edges.filter((edge) => {
+    // TypeScript removes a link that imports only types, so it closes no loop when the code runs.
+    if (edge.typeOnly === true) return false;
     if (!allowedKinds.has(edge.kind)) {
       return false;
     }

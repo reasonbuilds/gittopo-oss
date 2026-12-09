@@ -1,6 +1,7 @@
 import { detectCycles } from "./cycles.js";
 import type {
   BlastRadiusResult,
+  BuildTimeImpact,
   GraphEdge,
   GraphIR,
   GraphNode,
@@ -95,6 +96,7 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
 
   const forwardAdj = new Map<string, GraphEdge[]>();
   const reverseAdj = new Map<string, GraphEdge[]>();
+  const typeReverseAdj = new Map<string, GraphEdge[]>();
   const queryEdges = new Map<string, GraphEdge>();
   let hasLikelyQuery = false;
 
@@ -109,6 +111,13 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
       if ((srcIsUtil || tgtIsUtil) && !changed.has(edge.source) && !changed.has(edge.target)) {
         continue;
       }
+    }
+
+    if (edge.typeOnly === true) {
+      const tList = typeReverseAdj.get(edge.target) ?? [];
+      tList.push(edge);
+      typeReverseAdj.set(edge.target, tList);
+      continue;
     }
 
     const fList = forwardAdj.get(edge.source) ?? [];
@@ -128,6 +137,18 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
   const measure = (excluded?: Set<string>) =>
     measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
+  const buildTimeImpact =
+    typeReverseAdj.size > 0
+      ? measureBuildTimeImpact(
+          changedNodeIds,
+          reverseAdj,
+          typeReverseAdj,
+          result,
+          options.maxUpstreamHops,
+          () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj),
+        )
+      : undefined;
+  if (buildTimeImpact) result.buildTimeImpact = buildTimeImpact;
   if (!hasLikelyQuery || !result.impactedTables.length) return result;
 
   const links: TableQueryEvidence["links"] = [];
@@ -156,6 +177,81 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries),
   };
   return result;
+}
+
+function describeBuildTimeImpact(count: number): string {
+  if (count === 0) {
+    return "The step limit stopped the walk before it reached any file that depends on the change only through imports of types.";
+  }
+  return `${count} ${count === 1 ? "file depends" : "files depend"} on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.`;
+}
+
+/**
+ * Callers reached only through a link that imports types. TypeScript removes such a link, so a
+ * change can break the caller's build but not what it runs. Only callers are followed: importing
+ * a type from a file does not make that file depend on the change.
+ */
+function collectBuildTimeCallers(
+  changedNodeIds: string[],
+  reverseAdj: Map<string, GraphEdge[]>,
+  typeReverseAdj: Map<string, GraphEdge[]>,
+  runtimeImpact: Record<string, NodeImpact>,
+  maxHops: number | undefined,
+): { impactByNodeId: Record<string, NodeImpact>; edgeIds: Set<string> } {
+  const impactByNodeId: Record<string, NodeImpact> = Object.create(null);
+  const edgeIds = new Set<string>();
+  const queue = changedNodeIds.map((id) => ({ id, hops: 0 }));
+  const visited = new Set(changedNodeIds);
+  for (const { id, hops } of queue) {
+    if (maxHops !== undefined && hops >= maxHops) continue;
+    for (const edge of [...(reverseAdj.get(id) ?? []), ...(typeReverseAdj.get(id) ?? [])]) {
+      const next = edge.source;
+      if (!runtimeImpact[next]) edgeIds.add(edge.id);
+      if (visited.has(next)) continue;
+      visited.add(next);
+      if (!runtimeImpact[next]) impactByNodeId[next] = { direction: "upstream", hops: hops + 1 };
+      queue.push({ id: next, hops: hops + 1 });
+    }
+  }
+  return { impactByNodeId, edgeIds };
+}
+
+/** With a caller step limit, the walk is cut only when the whole walk finds a file the limited one missed. */
+function measureBuildTimeImpact(
+  changedNodeIds: string[],
+  reverseAdj: Map<string, GraphEdge[]>,
+  typeReverseAdj: Map<string, GraphEdge[]>,
+  runtime: BlastRadiusResult,
+  maxHops: number | undefined,
+  measureWholeRuntime: () => BlastRadiusResult,
+): BuildTimeImpact | undefined {
+  const { impactByNodeId, edgeIds } = collectBuildTimeCallers(
+    changedNodeIds,
+    reverseAdj,
+    typeReverseAdj,
+    runtime.impactByNodeId,
+    maxHops,
+  );
+  const truncated =
+    maxHops !== undefined &&
+    Object.keys(
+      collectBuildTimeCallers(
+        changedNodeIds,
+        reverseAdj,
+        typeReverseAdj,
+        measureWholeRuntime().impactByNodeId,
+        undefined,
+      ).impactByNodeId,
+    ).some((id) => !impactByNodeId[id]);
+  const nodeIds = Object.keys(impactByNodeId).sort(compareLex);
+  if (!nodeIds.length && !truncated) return undefined;
+  return {
+    nodeIds,
+    edgeIds: [...edgeIds].sort(compareLex),
+    impactByNodeId,
+    ...(maxHops !== undefined && { hopLimit: { maxHops, truncated } }),
+    note: describeBuildTimeImpact(nodeIds.length),
+  };
 }
 
 function measureImpact(

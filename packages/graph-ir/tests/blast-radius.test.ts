@@ -542,3 +542,143 @@ describe("database query evidence in change impact", () => {
     expect(describeTableQueryEvidence(undefined, "orders")).toBeUndefined();
   });
 });
+
+describe("build-time impact through imports of types", () => {
+  const file = (filePath: string, kind: "route" | "service" = "service") => ({
+    id: `file:${filePath}`,
+    label: filePath,
+    kind,
+    lane: kind === "route" ? ("ui" as const) : ("domain" as const),
+    filePath,
+    exportedSymbols: [],
+  });
+  const link = (source: string, target: string, typeOnly = false): GraphEdge => ({
+    id: `file:${source}->file:${target}:import`,
+    source: `file:${source}`,
+    target: `file:${target}`,
+    kind: "import",
+    confidence: "deterministic",
+    symbols: ["x"],
+    ...(typeOnly && { typeOnly: true }),
+  });
+  const typesGraph = (): GraphIR => {
+    const ir = makeCheckoutIR();
+    ir.domains = [];
+    ir.nodes = [
+      file("lib/types.ts"),
+      file("lib/format.ts"),
+      file("lib/order.ts"),
+      file("app/a/page.tsx", "route"),
+      file("app/b/page.tsx", "route"),
+      file("app/c/page.tsx", "route"),
+      file("app/d/page.tsx", "route"),
+    ];
+    ir.edges = [
+      link("app/a/page.tsx", "lib/format.ts"),
+      link("app/b/page.tsx", "lib/format.ts", true),
+      link("app/c/page.tsx", "lib/format.ts", true),
+      link("lib/order.ts", "lib/format.ts", true),
+      link("app/d/page.tsx", "lib/order.ts"),
+      link("lib/order.ts", "lib/types.ts", true),
+      link("app/a/page.tsx", "lib/types.ts", true),
+    ];
+    return ir;
+  };
+
+  it("lists the files that import a file that only holds types, without raising the risk level", () => {
+    const result = computeBlastRadius(typesGraph(), { changedNodeIds: ["file:lib/types.ts"] });
+    expect(result.subgraphNodeIds).toEqual(["file:lib/types.ts"]);
+    expect(result.subgraphEdgeIds).toEqual([]);
+    expect(result.impactedRoutes).toEqual([]);
+    expect(result.riskLevel).toBe("low");
+    expect(result.buildTimeImpact).toEqual({
+      nodeIds: ["file:app/a/page.tsx", "file:app/d/page.tsx", "file:lib/order.ts"],
+      edgeIds: [
+        "file:app/a/page.tsx->file:lib/types.ts:import",
+        "file:app/d/page.tsx->file:lib/order.ts:import",
+        "file:lib/order.ts->file:lib/types.ts:import",
+      ],
+      impactByNodeId: {
+        "file:app/a/page.tsx": { direction: "upstream", hops: 1 },
+        "file:lib/order.ts": { direction: "upstream", hops: 1 },
+        "file:app/d/page.tsx": { direction: "upstream", hops: 2 },
+      },
+      note: "3 files depend on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.",
+    });
+  });
+
+  it("keeps the risk level and every runtime result of a file whose callers also import its types", () => {
+    const ir = typesGraph();
+    const runtimeOnly = { ...ir, edges: ir.edges.filter((edge) => edge.typeOnly !== true) };
+    const changed = { changedNodeIds: ["file:lib/format.ts"] };
+    const { buildTimeImpact, ...runtime } = computeBlastRadius(ir, changed);
+    expect(runtime).toEqual(computeBlastRadius(runtimeOnly, changed));
+    expect(runtime.impactedRoutes).toEqual(["file:app/a/page.tsx"]);
+    expect(runtime.riskLevel).toBe("medium");
+    expect(buildTimeImpact?.nodeIds).toEqual([
+      "file:app/b/page.tsx",
+      "file:app/c/page.tsx",
+      "file:app/d/page.tsx",
+      "file:lib/order.ts",
+    ]);
+    expect(computeBlastRadius(runtimeOnly, changed).buildTimeImpact).toBeUndefined();
+  });
+
+  it("does not follow an import of types toward the file that defines them", () => {
+    const result = computeBlastRadius(typesGraph(), { changedNodeIds: ["file:lib/order.ts"] });
+    expect(result.subgraphNodeIds).toEqual(["file:app/d/page.tsx", "file:lib/order.ts"]);
+    expect(result.buildTimeImpact).toBeUndefined();
+  });
+
+  it("applies the caller step limit to the build-time walk and says when it stopped early", () => {
+    const ir = typesGraph();
+    const cut = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/types.ts"],
+      maxUpstreamHops: 1,
+    });
+    expect(cut.buildTimeImpact?.nodeIds).toEqual(["file:app/a/page.tsx", "file:lib/order.ts"]);
+    expect(cut.buildTimeImpact?.hopLimit).toEqual({ maxHops: 1, truncated: true });
+    const whole = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/types.ts"],
+      maxUpstreamHops: 2,
+    });
+    expect(whole.buildTimeImpact?.hopLimit).toEqual({ maxHops: 2, truncated: false });
+  });
+
+  it("says when the step limit hides every file that depends on the change only through types", () => {
+    const ir = typesGraph();
+    const note =
+      "The step limit stopped the walk before it reached any file that depends on the change only through imports of types.";
+    ir.edges.push(link("app/b/page.tsx", "app/d/page.tsx", true));
+    const hidden = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/order.ts"],
+      maxUpstreamHops: 1,
+    });
+    expect(hidden.subgraphNodeIds).toEqual(["file:app/d/page.tsx", "file:lib/order.ts"]);
+    expect(hidden.buildTimeImpact).toEqual({
+      nodeIds: [],
+      edgeIds: [],
+      impactByNodeId: {},
+      hopLimit: { maxHops: 1, truncated: true },
+      note,
+    });
+    const direct = computeBlastRadius(ir, {
+      changedNodeIds: ["file:lib/types.ts"],
+      maxUpstreamHops: 0,
+    });
+    expect(direct.buildTimeImpact).toMatchObject({
+      nodeIds: [],
+      hopLimit: { maxHops: 0, truncated: true },
+      note,
+    });
+  });
+
+  it("does not report a build-time cut when only run-time callers lie beyond the step limit", () => {
+    const result = computeBlastRadius(typesGraph(), {
+      changedNodeIds: ["file:lib/order.ts"],
+      maxUpstreamHops: 0,
+    });
+    expect(result.hopLimits).toEqual({ upstream: { maxHops: 0, truncated: true } });
+    expect(result.buildTimeImpact).toBeUndefined();
+  });
+});

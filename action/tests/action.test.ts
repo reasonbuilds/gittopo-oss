@@ -419,6 +419,30 @@ describe("@gittopo/action", () => {
     expect(result.stepSummary).toContain("FAILED");
   });
 
+  it("says when the changed files reach other files only through imports of types", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "model.ts"), "export interface Order { id: string }\n");
+    await writeFile(
+      path.join(dir, "format.ts"),
+      'import { Order } from "./model";\nexport const label = (o: Order) => o.id;\n',
+    );
+    const result = await runZeroTrustAction({
+      workingDirectory: dir,
+      owner: "local",
+      name: "orders",
+      commitSha: "abcdef1",
+      dryRun: true,
+      changedFiles: ["model.ts"],
+    });
+    expect(result.outputs.riskLevel).toBe("low");
+    expect(result.outputs.buildTimeNotes).toEqual([
+      "1 file depends on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.",
+    ]);
+    expect(result.stepSummary).toContain(
+      "- 1 file depends on the change only through imports of types. This is a build-time impact.",
+    );
+  });
+
   it("keeps the cycle gate separate from the risk of the changed files", async () => {
     const result = await runZeroTrustAction({
       workingDirectory: FIXTURE_DIR,

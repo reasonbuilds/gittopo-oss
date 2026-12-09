@@ -111,6 +111,13 @@ export interface BlastRadiusHopEntry {
   queryNote?: string;
 }
 
+export interface BuildTimeImpactSummary {
+  count: number;
+  files: string[];
+  note: string;
+  hopLimit?: { maxHops: number; truncated: boolean };
+}
+
 export interface BlastRadiusToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   riskLevel: RiskLevel;
@@ -140,6 +147,7 @@ export interface BlastRadiusToolResult extends FileLimitFields {
   impactedExternals: Array<{ id: string; label: string; hops: number }>;
   crossedDomains: Array<{ id: string; label: string }>;
   hopBreakdown: Record<string, BlastRadiusHopEntry[]>;
+  buildTimeImpact?: BuildTimeImpactSummary;
   canvasUrl?: string;
 }
 
@@ -152,6 +160,8 @@ export interface TracePathHop {
   edgeKind: EdgeKind;
   confidence: EdgeConfidence;
   queryNote?: string;
+  typeOnly?: true;
+  note?: string;
   symbols: string[];
   line?: number;
 }
@@ -200,6 +210,7 @@ export interface PrArchitectureDiffToolResult extends FileLimitFields {
     externals: string[];
     crossedDomains: string[];
   };
+  buildTimeImpact?: BuildTimeImpactSummary;
   prUrl?: string;
   canvasUrl?: string;
 }
@@ -283,6 +294,22 @@ function normalizePathQuery(raw: string): string {
 function formatNodeRef(node: GraphNode | undefined, fallbackId: string): string {
   if (!node) return fallbackId;
   return node.filePath ?? node.id;
+}
+
+function summarizeBuildTimeImpact(
+  blast: BlastRadiusResult,
+  nodeMap: Map<string, GraphNode>,
+): { buildTimeImpact: BuildTimeImpactSummary } | undefined {
+  const impact = blast.buildTimeImpact;
+  if (!impact) return undefined;
+  return {
+    buildTimeImpact: {
+      count: impact.nodeIds.length,
+      files: impact.nodeIds.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),
+      note: impact.note,
+      ...(impact.hopLimit && { hopLimit: impact.hopLimit }),
+    },
+  };
 }
 
 function stripExtension(value: string): string {
@@ -604,6 +631,7 @@ export function getBlastRadius(
       label: domainMap.get(id) ?? id,
     })),
     hopBreakdown,
+    ...summarizeBuildTimeImpact(blast, nodeMap),
     ...mapLinks(ctx, canvasPath),
   };
 }
@@ -743,6 +771,10 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
     confidence: edge.confidence,
     ...(edge.kind === "db_query" &&
       edge.confidence === "inferred" && { queryNote: "Likely database query, not proven." }),
+    ...(edge.typeOnly === true && {
+      typeOnly: true as const,
+      note: "Imports types only. It matters when the code is built, not when it runs.",
+    }),
     symbols: edge.symbols.slice(0, 10),
     ...(edge.line !== undefined ? { line: edge.line } : {}),
   }));
@@ -833,6 +865,7 @@ export function getPrArchitectureDiff(
           .map((id) => nodeMap.get(id)?.label ?? id),
         crossedDomains: diff.blastRadius.crossedDomains.slice(0, 20),
       },
+      ...summarizeBuildTimeImpact(diff.blastRadius, nodeMap),
       ...mapLinks(ctx, canvasPath, prPath),
     };
   }
@@ -886,6 +919,7 @@ export function getPrArchitectureDiff(
       externals: blast.impactedExternals.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
       crossedDomains: blast.crossedDomains.slice(0, 20),
     },
+    ...summarizeBuildTimeImpact(blast, nodeMap),
     ...mapLinks(ctx, prPath, prPath),
   };
 }

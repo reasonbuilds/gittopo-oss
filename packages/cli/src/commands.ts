@@ -391,6 +391,18 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   io.stdout(
     `  Crossed Domains:    ${result.crossedDomains.length > 0 ? result.crossedDomains.map((d) => domainMap.get(d) ?? d).join(", ") : "none"}`,
   );
+  const buildTime = result.buildTimeImpact;
+  if (buildTime) {
+    io.stdout(
+      `  Build-time Impact:  ${buildTime.nodeIds.length > 0 ? buildTime.nodeIds.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ") : "none"}`,
+    );
+    io.stdout(`  ${buildTime.note}`);
+    if (buildTime.hopLimit) {
+      io.stdout(
+        `  build-time step limit: ${buildTime.hopLimit.maxHops} (${buildTime.hopLimit.truncated ? "stopped before following all connections" : "no connections cut"})`,
+      );
+    }
+  }
   if (notice) io.stdout(notice);
 
   if (unmatched.length > 0) {

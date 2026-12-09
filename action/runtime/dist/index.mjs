@@ -36,6 +36,8 @@ function detectCycles(ir, options = {}) {
     adjacency.set(id, []);
   }
   const activeEdges = ir.edges.filter((edge) => {
+    if (edge.typeOnly === true)
+      return false;
     if (!allowedKinds.has(edge.kind)) {
       return false;
     }
@@ -191,6 +193,7 @@ function computeBlastRadius(ir, options) {
   const changed = new Set(changedNodeIds);
   const forwardAdj = /* @__PURE__ */ new Map();
   const reverseAdj = /* @__PURE__ */ new Map();
+  const typeReverseAdj = /* @__PURE__ */ new Map();
   const queryEdges = /* @__PURE__ */ new Map();
   let hasLikelyQuery = false;
   for (const edge of ir.edges) {
@@ -204,6 +207,12 @@ function computeBlastRadius(ir, options) {
       if ((srcIsUtil || tgtIsUtil) && !changed.has(edge.source) && !changed.has(edge.target)) {
         continue;
       }
+    }
+    if (edge.typeOnly === true) {
+      const tList = typeReverseAdj.get(edge.target) ?? [];
+      tList.push(edge);
+      typeReverseAdj.set(edge.target, tList);
+      continue;
     }
     const fList = forwardAdj.get(edge.source) ?? [];
     fList.push(edge);
@@ -219,6 +228,9 @@ function computeBlastRadius(ir, options) {
   }
   const measure = (excluded) => measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
+  const buildTimeImpact = typeReverseAdj.size > 0 ? measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, result, options.maxUpstreamHops, () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj)) : void 0;
+  if (buildTimeImpact)
+    result.buildTimeImpact = buildTimeImpact;
   if (!hasLikelyQuery || !result.impactedTables.length)
     return result;
   const links = [];
@@ -249,6 +261,48 @@ function computeBlastRadius(ir, options) {
     riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries)
   };
   return result;
+}
+function describeBuildTimeImpact(count) {
+  if (count === 0) {
+    return "The step limit stopped the walk before it reached any file that depends on the change only through imports of types.";
+  }
+  return `${count} ${count === 1 ? "file depends" : "files depend"} on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.`;
+}
+function collectBuildTimeCallers(changedNodeIds, reverseAdj, typeReverseAdj, runtimeImpact, maxHops) {
+  const impactByNodeId = /* @__PURE__ */ Object.create(null);
+  const edgeIds = /* @__PURE__ */ new Set();
+  const queue = changedNodeIds.map((id) => ({ id, hops: 0 }));
+  const visited = new Set(changedNodeIds);
+  for (const { id, hops } of queue) {
+    if (maxHops !== void 0 && hops >= maxHops)
+      continue;
+    for (const edge of [...reverseAdj.get(id) ?? [], ...typeReverseAdj.get(id) ?? []]) {
+      const next = edge.source;
+      if (!runtimeImpact[next])
+        edgeIds.add(edge.id);
+      if (visited.has(next))
+        continue;
+      visited.add(next);
+      if (!runtimeImpact[next])
+        impactByNodeId[next] = { direction: "upstream", hops: hops + 1 };
+      queue.push({ id: next, hops: hops + 1 });
+    }
+  }
+  return { impactByNodeId, edgeIds };
+}
+function measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, runtime, maxHops, measureWholeRuntime) {
+  const { impactByNodeId, edgeIds } = collectBuildTimeCallers(changedNodeIds, reverseAdj, typeReverseAdj, runtime.impactByNodeId, maxHops);
+  const truncated = maxHops !== void 0 && Object.keys(collectBuildTimeCallers(changedNodeIds, reverseAdj, typeReverseAdj, measureWholeRuntime().impactByNodeId, void 0).impactByNodeId).some((id) => !impactByNodeId[id]);
+  const nodeIds = Object.keys(impactByNodeId).sort(compareLex2);
+  if (!nodeIds.length && !truncated)
+    return void 0;
+  return {
+    nodeIds,
+    edgeIds: [...edgeIds].sort(compareLex2),
+    impactByNodeId,
+    ...maxHops !== void 0 && { hopLimit: { maxHops, truncated } },
+    note: describeBuildTimeImpact(nodeIds.length)
+  };
 }
 function measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded) {
   const impactByNodeId = /* @__PURE__ */ Object.create(null);
@@ -4993,6 +5047,8 @@ function scoreUtilities(ir, options = {}) {
     inDegreeByNodeId[node.id] = 0;
   }
   for (const edge of ir.edges) {
+    if (edge.typeOnly === true)
+      continue;
     inDegreeByNodeId[edge.target] = (inDegreeByNodeId[edge.target] ?? 0) + 1;
   }
   const codeNodeCount = ir.nodes.filter((n) => n.kind !== "db_table" && n.kind !== "external_sdk" && n.kind !== "domain" && n.kind !== "app").length;
@@ -10003,6 +10059,7 @@ async function scoreAncestor(options, base, removed, files) {
       ...impact?.tableQueryEvidence && {
         ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries
       },
+      ...impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note },
       ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
     };
@@ -10286,12 +10343,17 @@ function computeActionRisk(ir, options) {
   if (pr && "warning" in pr) return { riskLevel: "unknown" };
   const changed = pr?.files ?? options.changedFiles;
   const current = changed && changedFileImpact(ir, changed);
+  const buildTimeNotes = [
+    current?.buildTimeImpact?.note,
+    pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`
+  ].filter((note) => Boolean(note));
+  const notes = buildTimeNotes.length > 0 ? { buildTimeNotes } : {};
   const levels = [pr?.ancestorRisk, current?.riskLevel];
   const riskLevel = levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : levels.includes("low") ? "low" : "unknown";
   if (riskLevel === "unknown" || !current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === void 0)
-    return { riskLevel };
+    return { riskLevel, ...notes };
   const depends = (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) && (current?.riskLevel !== riskLevel || current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
-  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
+  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends), ...notes };
 }
 function describePair(pair, html = false) {
   const name = (ref) => {
@@ -10316,6 +10378,7 @@ function renderActionStepSummary(params) {
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
     ...outputs.queryRiskNote ? [outputs.queryRiskNote] : [],
+    ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
     ...params.riskNote ? [
       `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
     ] : [],

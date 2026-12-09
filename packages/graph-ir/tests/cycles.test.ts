@@ -237,4 +237,25 @@ describe("Tarjan SCC cycle detection", () => {
     expect(health.metrics.circularDeps).toBe(0);
     expect(health.score).toBe(100);
   });
+
+  it("does not count a loop that closes only through an import of types, and counts it when the import runs", () => {
+    const loop = (typeOnly: boolean) => {
+      const ir = buildGraph(
+        ["a", "b"],
+        [
+          ["a", "b"],
+          ["b", "a", "server_action_call"],
+        ],
+      );
+      ir.edges = ir.edges.map((edge) =>
+        typeOnly && edge.source === "b" ? { ...edge, typeOnly: true } : edge,
+      );
+      return ir;
+    };
+    const typeLoop = loop(true);
+    expect(detectCycles(typeLoop)).toEqual({ hasCycles: false, cycles: [], cycleEdgeIds: [] });
+    expect(scoreRepoHealth(typeLoop).metrics.circularDeps).toBe(0);
+    expect(scoreRepoHealth(typeLoop).score).toBe(100);
+    expect(detectCycles(loop(false)).cycles).toEqual([["a", "b"]]);
+  });
 });

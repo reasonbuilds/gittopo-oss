@@ -132,4 +132,18 @@ describe("Gravity-sink utility demotion", () => {
     expect(originalUtils?.isUtility).toBeUndefined();
     expect(scoredUtils?.isUtility).toBe(true);
   });
+
+  it("counts only callers that use a file at run time, not imports of its types", () => {
+    const ir = makeStarGraph();
+    const typeOnly = {
+      ...ir,
+      edges: ir.edges.map((edge) =>
+        edge.target === "file:lib/utils.ts" ? { ...edge, typeOnly: true } : edge,
+      ),
+    };
+    const report = scoreUtilities(typeOnly);
+    expect(report.inDegreeByNodeId["file:lib/utils.ts"]).toBe(0);
+    expect(report.utilityNodeIds.has("file:lib/utils.ts")).toBe(false);
+    expect(report.utilityNodeIds.has("file:components/ui/button.tsx")).toBe(true);
+  });
 });

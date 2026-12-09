@@ -142,14 +142,16 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       "table:webhook_events->table:subscriptions",
     ]);
 
-    // DB query edges from Prisma calls & Drizzle table imports
     const dbQueries = ir.edges.filter((e) => e.kind === "db_query");
     expect(dbQueries.map((e) => `${e.source}->${e.target}`)).toEqual([
-      "file:lib/billing.ts->table:invoices",
       "file:lib/billing.ts->table:subscriptions",
       "file:lib/billing.ts->table:users",
-      "file:lib/invoicing.ts->table:invoices",
     ]);
+    expect(
+      ir.edges
+        .filter((e) => e.kind === "import" && e.target === "file:db/schema.ts")
+        .map((e) => e.source),
+    ).toEqual(["file:lib/billing.ts", "file:lib/invoicing.ts"]);
 
     // External SDK nodes & sdk_call edges
     const sdkIds = ir.nodes.filter((n) => n.kind === "external_sdk").map((n) => n.id);
@@ -219,11 +221,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       "file:app/actions/billing.ts",
       "file:app/api/checkout/route.ts",
     ]);
-    expect(billingBlast.impactedTables).toEqual([
-      "table:invoices",
-      "table:subscriptions",
-      "table:users",
-    ]);
+    expect(billingBlast.impactedTables).toEqual(["table:subscriptions", "table:users"]);
     expect(billingBlast.impactedExternals).toEqual(["sdk:stripe"]);
     expect(billingBlast.subgraphNodeIds).not.toContain("file:app/invoices/page.tsx");
 

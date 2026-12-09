@@ -1,6 +1,10 @@
 import type { Directive, HttpMethod } from "@gittopo/graph-ir";
 import { type Expression, type Node, type Program, parseSync } from "oxc-parser";
+import { DatabaseBindings, memberName } from "./database-bindings.js";
+import { takesDrizzleTable } from "./database-client.js";
+import { normalizeTableId } from "./prisma-extractor.js";
 import type {
+  DatabaseRef,
   DrizzleForeignKeyRef,
   ParsedDrizzleTable,
   ParsedDynamicImport,
@@ -23,32 +27,16 @@ const HTTP_METHODS = new Set<HttpMethod>([
   "OPTIONS",
 ]);
 
-const PRISMA_OPERATIONS = new Set([
-  "findMany",
-  "findUnique",
-  "findUniqueOrThrow",
-  "findFirst",
-  "findFirstOrThrow",
-  "create",
-  "createMany",
-  "createManyAndReturn",
-  "update",
-  "updateMany",
-  "updateManyAndReturn",
-  "upsert",
-  "delete",
-  "deleteMany",
-  "count",
-  "aggregate",
-  "groupBy",
-]);
-
-const DRIZZLE_FACTORIES: Record<string, "pg" | "mysql" | "sqlite" | "singlestore"> = {
-  pgTable: "pg",
-  mysqlTable: "mysql",
-  sqliteTable: "sqlite",
-  singlestoreTable: "singlestore",
-};
+export function tableDialect(
+  ref: DatabaseRef | undefined,
+): ParsedDrizzleTable["dialect"] | undefined {
+  if (!ref || ref.conditional) return undefined;
+  for (const dialect of ["pg", "mysql", "sqlite", "singlestore"] as const) {
+    if (ref.specifier !== `drizzle-orm/${dialect}-core`) continue;
+    if (ref.name === `${dialect}Table` && !ref.steps.length) return dialect;
+    if (ref.name === `${dialect}Schema` && ref.steps.join("/") === "call/.table") return dialect;
+  }
+}
 
 function buildLineStarts(source: string): number[] {
   const starts = [0];
@@ -819,6 +807,7 @@ export function extractModuleInfo(
   sourceText: string,
   emitOptions: TypeScriptEmitOptions = DEFAULT_EMIT_OPTIONS,
   browserBuild: BrowserBuildConstants = { typeofWindow: true, nextRuntime: true },
+  resolveDialect = tableDialect,
 ): ParsedModule {
   const lineStarts = buildLineStarts(sourceText);
   const loc = sourceText.length === 0 ? 0 : lineStarts.length;
@@ -829,6 +818,20 @@ export function extractModuleInfo(
 
   const program = parsed.program;
   const mod = parsed.module;
+  const bindings = new DatabaseBindings(program);
+  const databaseExports = new Map<string, DatabaseRef>();
+  const exportedLocals = new Map<string, string>();
+  for (const stmt of program.body) {
+    if (
+      stmt.type === "ExportDefaultDeclaration" &&
+      stmt.declaration.type !== "FunctionDeclaration" &&
+      stmt.declaration.type !== "ClassDeclaration" &&
+      stmt.declaration.type !== "TSInterfaceDeclaration"
+    ) {
+      const ref = bindings.trace(stmt.declaration);
+      if (ref) databaseExports.set("default", ref);
+    }
+  }
 
   const directive = detectTopLevelDirective(program);
 
@@ -987,6 +990,7 @@ export function extractModuleInfo(
             : (entry.exportName.name ?? entry.localName.name ?? "");
 
         if (exportedName) {
+          if (!entry.isType) exportedLocals.set(exportedName, entry.localName.name ?? exportedName);
           definedExportSet.add(exportedName);
           allExportSet.add(exportedName);
           if (!entry.isType && HTTP_METHODS.has(exportedName as HttpMethod)) {
@@ -1016,6 +1020,13 @@ export function extractModuleInfo(
   const fetchCalls: ParsedFetchCall[] = [];
   const envKeySet = new Set<string>();
   const prismaCalls: ParsedPrismaCall[] = [];
+  const tableArguments: {
+    receiver: Expression;
+    argument: Expression;
+    operation: string;
+    line: number;
+    start: number;
+  }[] = [];
   const drizzleTables: ParsedDrizzleTable[] = [];
   const membersByObject = new Map<string, Set<string>>();
   const addMember = (objectName: string, member: string) => {
@@ -1023,6 +1034,7 @@ export function extractModuleInfo(
     set.add(member);
     membersByObject.set(objectName, set);
   };
+  const schemaFactoryRefs: DatabaseRef[] = [];
 
   walkAst(program, {
     JSXElement() {
@@ -1116,22 +1128,36 @@ export function extractModuleInfo(
       }
 
       // 2. Detect Prisma delegate calls: <client>.<model>.<op>(...)
-      if (
-        call.callee.type === "MemberExpression" &&
-        !call.callee.computed &&
-        call.callee.property.type === "Identifier" &&
-        PRISMA_OPERATIONS.has(call.callee.property.name)
-      ) {
-        const operation = call.callee.property.name;
+      if (call.callee.type === "MemberExpression") {
+        const operation = memberName(call.callee) ?? "";
         const inner = unwrapExpression(call.callee.object);
-        if (
-          inner.type === "MemberExpression" &&
-          !inner.computed &&
-          inner.property.type === "Identifier"
-        ) {
+        if (inner.type === "MemberExpression") {
+          const client = bindings.trace(inner.object);
           prismaCalls.push({
-            modelDelegate: inner.property.name,
+            start: call.start,
+            ...(client ? { client } : {}),
+            modelDelegate: memberName(inner) ?? "",
             operation,
+            line: offsetToLine(lineStarts, call.start),
+          });
+        } else {
+          const delegate = bindings.trace(inner);
+          if (delegate)
+            prismaCalls.push({
+              delegate,
+              modelDelegate: "",
+              operation,
+              start: call.start,
+              line: offsetToLine(lineStarts, call.start),
+            });
+        }
+        const arg = call.arguments[0];
+        if (arg && arg.type !== "SpreadElement" && takesDrizzleTable(operation)) {
+          tableArguments.push({
+            receiver: inner,
+            argument: arg,
+            operation,
+            start: call.start,
             line: offsetToLine(lineStarts, call.start),
           });
         }
@@ -1157,22 +1183,6 @@ export function extractModuleInfo(
         return;
       }
 
-      let dialect: "pg" | "mysql" | "sqlite" | "singlestore" | null = null;
-      if (init.callee.type === "Identifier") {
-        dialect = DRIZZLE_FACTORIES[init.callee.name] ?? null;
-      } else if (
-        init.callee.type === "MemberExpression" &&
-        !init.callee.computed &&
-        init.callee.property.type === "Identifier" &&
-        init.callee.property.name === "table"
-      ) {
-        dialect = "pg";
-      }
-
-      if (!dialect) {
-        return;
-      }
-
       const firstArg = init.arguments[0];
       if (!firstArg || firstArg.type === "SpreadElement") {
         return;
@@ -1181,6 +1191,17 @@ export function extractModuleInfo(
       if (!tableName) {
         return;
       }
+      const ref = bindings.trace(init.callee);
+      if (!ref) return;
+      schemaFactoryRefs.push(ref);
+      const dialect = resolveDialect(ref);
+      if (!dialect) return;
+      bindings.tableValues.set(decl.init, {
+        specifier: "",
+        name: varName,
+        steps: [],
+        localTable: normalizeTableId(tableName),
+      });
 
       const references: DrizzleForeignKeyRef[] = [];
       const colsArg = init.arguments[1];
@@ -1224,6 +1245,27 @@ export function extractModuleInfo(
       imp.namespaceAccessedMembers = [...namespaceMembers].sort();
     }
   }
+  for (const [name, local] of exportedLocals) {
+    const ref = bindings.exported(local);
+    if (ref) databaseExports.set(name, ref);
+  }
+  const drizzleCalls: ParsedModule["drizzleCalls"] = tableArguments.flatMap(
+    ({ receiver, argument, operation, line, start }) => {
+      const client = bindings.trace(receiver);
+      const table = bindings.trace(argument);
+      return client || table
+        ? [
+            {
+              ...(client ? { receiver: client } : {}),
+              ...(table ? { table } : {}),
+              operation,
+              line,
+              start,
+            },
+          ]
+        : [];
+    },
+  );
 
   return {
     filePath,
@@ -1242,6 +1284,9 @@ export function extractModuleInfo(
     fetchCalls,
     envKeys: [...envKeySet].sort(),
     prismaCalls,
+    databaseExports,
+    drizzleCalls,
     drizzleTables,
+    schemaFactoryRefs,
   };
 }

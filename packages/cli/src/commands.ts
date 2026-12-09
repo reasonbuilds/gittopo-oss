@@ -93,7 +93,7 @@ Options:
   -v, --version   Show CLI version`);
 }
 
-function summarizeGraphIR(ir: GraphIR, elapsedMs: number): string[] {
+function summarizeGraphIR(ir: GraphIR, elapsedMs: number, unlinkedDatabaseCalls: number): string[] {
   const routes = ir.nodes.filter((n) => n.kind === "route").length;
   const apiRoutes = ir.nodes.filter(
     (n) => n.kind === "api_route" || n.kind === "server_action",
@@ -109,6 +109,7 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number): string[] {
     `  Files:     ${ir.stats.totalFiles}${ir.stats.truncated ? " (truncated)" : ""}`,
     `  Nodes:     ${ir.stats.totalNodes} (${routes} routes, ${apiRoutes} api/actions, ${tables} db tables, ${sdks} external SDKs, ${utilities} utilities)`,
     `  Edges:     ${ir.stats.totalEdges}`,
+    `  Possible database calls without a table link: ${unlinkedDatabaseCalls}`,
     `  Domains:   ${ir.domains.length} (${ir.domains.map((d) => d.label).join(", ") || "none"})`,
   ];
 }
@@ -164,6 +165,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   }
 
   const startedAt = Date.now();
+  let unlinkedDatabaseCalls = 0;
   const { ir, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
     rootDir: targetDir,
     owner,
@@ -171,6 +173,9 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
     commitSha,
     ...(defaultBranch ? { defaultBranch } : {}),
     redact,
+    onReport: (report) => {
+      unlinkedDatabaseCalls = report.unlinkedDatabaseCalls;
+    },
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
 
@@ -181,7 +186,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   const elapsedMs = Date.now() - startedAt;
 
   if (dryRun) {
-    for (const line of summarizeGraphIR(validated, elapsedMs)) {
+    for (const line of summarizeGraphIR(validated, elapsedMs, unlinkedDatabaseCalls)) {
       io.stdout(line);
     }
     if (notice) io.stdout(notice);
@@ -203,6 +208,8 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   const serialized = `${JSON.stringify(validated, null, 2)}\n`;
 
   if (outArg === "-") {
+    if (unlinkedDatabaseCalls)
+      io.stderr(`Possible database calls without a table link: ${unlinkedDatabaseCalls}`);
     io.stdout(serialized.trimEnd());
     if (notice) io.stderr(notice);
     return 0;
@@ -212,7 +219,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   await mkdir(path.dirname(outPath), { recursive: true });
   await writeFile(outPath, serialized, "utf8");
 
-  for (const line of summarizeGraphIR(validated, elapsedMs)) {
+  for (const line of summarizeGraphIR(validated, elapsedMs, unlinkedDatabaseCalls)) {
     io.stdout(line);
   }
   io.stdout(`  Output:    ${outPath}`);

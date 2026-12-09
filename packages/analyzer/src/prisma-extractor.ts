@@ -1,6 +1,8 @@
+import path from "node:path";
 import type { ExtractedForeignKey, ExtractedTable } from "./types.js";
 
 export interface PrismaExtractionResult {
+  clientEntries: string[];
   tables: ExtractedTable[];
   foreignKeys: ExtractedForeignKey[];
   /** Maps camelCase and lowercase Prisma model delegates (e.g. `user`, `subscription`) -> table node ID */
@@ -228,5 +230,21 @@ export function extractPrismaSchema(filePath: string, sourceText: string): Prism
     }
   }
 
-  return { tables, foreignKeys, delegateToTableId };
+  const clientEntries: string[] = [];
+  const clean = stripPrismaCommentsPreservingLines(sourceText);
+  for (const [, block] of clean.matchAll(/^\s*generator\s+\w+\s*\{([^}]*)\}/gm)) {
+    if (!block) continue;
+    const provider = /^\s*provider\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
+    const output = /^\s*output\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
+    if (output && (provider === "prisma-client" || provider === "prisma-client-js")) {
+      clientEntries.push(
+        path.posix.join(
+          path.posix.dirname(filePath),
+          output,
+          provider === "prisma-client" ? "client" : "",
+        ),
+      );
+    }
+  }
+  return { tables, foreignKeys, delegateToTableId, clientEntries };
 }

@@ -5,7 +5,7 @@ var __export = (target, all) => {
 };
 
 // src/main.ts
-import path8 from "node:path";
+import path9 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../packages/graph-ir/dist/cycles.js
@@ -1048,8 +1048,8 @@ function getErrorMap() {
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path9, errorMaps, issueData } = params;
-  const fullPath = [...path9, ...issueData.path || []];
+  const { data, path: path10, errorMaps, issueData } = params;
+  const fullPath = [...path10, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -1165,11 +1165,11 @@ var errorUtil;
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path9, key) {
+  constructor(parent, value, path10, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path9;
+    this._path = path10;
     this._key = key;
   }
   get path() {
@@ -4698,8 +4698,7 @@ var GraphStatsSchema = external_exports.object({
   totalFiles: external_exports.number().int().nonnegative(),
   totalNodes: external_exports.number().int().nonnegative(),
   totalEdges: external_exports.number().int().nonnegative(),
-  truncated: external_exports.boolean(),
-  droppedCodeFiles: external_exports.number().int().positive().safe().optional()
+  truncated: external_exports.boolean()
 }).strict();
 var GraphIRSchema = external_exports.object({
   schemaVersion: external_exports.enum(READABLE_GRAPH_IR_SCHEMA_VERSIONS),
@@ -4712,13 +4711,6 @@ var GraphIRSchema = external_exports.object({
   nodes: external_exports.array(GraphNodeSchema),
   edges: external_exports.array(GraphEdgeSchema)
 }).strict();
-function fileLimitNotice(ir, droppedCodeFiles = ir.stats.droppedCodeFiles) {
-  if (!ir.stats.truncated)
-    return void 0;
-  if (droppedCodeFiles === void 0)
-    return "File limit: code files were dropped, but this map does not record how many.";
-  return `File limit: ${droppedCodeFiles} code ${droppedCodeFiles === 1 ? "file" : "files"} dropped.`;
-}
 
 // ../packages/graph-ir/dist/utility-scorer.js
 var PROTECTED_KINDS = /* @__PURE__ */ new Set([
@@ -4830,30 +4822,30 @@ var GraphIRValidationError = class extends Error {
     this.name = "GraphIRValidationError";
   }
 };
-function assertZeroSourceCodeEgress(payload, path9 = "$") {
+function assertZeroSourceCodeEgress(payload, path10 = "$") {
   if (payload === null || payload === void 0) {
     return;
   }
   if (typeof payload === "string") {
     for (const pattern of SECRET_VALUE_PATTERNS) {
       if (pattern.regex.test(payload)) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path9}: detected secret pattern (${pattern.name})`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path10}: detected secret pattern (${pattern.name})`);
       }
     }
     return;
   }
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
-      assertZeroSourceCodeEgress(payload[i], `${path9}[${i}]`);
+      assertZeroSourceCodeEgress(payload[i], `${path10}[${i}]`);
     }
     return;
   }
   if (typeof payload === "object") {
     for (const [key, value] of Object.entries(payload)) {
       if (FORBIDDEN_EGRESS_KEYS.has(key.toLowerCase())) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path9}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path10}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
       }
-      assertZeroSourceCodeEgress(value, `${path9}.${key}`);
+      assertZeroSourceCodeEgress(value, `${path10}.${key}`);
     }
   }
 }
@@ -4864,9 +4856,6 @@ function parseGraphIR(input) {
     throw new GraphIRValidationError(`Invalid GraphIR v1 payload: ${parsed.error.message}`);
   }
   const ir = parsed.data;
-  if (!ir.stats.truncated && ir.stats.droppedCodeFiles !== void 0) {
-    throw new GraphIRValidationError("A complete map cannot have dropped code files");
-  }
   const nodeIds = /* @__PURE__ */ new Set();
   for (const node of ir.nodes) {
     if (nodeIds.has(node.id)) {
@@ -4913,7 +4902,7 @@ function canonicalizeGraphIR(ir) {
 
 // ../packages/analyzer/dist/analyze.js
 import { access, readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // ../packages/analyzer/package.json
 var package_default = {
@@ -5374,7 +5363,142 @@ function buildDomains(nodes) {
   return domains;
 }
 
+// ../packages/analyzer/dist/database-client.js
+var DatabaseOrigins = class {
+  modules;
+  resolver;
+  generatedEntries;
+  cache = /* @__PURE__ */ new Map();
+  constructor(modules, resolver, generatedEntries) {
+    this.modules = modules;
+    this.resolver = resolver;
+    this.generatedEntries = generatedEntries;
+  }
+  resolve(file, ref, seen = /* @__PURE__ */ new Set()) {
+    if (ref.localTable)
+      return {
+        kind: "table",
+        source: ref.localTable,
+        name: ref.name,
+        steps: ref.steps,
+        ...ref.conditional ? { conditional: true } : {}
+      };
+    const target = this.resolver.resolve(file, ref.specifier);
+    if (ref.name === "PrismaClient" && this.generatedEntries.size && this.resolver.isGeneratedEntry(file, ref.specifier, this.generatedEntries, target)) {
+      return {
+        kind: "package",
+        source: "@prisma/client",
+        name: ref.name,
+        steps: ref.steps,
+        ...ref.conditional ? { conditional: true } : {}
+      };
+    }
+    if (target.kind === "external")
+      return {
+        kind: "package",
+        source: ref.specifier,
+        name: ref.name,
+        steps: ref.steps,
+        ...ref.conditional ? { conditional: true } : {}
+      };
+    if (target.kind !== "internal")
+      return { kind: "unknown", source: file, name: ref.name, steps: ref.steps };
+    const origin = this.export(target.filePath, ref.name, seen);
+    if (!origin)
+      return void 0;
+    return {
+      ...origin,
+      steps: [...origin.steps, ...ref.steps],
+      ...ref.conditional ? { conditional: true } : {}
+    };
+  }
+  export(file, name, seen) {
+    const key = `${file}::${name}`;
+    if (seen.has(key))
+      return void 0;
+    if (this.cache.has(key))
+      return this.cache.get(key);
+    const mod = this.modules.get(file);
+    if (!mod)
+      return void 0;
+    const path10 = new Set(seen).add(key);
+    const local = mod.databaseExports.get(name);
+    const named = mod.reExports.find((r) => r.exportedName === name);
+    let origin;
+    if (local)
+      origin = this.resolve(file, local, path10);
+    else if (named && !named.isType)
+      origin = this.resolve(file, { specifier: named.specifier, name: named.importedName, steps: [] }, path10);
+    else if (mod.definedExports.includes(name))
+      origin = { kind: "unknown", source: file, name, steps: [] };
+    else if (!named && name !== "default") {
+      const matches = mod.starExports.flatMap((star) => {
+        if (star.isType || star.namespaceAlias)
+          return [];
+        const found = this.resolve(file, { specifier: star.specifier, name, steps: [] }, path10);
+        return found ? [found] : [];
+      });
+      if (matches.length === 1)
+        origin = matches[0];
+    }
+    if (!seen.size)
+      this.cache.set(key, origin);
+    return origin;
+  }
+};
+function isPrismaClient(origin) {
+  if (!origin || origin.kind !== "package" || origin.source !== "@prisma/client" && origin.source !== "@prisma/client/edge" || origin.name !== "PrismaClient")
+    return false;
+  const [first, ...rest] = origin.steps;
+  if (first !== "new")
+    return false;
+  if (rest.at(-1) === "transactionClient")
+    rest.pop();
+  while (rest.length)
+    if (rest.shift() !== ".$extends" || rest.shift() !== "call")
+      return false;
+  return true;
+}
+var tableWrites = /* @__PURE__ */ new Set(["insert", "update", "delete", "$count"]);
+var joins = /* @__PURE__ */ new Set([
+  "leftJoin",
+  "leftJoinLateral",
+  "rightJoin",
+  "innerJoin",
+  "innerJoinLateral",
+  "fullJoin",
+  "crossJoin",
+  "crossJoinLateral"
+]);
+function takesDrizzleTable(operation) {
+  return operation === "from" || tableWrites.has(operation) || joins.has(operation);
+}
+function isDrizzleQuery(origin, operation) {
+  if (!origin || origin.kind !== "package" || !origin.source.startsWith("drizzle-orm/") || origin.name !== "drizzle")
+    return false;
+  const [driver, select, call, from, firstTable, ...rest] = origin.steps;
+  if (driver !== "call")
+    return false;
+  if (tableWrites.has(operation))
+    return !select;
+  if (select !== ".select" && select !== ".selectDistinct" && select !== ".selectDistinctOn")
+    return false;
+  if (call !== "call")
+    return false;
+  if (operation === "from")
+    return !from;
+  if (from !== ".from" || firstTable !== "call" || !joins.has(operation))
+    return false;
+  while (rest.length) {
+    const member = rest.shift();
+    if (!member?.startsWith(".") || !joins.has(member.slice(1)) || rest.shift() !== "call")
+      return false;
+  }
+  return true;
+}
+
 // ../packages/analyzer/dist/prisma-extractor.js
+import path2 from "node:path";
 function toCamelCase(modelName) {
   const first = modelName.charAt(0);
   return first ? first.toLowerCase() + modelName.slice(1) : modelName;
@@ -5553,7 +5677,18 @@ function extractPrismaSchema(filePath, sourceText) {
       });
     }
   }
-  return { tables, foreignKeys, delegateToTableId };
+  const clientEntries = [];
+  const clean = stripPrismaCommentsPreservingLines(sourceText);
+  for (const [, block] of clean.matchAll(/^\s*generator\s+\w+\s*\{([^}]*)\}/gm)) {
+    if (!block)
+      continue;
+    const provider = /^\s*provider\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
+    const output = /^\s*output\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
+    if (output && (provider === "prisma-client" || provider === "prisma-client-js")) {
+      clientEntries.push(path2.posix.join(path2.posix.dirname(filePath), output, provider === "prisma-client" ? "client" : ""));
+    }
+  }
+  return { tables, foreignKeys, delegateToTableId, clientEntries };
 }
 
 // ../packages/analyzer/dist/drizzle-extractor.js
@@ -5895,6 +6030,193 @@ function parseSync2(filename, sourceText, options) {
   return wrap(parseSync(filename, sourceText, options));
 }
 
+// ../packages/analyzer/dist/database-bindings.js
+function identifiers(pattern, visit) {
+  switch (pattern.type) {
+    case "Identifier":
+      visit(pattern);
+      break;
+    case "ObjectPattern":
+      for (const property of pattern.properties) {
+        identifiers(property.type === "RestElement" ? property.argument : property.value, visit);
+      }
+      break;
+    case "ArrayPattern":
+      for (const element of pattern.elements)
+        if (element)
+          identifiers(element, visit);
+      break;
+    case "RestElement":
+      identifiers(pattern.argument, visit);
+      break;
+    case "AssignmentPattern":
+      identifiers(pattern.left, visit);
+      break;
+    case "TSParameterProperty":
+      identifiers(pattern.parameter, visit);
+      break;
+    case "TSAsExpression":
+    case "TSNonNullExpression":
+    case "ParenthesizedExpression":
+      identifiers(pattern.expression, visit);
+  }
+}
+function bind(scope, pattern, value) {
+  identifiers(pattern, (id) => scope.declarations.set(id.name, id === pattern ? value : null));
+}
+function memberName(expr) {
+  if (!expr.computed && expr.property.type === "Identifier")
+    return expr.property.name;
+  if (expr.computed && expr.property.type === "Literal" && typeof expr.property.value === "string")
+    return expr.property.value;
+  return void 0;
+}
+var DatabaseBindings = class {
+  tableValues = /* @__PURE__ */ new WeakMap();
+  root = { declarations: /* @__PURE__ */ new Map(), functionScope: true };
+  scopes = /* @__PURE__ */ new WeakMap();
+  constructor(program) {
+    const callbacks = /* @__PURE__ */ new WeakMap();
+    const writes = /* @__PURE__ */ new Set();
+    const stack = [[program, this.root]];
+    for (let entry = stack.pop(); entry; entry = stack.pop()) {
+      const [node, outer] = entry;
+      let scope = outer;
+      if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
+        if (node.type === "FunctionDeclaration" && node.id)
+          bind(outer, node.id, null);
+        scope = { parent: outer, declarations: /* @__PURE__ */ new Map(), functionScope: true };
+        if (node.id)
+          bind(scope, node.id, null);
+        for (const param of node.params)
+          bind(scope, param, null);
+        const receiver = callbacks.get(node);
+        if (receiver && node.params[0]?.type === "Identifier")
+          bind(scope, node.params[0], { transactionReceiver: receiver });
+      } else if (node.type === "CallExpression" && node.callee.type === "MemberExpression" && memberName(node.callee) === "$transaction" && node.arguments[0]) {
+        callbacks.set(node.arguments[0], node.callee.object);
+      } else if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
+        if (node.type === "ClassDeclaration" && node.id)
+          bind(outer, node.id, null);
+        scope = { parent: outer, declarations: /* @__PURE__ */ new Map(), functionScope: false };
+        if (node.id)
+          bind(scope, node.id, null);
+      } else if (node.type === "BlockStatement" || node.type === "CatchClause" || node.type === "ForStatement" || node.type === "ForOfStatement" || node.type === "ForInStatement" || node.type === "SwitchStatement" || node.type === "StaticBlock" || node.type === "TSModuleBlock") {
+        scope = {
+          parent: outer,
+          declarations: /* @__PURE__ */ new Map(),
+          functionScope: node.type === "StaticBlock" || node.type === "TSModuleBlock"
+        };
+        if (node.type === "CatchClause" && node.param)
+          bind(scope, node.param, null);
+      } else if (node.type === "VariableDeclaration") {
+        let target = scope;
+        while (node.kind === "var" && !target.functionScope && target.parent)
+          target = target.parent;
+        for (const decl of node.declarations)
+          bind(target, decl.id, node.kind === "const" || node.kind === "let" ? decl.init : null);
+      } else if (node.type === "ImportDeclaration") {
+        for (const spec of node.specifiers) {
+          const name = spec.type === "ImportSpecifier" ? spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value : spec.type === "ImportNamespaceSpecifier" ? "*" : "default";
+          const isType = node.importKind === "type" || spec.type === "ImportSpecifier" && spec.importKind === "type";
+          bind(scope, spec.local, isType ? null : { specifier: node.source.value, name, steps: [] });
+        }
+      } else if ((node.type === "TSEnumDeclaration" || node.type === "TSModuleDeclaration" || node.type === "TSImportEqualsDeclaration") && node.id.type === "Identifier") {
+        bind(scope, node.id, null);
+      }
+      this.scopes.set(node, scope);
+      if (node.type === "AssignmentExpression" || node.type === "UpdateExpression" || node.type === "ForOfStatement" || node.type === "ForInStatement") {
+        writes.add(node.type === "UpdateExpression" ? node.argument : node.left);
+      }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) {
+          for (const child of value)
+            if (child?.type)
+              stack.push([child, scope]);
+        } else if (value && typeof value === "object" && "type" in value)
+          stack.push([value, scope]);
+      }
+    }
+    for (const target of writes) {
+      identifiers(target, (node) => {
+        for (let scope = this.scopes.get(node); scope; scope = scope.parent) {
+          if (!scope.declarations.has(node.name))
+            continue;
+          scope.declarations.set(node.name, null);
+          break;
+        }
+      });
+    }
+  }
+  lookup(start, name) {
+    for (let scope = start; scope; scope = scope.parent) {
+      if (scope.declarations.has(name))
+        return scope.declarations.get(name) ?? null;
+    }
+    return null;
+  }
+  exported(name) {
+    return this.trace(this.lookup(this.root, name));
+  }
+  trace(value, visited = /* @__PURE__ */ new Set()) {
+    if (!value)
+      return void 0;
+    if ("specifier" in value)
+      return value;
+    if ("transactionReceiver" in value) {
+      const client = this.trace(value.transactionReceiver, visited);
+      return client && { ...client, steps: [...client.steps, "transactionClient"] };
+    }
+    const table = this.tableValues.get(value);
+    if (table)
+      return table;
+    if (visited.has(value))
+      return void 0;
+    visited.add(value);
+    switch (value.type) {
+      case "Identifier":
+        return this.trace(this.lookup(this.scopes.get(value), value.name), visited);
+      case "ParenthesizedExpression":
+      case "TSAsExpression":
+      case "TSNonNullExpression":
+      case "TSSatisfiesExpression":
+      case "TSTypeAssertion":
+        return this.trace(value.expression, visited);
+      case "MemberExpression": {
+        const name = memberName(value);
+        const base = this.trace(value.object, visited);
+        if (!base || name === void 0)
+          return void 0;
+        return base.name === "*" && !base.steps.length ? { ...base, name } : { ...base, steps: [...base.steps, `.${name}`] };
+      }
+      case "CallExpression":
+      case "NewExpression": {
+        const base = this.trace(value.callee, visited);
+        if (!base)
+          return void 0;
+        const steps = [...base.steps];
+        if (value.type === "CallExpression" && steps.at(-1) === "factory")
+          steps.pop();
+        else
+          steps.push(value.type === "NewExpression" ? "new" : "call");
+        return { ...base, steps };
+      }
+      case "ArrowFunctionExpression": {
+        if (value.async || value.body.type === "BlockStatement")
+          return void 0;
+        const ref = this.trace(value.body, visited);
+        return ref && { ...ref, steps: [...ref.steps, "factory"] };
+      }
+      case "LogicalExpression": {
+        if (value.operator !== "??" && value.operator !== "||")
+          return void 0;
+        const right = this.trace(value.right, visited);
+        return right && { ...right, conditional: true };
+      }
+    }
+  }
+};
+
 // ../packages/analyzer/dist/oxc-extractor.js
 var HTTP_METHODS = /* @__PURE__ */ new Set([
   "GET",
@@ -5905,31 +6227,18 @@ var HTTP_METHODS = /* @__PURE__ */ new Set([
   "HEAD",
   "OPTIONS"
 ]);
-var PRISMA_OPERATIONS = /* @__PURE__ */ new Set([
-  "findMany",
-  "findUnique",
-  "findUniqueOrThrow",
-  "findFirst",
-  "findFirstOrThrow",
-  "create",
-  "createMany",
-  "createManyAndReturn",
-  "update",
-  "updateMany",
-  "updateManyAndReturn",
-  "upsert",
-  "delete",
-  "deleteMany",
-  "count",
-  "aggregate",
-  "groupBy"
-]);
-var DRIZZLE_FACTORIES = {
-  pgTable: "pg",
-  mysqlTable: "mysql",
-  sqliteTable: "sqlite",
-  singlestoreTable: "singlestore"
-};
+function tableDialect(ref) {
+  if (!ref || ref.conditional)
+    return void 0;
+  for (const dialect of ["pg", "mysql", "sqlite", "singlestore"]) {
+    if (ref.specifier !== `drizzle-orm/${dialect}-core`)
+      continue;
+    if (ref.name === `${dialect}Table` && !ref.steps.length)
+      return dialect;
+    if (ref.name === `${dialect}Schema` && ref.steps.join("/") === "call/.table")
+      return dialect;
+  }
+}
 function buildLineStarts(source) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) {
@@ -6535,7 +6844,7 @@ var DEFAULT_EMIT_OPTIONS = {
   jsxFactoryNames: ["React"]
 };
 var JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
-function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTIONS, browserBuild = { typeofWindow: true, nextRuntime: true }) {
+function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTIONS, browserBuild = { typeofWindow: true, nextRuntime: true }, resolveDialect = tableDialect) {
   const lineStarts = buildLineStarts(sourceText);
   const loc = sourceText.length === 0 ? 0 : lineStarts.length;
   const parsed = parseSync2(filePath, sourceText, {
@@ -6543,6 +6852,16 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
   });
   const program = parsed.program;
   const mod = parsed.module;
+  const bindings = new DatabaseBindings(program);
+  const databaseExports = /* @__PURE__ */ new Map();
+  const exportedLocals = /* @__PURE__ */ new Map();
+  for (const stmt of program.body) {
+    if (stmt.type === "ExportDefaultDeclaration" && stmt.declaration.type !== "FunctionDeclaration" && stmt.declaration.type !== "ClassDeclaration" && stmt.declaration.type !== "TSInterfaceDeclaration") {
+      const ref = bindings.trace(stmt.declaration);
+      if (ref)
+        databaseExports.set("default", ref);
+    }
+  }
   const directive = detectTopLevelDirective(program);
   const typeOnlyImportStarts = /* @__PURE__ */ new Set();
   for (const stmt of program.body) {
@@ -6566,7 +6885,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
   for (const imp of mod.staticImports) {
     const specifier = imp.moduleRequest.value;
     const line = offsetToLine(lineStarts, imp.start);
-    const bindings = [];
+    const bindings2 = [];
     let isNamespace = false;
     let namespaceLocalName;
     for (const entry of imp.entries) {
@@ -6575,14 +6894,14 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
         isNamespace = true;
         namespaceLocalName = entry.localName.value;
       } else if (kind === "Default") {
-        bindings.push({
+        bindings2.push({
           importedName: "default",
           localName: entry.localName.value,
           isType: entry.isType,
           ...!entry.isType && isUsedOnlyAsType(entry.localName.value) ? { usedOnlyAsType: true } : {}
         });
       } else if (kind === "Name" || kind === "Source") {
-        bindings.push({
+        bindings2.push({
           importedName: entry.importName.name ?? entry.localName.value,
           localName: entry.localName.value,
           isType: entry.isType,
@@ -6595,7 +6914,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     const isSideEffect = !isTypeOnly && imp.entries.length === 0;
     imports.push({
       specifier,
-      bindings,
+      bindings: bindings2,
       isNamespace,
       ...namespaceLocalName ? { namespaceLocalName } : {},
       ...namespaceLocalName !== void 0 && isUsedOnlyAsType(namespaceLocalName) ? { namespaceUsedOnlyAsType: true } : {},
@@ -6664,6 +6983,8 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       } else {
         const exportedName = exportKind === "Default" ? "default" : entry.exportName.name ?? entry.localName.name ?? "";
         if (exportedName) {
+          if (!entry.isType)
+            exportedLocals.set(exportedName, entry.localName.name ?? exportedName);
           definedExportSet.add(exportedName);
           allExportSet.add(exportedName);
           if (!entry.isType && HTTP_METHODS.has(exportedName)) {
@@ -6689,6 +7010,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
   const fetchCalls = [];
   const envKeySet = /* @__PURE__ */ new Set();
   const prismaCalls = [];
+  const tableArguments = [];
   const drizzleTables = [];
   const membersByObject = /* @__PURE__ */ new Map();
   const addMember = (objectName, member) => {
@@ -6696,6 +7018,7 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     set.add(member);
     membersByObject.set(objectName, set);
   };
+  const schemaFactoryRefs = [];
   walkAst(program, {
     JSXElement() {
       hasJsx = true;
@@ -6755,13 +7078,36 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
           }
         }
       }
-      if (call.callee.type === "MemberExpression" && !call.callee.computed && call.callee.property.type === "Identifier" && PRISMA_OPERATIONS.has(call.callee.property.name)) {
-        const operation = call.callee.property.name;
+      if (call.callee.type === "MemberExpression") {
+        const operation = memberName(call.callee) ?? "";
         const inner = unwrapExpression(call.callee.object);
-        if (inner.type === "MemberExpression" && !inner.computed && inner.property.type === "Identifier") {
+        if (inner.type === "MemberExpression") {
+          const client = bindings.trace(inner.object);
           prismaCalls.push({
-            modelDelegate: inner.property.name,
+            start: call.start,
+            ...client ? { client } : {},
+            modelDelegate: memberName(inner) ?? "",
             operation,
+            line: offsetToLine(lineStarts, call.start)
+          });
+        } else {
+          const delegate = bindings.trace(inner);
+          if (delegate)
+            prismaCalls.push({
+              delegate,
+              modelDelegate: "",
+              operation,
+              start: call.start,
+              line: offsetToLine(lineStarts, call.start)
+            });
+        }
+        const arg = call.arguments[0];
+        if (arg && arg.type !== "SpreadElement" && takesDrizzleTable(operation)) {
+          tableArguments.push({
+            receiver: inner,
+            argument: arg,
+            operation,
+            start: call.start,
             line: offsetToLine(lineStarts, call.start)
           });
         }
@@ -6786,15 +7132,6 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       if (init.type !== "CallExpression") {
         return;
       }
-      let dialect = null;
-      if (init.callee.type === "Identifier") {
-        dialect = DRIZZLE_FACTORIES[init.callee.name] ?? null;
-      } else if (init.callee.type === "MemberExpression" && !init.callee.computed && init.callee.property.type === "Identifier" && init.callee.property.name === "table") {
-        dialect = "pg";
-      }
-      if (!dialect) {
-        return;
-      }
       const firstArg = init.arguments[0];
       if (!firstArg || firstArg.type === "SpreadElement") {
         return;
@@ -6803,6 +7140,19 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       if (!tableName) {
         return;
       }
+      const ref = bindings.trace(init.callee);
+      if (!ref)
+        return;
+      schemaFactoryRefs.push(ref);
+      const dialect = resolveDialect(ref);
+      if (!dialect)
+        return;
+      bindings.tableValues.set(decl.init, {
+        specifier: "",
+        name: varName,
+        steps: [],
+        localTable: normalizeTableId(tableName)
+      });
       const references = [];
       const colsArg = init.arguments[1];
       if (colsArg && colsArg.type === "ObjectExpression") {
@@ -6840,6 +7190,24 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       imp.namespaceAccessedMembers = [...namespaceMembers].sort();
     }
   }
+  for (const [name, local] of exportedLocals) {
+    const ref = bindings.exported(local);
+    if (ref)
+      databaseExports.set(name, ref);
+  }
+  const drizzleCalls = tableArguments.flatMap(({ receiver, argument, operation, line, start }) => {
+    const client = bindings.trace(receiver);
+    const table = bindings.trace(argument);
+    return client || table ? [
+      {
+        ...client ? { receiver: client } : {},
+        ...table ? { table } : {},
+        operation,
+        line,
+        start
+      }
+    ] : [];
+  });
   return {
     filePath,
     loc,
@@ -6857,13 +7225,16 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     fetchCalls,
     envKeys: [...envKeySet].sort(),
     prismaCalls,
-    drizzleTables
+    databaseExports,
+    drizzleCalls,
+    drizzleTables,
+    schemaFactoryRefs
   };
 }
 
 // ../packages/analyzer/dist/redactor.js
 import { createHash, randomBytes } from "node:crypto";
-import path2 from "node:path";
+import path3 from "node:path";
 function sha256Hex(salt, namespace, value, length) {
   return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, length);
 }
@@ -6873,7 +7244,7 @@ function redactGraphIR(ir, saltOverride) {
   const redactedNodes = ir.nodes.map((node) => {
     const hashSymbol = (sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;
     if (node.filePath) {
-      const ext = path2.extname(node.filePath);
+      const ext = path3.extname(node.filePath);
       const pathHash = sha256Hex(salt, "path", node.filePath, 16);
       const redactedPath = `redacted/${pathHash}${ext}`;
       const isFileNode = node.id.startsWith("file:");
@@ -6940,7 +7311,7 @@ function redactGraphIR(ir, saltOverride) {
 
 // ../packages/analyzer/dist/resolver.js
 import { readFile, realpath } from "node:fs/promises";
-import path3 from "node:path";
+import path4 from "node:path";
 
 // ../packages/analyzer/dist/sdk-registry.js
 var EXTERNAL_SDK_REGISTRY = [
@@ -7560,7 +7931,7 @@ function matchExternalSdk(specifier) {
 // ../packages/analyzer/dist/resolver.js
 var AUTOMATIC_JSX_MODES = /* @__PURE__ */ new Set(["react-jsx", "react-jsxdev"]);
 function toPosixPath(p) {
-  return p.split(path3.sep).join("/");
+  return p.split(path4.sep).join("/");
 }
 function findEntryInCodeSet(dirRel, candidates, codeFileSet) {
   for (const candidate of candidates) {
@@ -7611,7 +7982,7 @@ var ModuleResolver = class _ModuleResolver {
   resolver;
   workspacePackages;
   constructor(rootDir, codeFileSet, workspacePackages) {
-    this.rootDir = path3.resolve(rootDir);
+    this.rootDir = path4.resolve(rootDir);
     this.codeFileSet = codeFileSet;
     this.workspacePackages = workspacePackages;
     this.resolver = new ResolverFactory({
@@ -7629,18 +8000,18 @@ var ModuleResolver = class _ModuleResolver {
     });
   }
   static async create(rootDir, codeFiles, packageJsonFiles) {
-    const absInput = path3.resolve(rootDir);
+    const absInput = path4.resolve(rootDir);
     const resolvedRoot = await realpath(absInput).catch(() => absInput);
     const codeFileSet = new Set(codeFiles);
     const workspacePackages = /* @__PURE__ */ new Map();
     for (const pkgRel of packageJsonFiles) {
       try {
-        const raw = await readFile(path3.join(resolvedRoot, pkgRel), "utf8");
+        const raw = await readFile(path4.join(resolvedRoot, pkgRel), "utf8");
         const parsed = JSON.parse(raw);
         if (typeof parsed.name !== "string" || parsed.name.length === 0) {
           continue;
         }
-        const dirRel = toPosixPath(path3.dirname(pkgRel)).replace(/^\.$/, "");
+        const dirRel = toPosixPath(path4.dirname(pkgRel)).replace(/^\.$/, "");
         const candidates = [
           "src/index.ts",
           "src/index.tsx",
@@ -7666,8 +8037,8 @@ var ModuleResolver = class _ModuleResolver {
     return new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
   }
   mapResolvedAbsToRepoFile(absPath) {
-    const rel = toPosixPath(path3.relative(this.rootDir, absPath));
-    if (rel.startsWith("..") || path3.isAbsolute(rel)) {
+    const rel = toPosixPath(path4.relative(this.rootDir, absPath));
+    if (rel.startsWith("..") || path4.isAbsolute(rel)) {
       return null;
     }
     if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) {
@@ -7714,7 +8085,7 @@ var ModuleResolver = class _ModuleResolver {
   typeScriptEmitOptions(relPath) {
     let options = {};
     try {
-      const found = this.resolver.findTsconfigSync(path3.join(this.rootDir, relPath));
+      const found = this.resolver.findTsconfigSync(path4.join(this.rootDir, relPath));
       options = found?.tsconfig.compilerOptions ?? {};
     } catch {
       options = {};
@@ -7736,7 +8107,7 @@ var ModuleResolver = class _ModuleResolver {
     if (workspaceFile) {
       return { kind: "internal", filePath: workspaceFile };
     }
-    const absFromFile = path3.join(this.rootDir, fromRelPath);
+    const absFromFile = path4.join(this.rootDir, fromRelPath);
     const result = this.resolver.resolveFileSync(absFromFile, specifier);
     if (result.builtin) {
       return { kind: "builtin", name: result.builtin.resolved };
@@ -7753,11 +8124,38 @@ var ModuleResolver = class _ModuleResolver {
     }
     return { kind: "unresolved", specifier };
   }
+  isGeneratedEntry(fromFile, specifier, entries, target) {
+    const matches = (candidate) => entries.has(toPosixPath(path4.relative(this.rootDir, candidate)).replace(/\.(?:[mc]?[jt]s)$/, ""));
+    if (target.kind === "internal")
+      return matches(path4.join(this.rootDir, target.filePath));
+    const importer = path4.join(this.rootDir, fromFile);
+    if (specifier.startsWith("."))
+      return matches(path4.resolve(path4.dirname(importer), specifier));
+    const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
+    if (!config)
+      return false;
+    const paths = config.paths ?? {};
+    const exact = paths[specifier];
+    if (exact)
+      return exact.length === 1 && !!exact[0] && matches(exact[0]);
+    const patterns = Object.keys(paths).filter((key) => {
+      const star2 = key.indexOf("*");
+      return star2 >= 0 && specifier.startsWith(key.slice(0, star2)) && specifier.endsWith(key.slice(star2 + 1));
+    }).sort((a, b) => b.indexOf("*") - a.indexOf("*"));
+    const pattern = patterns[0];
+    if (!pattern)
+      return !!config.baseUrl && matches(path4.resolve(config.baseUrl, specifier));
+    const replacements = paths[pattern];
+    if (replacements?.length !== 1 || !replacements[0])
+      return false;
+    const star = pattern.indexOf("*");
+    return matches(replacements[0].replace("*", () => specifier.slice(star, specifier.length - (pattern.length - star - 1))));
+  }
 };
 
 // ../packages/analyzer/dist/scanner.js
 import { readdir } from "node:fs/promises";
-import path4 from "node:path";
+import path5 from "node:path";
 var IGNORED_DIRS = /* @__PURE__ */ new Set([
   "node_modules",
   ".git",
@@ -7795,14 +8193,14 @@ function compareLex4(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function toPosixPath2(relPath) {
-  return relPath.split(path4.sep).join("/");
+  return relPath.split(path5.sep).join("/");
 }
 function isSupportedCodeFile(relPath) {
   const lower = relPath.toLowerCase();
   if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
     return false;
   }
-  const ext = path4.extname(lower);
+  const ext = path5.extname(lower);
   return CODE_EXTENSIONS.has(ext);
 }
 function mapInputKind(relPath) {
@@ -7814,11 +8212,8 @@ function mapInputKind(relPath) {
     return "prisma";
   return isSupportedCodeFile(relPath) ? "code" : void 0;
 }
-async function scanRepositoryFiles(rootDir, maxFiles) {
-  if (maxFiles !== void 0 && (!Number.isSafeInteger(maxFiles) || maxFiles < 0)) {
-    throw new Error("maxFiles must be a non-negative whole number");
-  }
-  const resolvedRoot = path4.resolve(rootDir);
+async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
+  const resolvedRoot = path5.resolve(rootDir);
   const codeFiles = [];
   const prismaFiles = [];
   const sqlFiles = [];
@@ -7831,7 +8226,7 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
       if (entry.isSymbolicLink()) {
         continue;
       }
-      const fullPath = path4.join(currentDir, entry.name);
+      const fullPath = path5.join(currentDir, entry.name);
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) {
           continue;
@@ -7842,7 +8237,7 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
       if (!entry.isFile()) {
         continue;
       }
-      const rel = toPosixPath2(path4.relative(resolvedRoot, fullPath));
+      const rel = toPosixPath2(path5.relative(resolvedRoot, fullPath));
       const kind = mapInputKind(rel);
       if (BABEL_CONFIG_NAMES.has(entry.name))
         babelConfigFiles.push(rel);
@@ -7864,9 +8259,11 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
   packageJsonFiles.sort(compareLex4);
   babelConfigFiles.sort(compareLex4);
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
-  const droppedCodeFiles = maxFiles === void 0 ? 0 : Math.max(0, codeFiles.length - maxFiles);
-  if (maxFiles !== void 0 && droppedCodeFiles > 0)
-    codeFiles.length = maxFiles;
+  let truncated = false;
+  if (maxFiles > 0 && codeFiles.length > maxFiles) {
+    codeFiles.splice(maxFiles);
+    truncated = true;
+  }
   return {
     codeFiles,
     prismaFiles,
@@ -7874,8 +8271,7 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
     packageJsonFiles,
     babelConfigFiles,
     totalFilesDiscovered,
-    truncated: droppedCodeFiles > 0,
-    droppedCodeFiles
+    truncated
   };
 }
 
@@ -8113,7 +8509,9 @@ function addEdge(edges, params) {
   if (existing) {
     existing.symbols.add(cleanSymbol);
     existing.typeOnly = existing.typeOnly && params.typeOnly === true;
-    if (params.confidence === "deterministic") {
+    if (params.kind === "db_query" && params.confidence === "inferred") {
+      existing.confidence = "inferred";
+    } else if (params.kind !== "db_query" && params.confidence === "deterministic") {
       existing.confidence = "deterministic";
     }
     if (params.line !== void 0 && (existing.line === void 0 || params.line < existing.line)) {
@@ -8150,13 +8548,13 @@ async function babelConfigAboveRoot(rootDir) {
   const exists = (file) => access(file).then(() => true, () => false);
   let dir = rootDir;
   while (true) {
-    const parent = path5.dirname(dir);
-    if (await exists(path5.join(dir, ".git")))
+    const parent = path6.dirname(dir);
+    if (await exists(path6.join(dir, ".git")))
       return false;
     if (parent === dir)
       return false;
     dir = parent;
-    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path5.join(dir, name))));
+    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path6.join(dir, name))));
     if (hits.some(Boolean))
       return true;
   }
@@ -8169,33 +8567,40 @@ function buildEnvSummary(envKeys) {
   const joined = `${prefix}${safeKeys.join(", ")}`;
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
-async function analyzeRepositoryWithCoverage(options) {
-  const resolvedInput = path5.resolve(options.rootDir);
+async function analyzeRepository(options) {
+  const resolvedInput = path6.resolve(options.rootDir);
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
   const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
   const modules = /* @__PURE__ */ new Map();
   const usesBabel = scanned.babelConfigFiles.length > 0 || await babelConfigAboveRoot(rootDir);
+  const parseFile = async (relPath, resolveDialect = tableDialect) => {
+    const sourceText = await readFile2(path6.join(rootDir, relPath), "utf8");
+    return extractModuleInfo(relPath, sourceText, moduleResolver.typeScriptEmitOptions(relPath), { typeofWindow: !usesBabel, nextRuntime: !usesBabel }, resolveDialect);
+  };
   for (const relPath of scanned.codeFiles) {
-    const sourceText = await readFile2(path5.join(rootDir, relPath), "utf8");
-    const parsed = extractModuleInfo(relPath, sourceText, moduleResolver.typeScriptEmitOptions(relPath), { typeofWindow: !usesBabel, nextRuntime: !usesBabel });
-    modules.set(relPath, parsed);
+    modules.set(relPath, await parseFile(relPath));
   }
   const allTables = /* @__PURE__ */ new Map();
   const allForeignKeys = [];
   const prismaDelegateToTableId = /* @__PURE__ */ new Map();
+  const generatedEntries = /* @__PURE__ */ new Set();
   for (const prismaRel of scanned.prismaFiles) {
-    const content = await readFile2(path5.join(rootDir, prismaRel), "utf8");
+    const content = await readFile2(path6.join(rootDir, prismaRel), "utf8");
     const prismaResult = extractPrismaSchema(prismaRel, content);
+    for (const entry of prismaResult.clientEntries)
+      generatedEntries.add(entry);
     for (const table of prismaResult.tables) {
+      if (table.modelName) {
+        const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
+        const previous = prismaDelegateToTableId.get(delegate);
+        prismaDelegateToTableId.set(delegate, previous === void 0 || previous === table.id ? table.id : null);
+      }
       if (!allTables.has(table.id)) {
         allTables.set(table.id, table);
       }
     }
     allForeignKeys.push(...prismaResult.foreignKeys);
-    for (const [delegate, tableId] of prismaResult.delegateToTableId) {
-      prismaDelegateToTableId.set(delegate, tableId);
-    }
   }
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
   const externalReExports = /* @__PURE__ */ new Map();
@@ -8256,6 +8661,17 @@ async function analyzeRepositoryWithCoverage(options) {
     }
     return found;
   };
+  const factories = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
+  for (const [file, mod] of modules) {
+    const resolveDialect = (ref) => {
+      const origin = ref && factories.resolve(file, ref);
+      if (origin?.kind === "package")
+        return tableDialect({ ...origin, specifier: origin.source });
+    };
+    if (mod.schemaFactoryRefs.some((ref) => resolveDialect(ref) !== tableDialect(ref))) {
+      modules.set(file, await parseFile(file, resolveDialect));
+    }
+  }
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
   for (const table of drizzleResult.tables) {
     if (!allTables.has(table.id)) {
@@ -8264,7 +8680,7 @@ async function analyzeRepositoryWithCoverage(options) {
   }
   allForeignKeys.push(...drizzleResult.foreignKeys);
   for (const sqlRel of scanned.sqlFiles) {
-    const content = await readFile2(path5.join(rootDir, sqlRel), "utf8");
+    const content = await readFile2(path6.join(rootDir, sqlRel), "utf8");
     const sqlResult = extractSqlSchema(sqlRel, content);
     for (const table of sqlResult.tables) {
       if (!allTables.has(table.id)) {
@@ -8342,8 +8758,61 @@ async function analyzeRepositoryWithCoverage(options) {
       });
     }
   };
+  const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
+  let unlinkedDatabaseCalls = 0;
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
+    const possible = /* @__PURE__ */ new Set();
+    const linked = /* @__PURE__ */ new Set();
+    for (const call of mod.prismaCalls) {
+      let origin = call.client && databaseOrigins.resolve(filePath, call.client);
+      let model = call.modelDelegate;
+      if (call.delegate) {
+        const delegate = databaseOrigins.resolve(filePath, call.delegate);
+        const member = delegate?.steps.at(-1);
+        if (!delegate || !member?.startsWith("."))
+          continue;
+        origin = { ...delegate, steps: delegate.steps.slice(0, -1) };
+        model = member.slice(1);
+      }
+      const client = isPrismaClient(origin);
+      const table = prismaDelegateToTableId.get(model);
+      if (client || prismaDelegateToTableId.has(model))
+        possible.add(call.start);
+      if (client && table) {
+        const symbol = call.operation ? `${model}.${call.operation}` : model;
+        if (LIVE_SECRET_GUARD.test(symbol))
+          continue;
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table,
+          kind: "db_query",
+          confidence: origin?.conditional ? "inferred" : "deterministic",
+          symbol,
+          line: call.line
+        });
+      }
+    }
+    for (const call of mod.drizzleCalls) {
+      const receiver = call.receiver && databaseOrigins.resolve(filePath, call.receiver);
+      const table = call.table && databaseOrigins.resolve(filePath, call.table);
+      const query = isDrizzleQuery(receiver, call.operation);
+      if (query || table?.kind === "table")
+        possible.add(call.start);
+      if (query && table?.kind === "table" && !table.steps.length) {
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table.source,
+          kind: "db_query",
+          confidence: receiver?.conditional || table.conditional ? "inferred" : "deterministic",
+          symbol: table.name,
+          line: call.line
+        });
+      }
+    }
+    unlinkedDatabaseCalls += possible.size - linked.size;
     const addServerClientUseThroughReExport = (source, linkedFile, originFile, originName, localName, accessedMembers, line) => {
       for (const { sdk, importedName, viaFile } of findReExportedPackageExport(originFile, originName)) {
         if (viaFile === linkedFile && serverClientExports(sdk.id) === void 0)
@@ -8415,18 +8884,6 @@ async function analyzeRepositoryWithCoverage(options) {
           }
           if (binding.usedOnlyAsType !== true) {
             addServerClientUseThroughReExport(sourceNodeId, origin.filePath, origin.filePath, origin.symbolName, binding.localName, binding.accessedMembers, imp.line);
-          }
-          const drizzleTableId = drizzleResult.symbolToTableId.get(`${origin.filePath}::${origin.symbolName}`);
-          if (drizzleTableId && nodeMap.has(drizzleTableId)) {
-            addEdge(edges, {
-              source: sourceNodeId,
-              target: drizzleTableId,
-              kind: "db_query",
-              confidence: "deterministic",
-              symbol: origin.symbolName,
-              line: imp.line,
-              typeOnly: binding.usedOnlyAsType === true
-            });
           }
         }
       } else if (resolved.kind === "external") {
@@ -8565,19 +9022,6 @@ async function analyzeRepositoryWithCoverage(options) {
         }
       }
     }
-    for (const prismaCall of mod.prismaCalls) {
-      const tableId = prismaDelegateToTableId.get(prismaCall.modelDelegate) ?? prismaDelegateToTableId.get(prismaCall.modelDelegate.toLowerCase());
-      if (tableId && nodeMap.has(tableId)) {
-        addEdge(edges, {
-          source: sourceNodeId,
-          target: tableId,
-          kind: "db_query",
-          confidence: "deterministic",
-          symbol: `${prismaCall.modelDelegate}.${prismaCall.operation}`,
-          line: prismaCall.line
-        });
-      }
-    }
   }
   const nodes = [...nodeMap.values()];
   const edgeList = [...edges.entries()].map(([id, acc]) => ({
@@ -8618,16 +9062,9 @@ async function analyzeRepositoryWithCoverage(options) {
     ir = redactGraphIR(ir);
   }
   ir = canonicalizeGraphIR(ir);
-  return { ir: parseGraphIR(ir), droppedCodeFiles: scanned.droppedCodeFiles };
-}
-
-// ../packages/analyzer/dist/options.js
-function parseWholeNumber(value, option) {
-  const number = Number(value);
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number)) {
-    throw new Error(`${option} must be a non-negative whole number`);
-  }
-  return number;
+  const validated = parseGraphIR(ir);
+  options.onReport?.({ unlinkedDatabaseCalls });
+  return validated;
 }
 
 // ../packages/analyzer/dist/git-meta.js
@@ -8679,7 +9116,7 @@ function detectActionDefaultBranch(env) {
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
 import os from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 function changedFileRisk(ir, changedFiles) {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes.filter(
@@ -8734,14 +9171,14 @@ async function scoreAncestor(options, base, removed, files) {
   const cwd = options.workingDirectory;
   const root = git2(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
   const prefix = git2(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
-  const tmp = await mkdtemp(path6.join(os.tmpdir(), "gittopo-base-"));
-  const snapshot = path6.join(tmp, "snapshot");
-  const env = { GIT_INDEX_FILE: path6.join(tmp, "index") };
+  const tmp = await mkdtemp(path7.join(os.tmpdir(), "gittopo-base-"));
+  const snapshot = path7.join(tmp, "snapshot");
+  const env = { GIT_INDEX_FILE: path7.join(tmp, "index") };
   try {
     await mkdir(snapshot);
     git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
-    git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path6.sep, "/")}/`], env);
-    const { ir: graph, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+    git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path7.sep, "/")}/`], env);
+    const graph = await analyzeRepository({
       rootDir: snapshot,
       owner: options.owner,
       name: options.name,
@@ -8750,10 +9187,8 @@ async function scoreAncestor(options, base, removed, files) {
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
     const ancestorRisk = changedFileRisk(graph, [...removed, ...files]);
-    const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     return {
       ...ancestorRisk ? { ancestorRisk } : {},
-      ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
     };
   } finally {
@@ -8819,7 +9254,7 @@ async function readPullRequestChanges(eventPath, options) {
 
 // src/runner.ts
 import { appendFile, mkdir as mkdir2, writeFile } from "node:fs/promises";
-import path7 from "node:path";
+import path8 from "node:path";
 import { gzipSync } from "node:zlib";
 
 // src/response.ts
@@ -8977,24 +9412,13 @@ var DEFAULT_API_URL = "https://gittopo.com";
 var DEFAULT_WEB_URL = "https://gittopo.com";
 var UPLOAD_TIMEOUT_MS = 6e4;
 var UploadResponseSchema = external_exports.object({ ok: external_exports.literal(true) });
-var MAP_TOO_LARGE_MESSAGE = "GitTopo upload failed with HTTP 413: the map is too large to upload. To upload a smaller map, set the max-files input to the number of code files you want to keep.";
-function isSizeRefusal(text) {
-  try {
-    const body = JSON.parse(text);
-    return typeof body?.error === "string" && Object.keys(body).length === 1 && /^(?:Payload|Decompressed payload) exceeds maximum size of \d+ bytes$/.test(body.error);
-  } catch {
-    return false;
-  }
-}
 var ActionUploadError = class extends Error {
-  constructor(message, retryable = false, tooLarge = false) {
+  constructor(message, retryable = false) {
     super(message);
     this.retryable = retryable;
-    this.tooLarge = tooLarge;
     this.name = "ActionUploadError";
   }
   retryable;
-  tooLarge;
 };
 function safeMapUrl(value, webUrl) {
   if (/[\r\n\u0085\u2028\u2029]/u.test(value) || !URL.canParse(value)) return void 0;
@@ -9051,7 +9475,6 @@ function renderActionStepSummary(params) {
     `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\`${params.localOnly ? " (local checkout)" : ` @ \`${ir.repo.commitSha.slice(0, 12)}\``}`,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
-    ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
     ...params.riskNote ? [
       `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
     ] : [],
@@ -9077,23 +9500,12 @@ function renderActionStepSummary(params) {
   lines.push("");
   return lines.join("\n");
 }
-var BASE_PREFIX = "Pull request base: ";
-function collectFileLimitNotices(head, base) {
-  if (head && base && head === base) {
-    return [`${head} The pull request base was cut the same way.`];
-  }
-  return [head, base ? `${BASE_PREFIX}${base}` : void 0].filter(
-    (notice) => notice !== void 0
-  );
-}
 function formatGitHubOutputs(outputs) {
   return [
     `node-count=${outputs.nodeCount}`,
     `edge-count=${outputs.edgeCount}`,
     `cycle-count=${outputs.cycleCount}`,
     `risk-level=${outputs.riskLevel}`,
-    ...outputs.droppedCodeFiles > 0 ? [`dropped-files=${outputs.droppedCodeFiles}`] : [],
-    ...outputs.baseDroppedCodeFiles ? [`base-dropped-files=${outputs.baseDroppedCodeFiles}`] : [],
     ""
   ].join("\n");
 }
@@ -9142,11 +9554,7 @@ async function uploadMap(options, prepared, apiUrl) {
         );
       }
       if (!response.ok) {
-        const text = await readResponseText(response, signal);
-        if (response.status === 413 && isSizeRefusal(text)) {
-          throw new ActionUploadError(MAP_TOO_LARGE_MESSAGE, false, true);
-        }
-        const reason = serverReason(text, [
+        const reason = serverReason(await readResponseText(response, signal), [
           oidcToken,
           options.oidcRequestToken ?? "",
           options.workspaceToken ?? ""
@@ -9183,8 +9591,8 @@ async function runZeroTrustAction(options) {
   const redact = options.redact ?? false;
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
-  const { ir: analyzed, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
-    rootDir: path7.resolve(options.workingDirectory),
+  const analyzed = await analyzeRepository({
+    rootDir: path8.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
     commitSha: options.commitSha,
@@ -9192,11 +9600,6 @@ async function runZeroTrustAction(options) {
     ...options.ref !== void 0 ? { ref: options.ref } : {},
     ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
   });
-  const baseLimit = options.pullRequest && "files" in options.pullRequest ? options.pullRequest.ancestorFileLimit : void 0;
-  const fileLimitNotices = collectFileLimitNotices(
-    fileLimitNotice(analyzed, droppedCodeFiles),
-    baseLimit?.notice
-  );
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed
   );
@@ -9205,8 +9608,8 @@ async function runZeroTrustAction(options) {
   const riskWarning = options.pullRequest && "warning" in options.pullRequest ? options.pullRequest.warning : riskLevel !== "unknown" ? void 0 : !options.pullRequest && !options.changedFiles ? "Risk is unknown because there is no pull request change list. Run on the pull_request event to score changes." : "Risk is unknown because none of the changed files matched the map.";
   let writtenOutFile;
   if (options.outFile && options.outFile.trim().length > 0) {
-    const resolvedOut = path7.resolve(options.outFile.trim());
-    await mkdir2(path7.dirname(resolvedOut), { recursive: true });
+    const resolvedOut = path8.resolve(options.outFile.trim());
+    await mkdir2(path8.dirname(resolvedOut), { recursive: true });
     if (resolvedOut.endsWith(".gz")) {
       await writeFile(resolvedOut, prepared.gzipped);
     } else {
@@ -9220,8 +9623,6 @@ async function runZeroTrustAction(options) {
     edgeCount: prepared.ir.stats.totalEdges,
     cycleCount: cycles.cycles.length,
     riskLevel,
-    droppedCodeFiles,
-    ...baseLimit ? { baseDroppedCodeFiles: baseLimit.droppedCodeFiles } : {},
     mapUrl: ""
   };
   if (options.githubOutputPath) {
@@ -9231,7 +9632,6 @@ async function runZeroTrustAction(options) {
   const uploadWarning = localOnly && !dryRun ? "Upload skipped. Use the default actions/checkout step on pull_request so the analyzed code matches the event commit." : void 0;
   let uploaded = false;
   let uploadFailure;
-  let mapTooLarge = false;
   if (!dryRun && !localOnly) {
     const defaultMap = safeMapUrl(
       buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
@@ -9244,7 +9644,6 @@ async function runZeroTrustAction(options) {
       uploaded = true;
     } catch (err) {
       uploadFailure = err instanceof Error ? err.message : "GitTopo upload failed.";
-      mapTooLarge = err instanceof ActionUploadError && err.tooLarge;
     }
   }
   if (outputs.mapUrl && options.githubOutputPath) {
@@ -9256,7 +9655,6 @@ async function runZeroTrustAction(options) {
   const riskNote = [
     riskWarning,
     uploadWarning,
-    mapTooLarge ? uploadFailure : void 0,
     ...unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`)
   ].filter(Boolean).join("\n");
   const stepSummary = renderActionStepSummary({
@@ -9269,7 +9667,6 @@ async function runZeroTrustAction(options) {
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
     localOnly,
-    fileLimitNotices,
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
@@ -9284,7 +9681,6 @@ async function runZeroTrustAction(options) {
     exitCode: failureReason ? 1 : 0,
     ...failureReason ? { failureReason } : {},
     warnings: [
-      ...fileLimitNotices,
       ...riskWarning ? [riskWarning] : [],
       ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
@@ -9303,13 +9699,10 @@ async function runZeroTrustAction(options) {
 }
 
 // src/main.ts
-function readRawInput(env, name) {
+function readInput(env, name, edges) {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
-  return env[hyphenKey] ?? env[underscoreKey];
-}
-function readInput(env, name, edges) {
-  const raw = readRawInput(env, name);
+  const raw = env[hyphenKey] ?? env[underscoreKey];
   if (raw === void 0) return void 0;
   const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : void 0;
@@ -9334,12 +9727,10 @@ function readActionOptionsFromEnv(env) {
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
   const workspaceToken = readWorkspaceToken(env);
-  const rawMaxFiles = readRawInput(env, "max-files");
-  const maxFiles = rawMaxFiles === void 0 || rawMaxFiles === "" ? void 0 : parseWholeNumber(rawMaxFiles, "max-files");
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
-  const name = slugName?.trim() || path8.basename(path8.resolve(workingDirectory)) || "repo";
+  const name = slugName?.trim() || path9.basename(path9.resolve(workingDirectory)) || "repo";
   const rawSha = env.GITHUB_SHA?.trim() ?? "";
   const commitSha = rawSha.length >= 7 ? rawSha : "0000000";
   const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
@@ -9362,7 +9753,6 @@ function readActionOptionsFromEnv(env) {
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...workspaceToken ? { workspaceToken } : {},
-    ...maxFiles !== void 0 ? { maxFiles } : {},
     ...defaultBranch ? { defaultBranch } : {},
     ...ref ? { ref } : {},
     ...oidcRequestUrl ? { oidcRequestUrl } : {},
@@ -9395,14 +9785,9 @@ async function runMain(env = process.env, fetchImpl) {
     ...fetchImpl ? { fetchImpl } : {}
   });
 }
-var isEntrypoint = process.argv[1] !== void 0 && path8.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var isEntrypoint = process.argv[1] !== void 0 && path9.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 function escapeCommandData(message) {
   return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-}
-function formatSyncLine(result) {
-  const { nodeCount, edgeCount, cycleCount, riskLevel, droppedCodeFiles } = result.outputs;
-  const dropped = droppedCodeFiles > 0 ? ` dropped-files=${droppedCodeFiles}` : "";
-  return `GitTopo sync: nodes=${nodeCount} edges=${edgeCount} cycles=${cycleCount} risk=${riskLevel} uploaded=${result.uploaded}${dropped}`;
 }
 function annotate(level, message) {
   process.stderr.write(`::${level}::${escapeCommandData(message)}
@@ -9410,8 +9795,10 @@ function annotate(level, message) {
 }
 if (isEntrypoint) {
   runMain().then((result) => {
-    process.stdout.write(`${formatSyncLine(result)}
-`);
+    process.stdout.write(
+      `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}
+`
+    );
     for (const warning of result.warnings) {
       annotate("warning", warning);
     }
@@ -9428,7 +9815,6 @@ if (isEntrypoint) {
   });
 }
 export {
-  formatSyncLine,
   readActionOptionsFromEnv,
   runMain
 };

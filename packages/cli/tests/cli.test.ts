@@ -60,6 +60,20 @@ afterEach(async () => {
 });
 
 describe("@gittopo/cli", () => {
+  it("reports unlinked database calls without mixing the report into the map", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");
+    await writeFile(
+      path.join(dir, "cache.ts"),
+      "export const reset = (cache: any) => cache.parcel.reset();",
+    );
+    const { io, stdout, stderr } = createCaptureIO();
+    expect(await runCli(["analyze", dir, "--out", "-"], io)).toBe(0);
+    expect(
+      parseGraphIR(JSON.parse(stdout.join("\n"))).edges.filter((e) => e.kind === "db_query"),
+    ).toEqual([]);
+    expect(stderr).toEqual(["Possible database calls without a table link: 1"]);
+  });
   it("runs `gittopo analyze --dry-run` without writing output and prints validated summary + sample payload", async () => {
     const { io, stdout, stderr } = createCaptureIO();
     const code = await runCli(

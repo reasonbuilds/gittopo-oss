@@ -9,6 +9,7 @@ export interface AnalyzeRepositoryOptions {
   ref?: string;
   redact?: boolean;
   maxFiles?: number;
+  onReport?: (report: { unlinkedDatabaseCalls: number }) => void;
 }
 
 export interface ImportBinding {
@@ -63,9 +64,20 @@ export interface ParsedFetchCall {
 }
 
 export interface ParsedPrismaCall {
+  start: number;
+  client?: DatabaseRef;
+  delegate?: DatabaseRef;
   modelDelegate: string;
   operation: string;
   line: number;
+}
+
+export interface DatabaseRef {
+  specifier: string;
+  name: string;
+  steps: string[];
+  conditional?: true;
+  localTable?: string;
 }
 
 export interface DrizzleForeignKeyRef {
@@ -106,7 +118,16 @@ export interface ParsedModule {
   fetchCalls: ParsedFetchCall[];
   envKeys: string[];
   prismaCalls: ParsedPrismaCall[];
+  databaseExports: Map<string, DatabaseRef>;
+  drizzleCalls: {
+    receiver?: DatabaseRef;
+    table?: DatabaseRef;
+    operation: string;
+    line: number;
+    start: number;
+  }[];
   drizzleTables: ParsedDrizzleTable[];
+  schemaFactoryRefs: DatabaseRef[];
 }
 
 export interface ExtractedTable {

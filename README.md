@@ -1,6 +1,6 @@
 # GitTopo
 
-**Google Maps for any codebase — deterministic Oxc AST, semantic zoom, zero LLM edge hallucinations, live PR blast radius & MCP.**
+**Explore a codebase as a map, follow connections between files, and see what a pull request affects.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/reasonbuilds/gittopo-oss/actions/workflows/ci.yml/badge.svg)](https://github.com/reasonbuilds/gittopo-oss/actions/workflows/ci.yml)
@@ -9,7 +9,7 @@
 
 GitTopo turns any TypeScript, JavaScript, or Next.js repository into a deterministic architectural map you can zoom like Google Maps, query from AI coding agents over MCP, and diff on every pull request—without uploading a single line of private source code.
 
-- **Zero hallucinated edges:** Every import, route, API endpoint, server action, Prisma/Drizzle/SQL table, and external SDK dependency is extracted deterministically with `oxc-parser` + `oxc-resolver`.
+- **Source-based connections:** GitTopo reads source files. It distinguishes links it can trace from likely matches. An import alone does not mean a file queries a database table.
 - **Google-Maps semantic zoom (`L0`–`L3`):** Enforces a hard `<= 150` mounted node budget with gravity-sink utility demotion (`cn`, `logger`, `env`), eliminating hairball diagrams on 50k+ LOC monorepos.
 - **Deterministic PR blast radius & cycle detection:** N-hop upstream/downstream BFS impact analysis and Tarjan SCC circular dependency checks run locally, in CI, or on GitHub PRs.
 - **Zero-trust private CI:** Run the MIT GitHub Action inside your own runner—`0 bytes` of source code leave your environment, and only sanitized `GraphIR` metadata is uploaded via short-lived GitHub OIDC.
@@ -35,6 +35,10 @@ Add a live architecture map badge to your README:
 ---
 
 ## Command Line Tool
+
+For Prisma, the map follows a [client import](https://www.prisma.io/docs/orm/prisma-client/setup-and-configuration/generating-prisma-client) to a model in the schema. This works with [custom model methods](https://www.prisma.io/docs/orm/prisma-client/client-extensions/model) and the client passed to an [interactive transaction](https://www.prisma.io/docs/orm/prisma-client/queries/transactions#interactive-transactions). A cached value with a client fallback gives a possible match, not a certain one.
+
+For Drizzle, GitTopo distinguishes [defining a table](https://orm.drizzle.team/docs/sql-schema-declaration) from passing it to a [select](https://orm.drizzle.team/docs/select), [join](https://orm.drizzle.team/docs/joins), [count](https://orm.drizzle.team/docs/query-utils), [insert](https://orm.drizzle.team/docs/insert), [update](https://orm.drizzle.team/docs/update), or [delete](https://orm.drizzle.team/docs/delete) on a traced client. The analysis report counts possible database calls it found but could not link. Calls hidden behind other wrappers may not be found at all.
 
 Score any local repository, write a short architecture summary for coding agents, simulate blast radius before opening a PR, or gate CI on circular dependencies.
 

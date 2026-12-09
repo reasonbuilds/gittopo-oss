@@ -14,6 +14,10 @@ inputs:
     description: "GitTopo Cloud ingest API base URL."
     required: false
     default: "https://api.gittopo.com"
+  web-url:
+    description: "Base URL for links to the repository map."
+    required: false
+    default: "https://gittopo.com"
   audience:
     description: "OIDC audience requested from GitHub Actions."
     required: false
@@ -48,5 +52,5 @@ outputs:
     description: "Clickable GitTopo interactive map URL for this repository commit."
 
 runs:
-  using: "node20"
-  main: "dist/main.js"
+  using: "node24"
+  main: "runtime/dist/index.mjs"

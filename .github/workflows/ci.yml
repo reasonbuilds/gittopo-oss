@@ -15,6 +15,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  action:
+    name: Action from a clean checkout
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Analyze the fixture without installing anything
+        uses: ./action
+        id: analysis
+        with:
+          working-directory: fixtures/next-saas-demo
+          dry-run: "true"
+      - name: Verify the fixture cycle was found
+        env:
+          CYCLES: ${{ steps.analysis.outputs.cycle-count }}
+        run: test "$CYCLES" = 1
+
   ci:
     name: Lint, Typecheck, Test & Build
     runs-on: ubuntu-latest
@@ -48,3 +64,9 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Verify the shipped Action matches the locked dependencies and source
+        run: |
+          pnpm install --frozen-lockfile --os linux,darwin,win32 --cpu x64,arm64 --libc glibc
+          pnpm --filter @gittopo/action bundle "$RUNNER_TEMP/gittopo-action"
+          diff -qr action/runtime/dist "$RUNNER_TEMP/gittopo-action"

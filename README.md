@@ -122,7 +122,9 @@ Add to your Antigravity MCP config (`~/.gemini/antigravity/mcp_config.json`):
 
 For private repositories, AST parsing runs **inside your own GitHub Actions runner**. GitTopo validates `assertZeroSourceCodeEgress(ir)` before any network call and authenticates using a short-lived **GitHub OIDC JWT**—no static API keys, no source code egress.
 
-Create `.github/workflows/gittopo.yml`:
+The Action includes its dependencies. No package install or build step is needed on GitHub's Ubuntu, macOS or Windows runners for x64 and Arm64.
+
+The `v1` tag has not been published. Until then, replace `FULL_COMMIT_SHA` below with a reviewed commit that includes `action/runtime/dist/index.mjs`. Create `.github/workflows/gittopo.yml`:
 
 ```yaml
 name: GitTopo Architecture Sync
@@ -144,7 +146,7 @@ jobs:
 
       - name: Analyze & Sync Sanitized GraphIR
         id: gittopo
-        uses: reasonbuilds/gittopo-oss/action@v1
+        uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA
         with:
           working-directory: "."
           redact: "false" # Set "true" to SHA-256 hash file paths & symbol names

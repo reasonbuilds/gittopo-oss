@@ -131,6 +131,14 @@ export const GraphStatsSchema = z
     totalEdges: z.number().int().nonnegative(),
     truncated: z.boolean(),
     droppedCodeFiles: z.number().int().positive().safe().optional(),
+    skippedFolders: z.number().int().positive().safe().optional(),
+    ignoredFiles: z.number().int().positive().safe().optional(),
+    skippedLinks: z.number().int().positive().safe().optional(),
+    otherTypeFiles: z.number().int().positive().safe().optional(),
+    unparsedFiles: z.number().int().positive().safe().optional(),
+    unreadableTsconfigs: z.number().int().positive().safe().optional(),
+    unmatchedPackages: z.number().int().positive().safe().optional(),
+    stoppedChains: z.number().int().positive().safe().optional(),
   })
   .strict();
 
@@ -160,6 +168,73 @@ export function fileLimitNotice(
   if (droppedCodeFiles === undefined)
     return "File limit: code files were dropped, but this map does not record how many.";
   return `File limit: ${droppedCodeFiles} code ${droppedCodeFiles === 1 ? "file" : "files"} dropped.`;
+}
+
+/** What one run did not read, or could not read in full. */
+export interface RunCoverage {
+  skippedFolders: number;
+  ignoredFiles: number;
+  skippedLinks: number;
+  otherTypeFiles: number;
+  /** Code files with a syntax error, read only as far as the parser could recover. */
+  unparsedFiles: string[];
+  /** tsconfig.json files that could not be read; imports there were found by plain file lookup. */
+  unreadableTsconfigs: string[];
+  /** Outside packages imported at run time that match no known service, so they get no link. */
+  unmatchedPackages: string[];
+  /** Chains of index files that the 25-step guard stopped. */
+  stoppedChains: number;
+}
+
+export type RunCoverageCounts = { [K in keyof RunCoverage]: number };
+
+export function runCoverageCounts(coverage: RunCoverage): RunCoverageCounts {
+  return {
+    skippedFolders: coverage.skippedFolders,
+    ignoredFiles: coverage.ignoredFiles,
+    skippedLinks: coverage.skippedLinks,
+    otherTypeFiles: coverage.otherTypeFiles,
+    unparsedFiles: coverage.unparsedFiles.length,
+    unreadableTsconfigs: coverage.unreadableTsconfigs.length,
+    unmatchedPackages: coverage.unmatchedPackages.length,
+    stoppedChains: coverage.stoppedChains,
+  };
+}
+
+const COVERAGE_NOTICES: Array<[keyof RunCoverage, string]> = [
+  [
+    "skippedFolders",
+    "Folders not read (listed in .gitignore, or tool folders such as node_modules)",
+  ],
+  ["ignoredFiles", "Files not read because .gitignore lists them"],
+  ["skippedLinks", "Symbolic links not followed"],
+  [
+    "otherTypeFiles",
+    "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files",
+  ],
+  ["unparsedFiles", "Code files with a syntax error, read only in part"],
+  [
+    "unreadableTsconfigs",
+    "tsconfig.json files that could not be read (imports there were found by plain file lookup, without path aliases)",
+  ],
+  ["unmatchedPackages", "Outside packages that match no known service and get no link"],
+  ["stoppedChains", "Chains of index files stopped after 25 steps"],
+];
+
+/**
+ * One line for each count above zero. The counts come from the run when it is given, otherwise
+ * from the map, which records them from the run that made it.
+ */
+export function runCoverageNotices(ir: GraphIR, coverage?: RunCoverage): string[] {
+  const counts: { [K in keyof RunCoverage]?: number | undefined } = coverage
+    ? runCoverageCounts(coverage)
+    : ir.stats;
+  const lines: string[] = [];
+  for (const [key, label] of COVERAGE_NOTICES) {
+    const count = counts[key] ?? 0;
+    if (count > 0) lines.push(`${label}: ${count}.`);
+  }
+  return lines;
 }
 
 export type RiskLevel = "low" | "medium" | "high";

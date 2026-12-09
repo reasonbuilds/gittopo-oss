@@ -13,6 +13,7 @@ import {
   detectCycles,
   fileLimitNotice,
   parseGraphIR,
+  runCoverageNotices,
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 import { requestGitHubOidcToken } from "./oidc.js";
@@ -71,6 +72,8 @@ export interface ZeroTrustActionResult {
   failureReason?: string;
   failedLeakPairs?: string[];
   warnings: string[];
+  /** What the run did not read, or could not read in full, as plain lines. */
+  coverageNotices: string[];
   uploaded: boolean;
   dryRun: boolean;
   redacted: boolean;
@@ -235,6 +238,7 @@ export function renderActionStepSummary(params: {
   riskNote?: string;
   fileLimitNotices?: string[];
   leakCheckPartial?: boolean;
+  coverageNotices?: string[];
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -259,6 +263,7 @@ export function renderActionStepSummary(params: {
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
+    ...(params.coverageNotices ?? []).map((notice) => `- ${notice}`),
     ...(outputs.queryRiskNote ? [outputs.queryRiskNote] : []),
     ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
     ...(params.riskNote
@@ -456,7 +461,11 @@ export async function runZeroTrustAction(
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
 
-  const { ir: analyzed, droppedCodeFiles } = await analyzeRepositoryWithCoverage({
+  const {
+    ir: analyzed,
+    droppedCodeFiles,
+    coverage,
+  } = await analyzeRepositoryWithCoverage({
     rootDir: path.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
@@ -474,6 +483,14 @@ export async function runZeroTrustAction(
   const leakCheckPartial = options.failOnLeaks === true && headLimitNotice !== undefined;
   const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
   const redactedIds = new Map<string, string>();
+  const coverageNotices = [
+    ...runCoverageNotices(analyzed, coverage),
+    ...(options.pullRequest && "files" in options.pullRequest
+      ? (options.pullRequest.ancestorCoverageNotices ?? []).map(
+          (notice) => `${BASE_PREFIX}${notice}`,
+        )
+      : []),
+  ];
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed, undefined, redactedIds)) : analyzed,
   );
@@ -581,6 +598,7 @@ export async function runZeroTrustAction(
     localOnly,
     fileLimitNotices,
     leakCheckPartial,
+    coverageNotices,
     ...(riskNote ? { riskNote } : {}),
   });
 
@@ -610,6 +628,7 @@ export async function runZeroTrustAction(
       ...(uploadWarning ? [uploadWarning] : []),
       ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),
     ],
+    coverageNotices,
     uploaded,
     dryRun,
     redacted: prepared.ir.redacted,

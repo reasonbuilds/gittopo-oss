@@ -145,6 +145,8 @@ export interface ParsedModule {
   }[];
   drizzleTables: ParsedDrizzleTable[];
   schemaFactoryRefs: DatabaseRef[];
+  /** Number of syntax errors; the file was then read only as far as the parser could recover. */
+  parseErrors?: number;
 }
 
 export interface ExtractedTable {

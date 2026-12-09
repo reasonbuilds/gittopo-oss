@@ -1,4 +1,4 @@
-import type { GraphIR } from "@gittopo/graph-ir";
+import type { GraphIR, RunCoverage } from "@gittopo/graph-ir";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import manifest from "../package.json" with { type: "json" };
 import {
@@ -22,6 +22,7 @@ export interface LocalMcpServerOptions {
   baseUrl?: string;
   publicGitHub?: boolean;
   droppedCodeFiles?: number;
+  coverage?: RunCoverage;
   name?: string;
   version?: string;
 }
@@ -34,6 +35,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     ...(options.droppedCodeFiles !== undefined
       ? { droppedCodeFiles: options.droppedCodeFiles }
       : {}),
+    ...(options.coverage !== undefined ? { coverage: options.coverage } : {}),
   };
 
   const answer = (run: () => unknown, baseIr?: GraphIR) => {

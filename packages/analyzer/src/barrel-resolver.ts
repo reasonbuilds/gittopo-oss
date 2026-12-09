@@ -32,6 +32,8 @@ export interface SymbolOrigin {
 
 export class BarrelSymbolResolver {
   private readonly index = new Map<string, ExportIndexEntry>();
+  /** Files and names where a chain of re-exports was stopped after 25 steps. */
+  private readonly stoppedChains = new Set<string>();
 
   constructor(modules: Map<string, ParsedModule>, resolver: ModuleResolver) {
     // Pass 1: build export & re-export tables for every parsed file
@@ -88,6 +90,11 @@ export class BarrelSymbolResolver {
     return this.index.get(filePath);
   }
 
+  /** Number of distinct places where a chain of index files was stopped after 25 steps. */
+  stoppedChainCount(): number {
+    return this.stoppedChains.size;
+  }
+
   /**
    * Pass 2: deterministically trace an imported symbol through any chain of
    * named re-exports (`export { a as b } from './x'`) and star re-exports
@@ -100,6 +107,7 @@ export class BarrelSymbolResolver {
     depth = 0,
   ): SymbolOrigin {
     const visitKey = `${targetFile}::${symbolName}`;
+    if (!visited.has(visitKey) && depth > 25) this.stoppedChains.add(visitKey);
     if (visited.has(visitKey) || depth > 25) {
       return {
         filePath: targetFile,
@@ -175,6 +183,7 @@ export class BarrelSymbolResolver {
     depth: number,
   ): boolean {
     const key = `${filePath}::${symbolName}`;
+    if (!visited.has(key) && depth > 25) this.stoppedChains.add(key);
     if (visited.has(key) || depth > 25) return false;
     visited.add(key);
 

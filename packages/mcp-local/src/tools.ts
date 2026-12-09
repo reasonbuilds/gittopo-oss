@@ -11,6 +11,7 @@ import {
   type ImpactDirection,
   type NodeKind,
   type RiskLevel,
+  type RunCoverage,
   computeBlastRadius,
   computePrArchitectureDiff,
   describeTableQueryEvidence,
@@ -21,6 +22,7 @@ import {
   fileLimitNotice,
   parseGraphIR,
   projectSemanticZoom,
+  runCoverageNotices,
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 
@@ -32,14 +34,22 @@ export interface ToolContext {
   baseUrl?: string;
   publicGitHub?: boolean;
   droppedCodeFiles?: number;
+  coverage?: RunCoverage;
 }
 
 export interface FileLimitFields {
   fileLimitNotice?: string;
   baseFileLimitNotice?: string;
+  coverageNotices?: string[];
+  baseCoverageNotices?: string[];
 }
 
-const FILE_LIMIT_KEYS = ["fileLimitNotice", "baseFileLimitNotice"] as const;
+const FILE_LIMIT_KEYS = [
+  "fileLimitNotice",
+  "baseFileLimitNotice",
+  "coverageNotices",
+  "baseCoverageNotices",
+] as const;
 
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
@@ -1025,9 +1035,13 @@ export function checkBoundaryHealth(
 export function fileLimitFields(ctx: ToolContext, baseIr?: GraphIR): FileLimitFields {
   const notice = fileLimitNotice(ctx.ir, ctx.droppedCodeFiles);
   const baseNotice = baseIr !== undefined ? fileLimitNotice(baseIr) : undefined;
+  const coverageNotices = runCoverageNotices(ctx.ir, ctx.coverage);
+  const baseCoverageNotices = baseIr !== undefined ? runCoverageNotices(baseIr) : [];
   return {
     ...(notice !== undefined ? { fileLimitNotice: notice } : {}),
     ...(baseNotice !== undefined ? { baseFileLimitNotice: baseNotice } : {}),
+    ...(coverageNotices.length > 0 ? { coverageNotices } : {}),
+    ...(baseCoverageNotices.length > 0 ? { baseCoverageNotices } : {}),
   };
 }
 

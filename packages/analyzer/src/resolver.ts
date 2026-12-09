@@ -9,7 +9,13 @@ const AUTOMATIC_JSX_MODES = new Set(["react-jsx", "react-jsxdev"]);
 
 export type ResolvedImport =
   | { kind: "internal"; filePath: string }
-  | { kind: "external"; packageName: string; specifier: string }
+  | {
+      kind: "external";
+      packageName: string;
+      specifier: string;
+      /** The name led to a file of this repository that the run does not read, not to a package. */
+      inRepository?: true;
+    }
   | { kind: "builtin"; name: string }
   | { kind: "unresolved"; specifier: string };
 
@@ -76,11 +82,16 @@ function extractExportTargets(exportsField: unknown): string[] {
   return results;
 }
 
+const TSCONFIG_LOAD_ERROR = /Failed to load tsconfig "([^"]+)"/;
+
 export class ModuleResolver {
   private readonly rootDir: string;
   private readonly codeFileSet: Set<string>;
   private readonly resolver: ResolverFactory;
+  /** Finds files by plain lookup, without tsconfig.json, for folders whose tsconfig.json cannot be read. */
+  private readonly plainResolver: ResolverFactory;
   private readonly workspacePackages: Map<string, WorkspacePackageEntry>;
+  private readonly unreadableTsconfigs = new Set<string>();
 
   private constructor(
     rootDir: string,
@@ -90,8 +101,7 @@ export class ModuleResolver {
     this.rootDir = path.resolve(rootDir);
     this.codeFileSet = codeFileSet;
     this.workspacePackages = workspacePackages;
-    this.resolver = new ResolverFactory({
-      tsconfig: "auto",
+    const options = {
       extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"],
       extensionAlias: {
         ".js": [".ts", ".tsx", ".js", ".jsx"],
@@ -102,7 +112,22 @@ export class ModuleResolver {
       conditionNames: ["types", "import", "node", "default"],
       mainFields: ["module", "main"],
       builtinModules: true,
-    });
+    };
+    this.resolver = new ResolverFactory({ ...options, tsconfig: "auto" });
+    this.plainResolver = new ResolverFactory(options);
+  }
+
+  /** tsconfig.json files that could not be read, relative to the scanned root, in name order. */
+  unreadableTsconfigFiles(): string[] {
+    return [...this.unreadableTsconfigs].sort();
+  }
+
+  /** Records the tsconfig.json named in a resolver error, and returns true when there is one. */
+  private noteTsconfigError(message: string | undefined): boolean {
+    const file = message ? TSCONFIG_LOAD_ERROR.exec(message)?.[1] : undefined;
+    if (!file) return false;
+    this.unreadableTsconfigs.add(toPosixPath(path.relative(this.rootDir, file)));
+    return true;
   }
 
   static async create(
@@ -206,7 +231,8 @@ export class ModuleResolver {
     try {
       const found = this.resolver.findTsconfigSync(path.join(this.rootDir, relPath));
       options = (found?.tsconfig.compilerOptions ?? {}) as Record<string, unknown>;
-    } catch {
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
       options = {};
     }
     const importsNotUsedAsValues = String(options.importsNotUsedAsValues ?? "").toLowerCase();
@@ -237,22 +263,37 @@ export class ModuleResolver {
     }
 
     const absFromFile = path.join(this.rootDir, fromRelPath);
-    const result = this.resolver.resolveFileSync(absFromFile, specifier);
+    let result = this.resolver.resolveFileSync(absFromFile, specifier);
+    if (this.noteTsconfigError(result.error)) {
+      result = this.plainResolver.resolveFileSync(absFromFile, specifier);
+    }
 
     if (result.builtin) {
       return { kind: "builtin", name: result.builtin.resolved };
     }
 
+    let inRepository = false;
     if (result.path) {
       const repoFile = this.mapResolvedAbsToRepoFile(result.path);
       if (repoFile) {
         return { kind: "internal", filePath: repoFile };
       }
+      const rel = toPosixPath(path.relative(this.rootDir, result.path));
+      inRepository =
+        !rel.startsWith("..") &&
+        !path.isAbsolute(rel) &&
+        !rel.startsWith("node_modules/") &&
+        !rel.includes("/node_modules/");
     }
 
     const pkgName = extractPackageName(specifier);
     if (pkgName) {
-      return { kind: "external", packageName: pkgName, specifier };
+      return {
+        kind: "external",
+        packageName: pkgName,
+        specifier,
+        ...(inRepository ? { inRepository: true as const } : {}),
+      };
     }
 
     return { kind: "unresolved", specifier };

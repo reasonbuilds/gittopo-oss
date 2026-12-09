@@ -7,6 +7,7 @@ import {
   type GraphEdge,
   type GraphIR,
   type GraphNode,
+  type RunCoverage,
   applyUtilityScoring,
   canonicalizeGraphIR,
   isNodeModuleWithoutBrowserBuild,
@@ -149,7 +150,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
 
 export async function analyzeRepositoryWithCoverage(
   options: AnalyzeRepositoryOptions,
-): Promise<{ ir: GraphIR; droppedCodeFiles: number }> {
+): Promise<{ ir: GraphIR; droppedCodeFiles: number; coverage: RunCoverage }> {
   const resolvedInput = path.resolve(options.rootDir);
   const rootDir = await realpath(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
@@ -375,6 +376,7 @@ export async function analyzeRepositoryWithCoverage(
 
   // Step 7: Emit db_table nodes & fk_relation edges
   const edges = new Map<string, EdgeAccumulator>();
+  const unmatchedPackages = new Set<string>();
 
   for (const table of allTables.values()) {
     nodeMap.set(table.id, {
@@ -658,6 +660,8 @@ export async function analyzeRepositoryWithCoverage(
               typeOnly: sym.typeOnly,
             });
           }
+        } else if (!resolved.inRepository) {
+          unmatchedPackages.add(resolved.packageName);
         }
       }
     }
@@ -713,6 +717,8 @@ export async function analyzeRepositoryWithCoverage(
             symbol: resolved.packageName,
             line: dyn.line,
           });
+        } else if (!resolved.inRepository) {
+          unmatchedPackages.add(resolved.packageName);
         }
       }
     }
@@ -818,7 +824,19 @@ export async function analyzeRepositoryWithCoverage(
 
   // Deterministic canonicalization + strict zero-trust schema validation
   ir = canonicalizeGraphIR(ir);
+  const coverage: RunCoverage = {
+    skippedFolders: scanned.skippedFolders,
+    ignoredFiles: scanned.ignoredFiles,
+    skippedLinks: scanned.skippedLinks,
+    otherTypeFiles: scanned.otherTypeFiles,
+    unparsedFiles: [...modules.values()]
+      .filter((mod) => mod.parseErrors !== undefined)
+      .map((mod) => mod.filePath),
+    unreadableTsconfigs: moduleResolver.unreadableTsconfigFiles(),
+    unmatchedPackages: [...unmatchedPackages].sort(),
+    stoppedChains: barrelResolver.stoppedChainCount(),
+  };
   const validated = parseGraphIR(ir);
   options.onReport?.({ unlinkedDatabaseCalls });
-  return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles };
+  return { ir: validated, droppedCodeFiles: scanned.droppedCodeFiles, coverage };
 }

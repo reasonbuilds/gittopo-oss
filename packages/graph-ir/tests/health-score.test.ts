@@ -1877,6 +1877,9 @@ describe("the rule that decides what proves server code", () => {
         codeNode("lib/db.ts"),
         codeNode("app/stories/page.tsx", client),
         codeNode("app/stories/page.ts", client),
+        codeNode("app/stories/forbidden.tsx", client),
+        codeNode("app/fixtures/forbidden.ts", client),
+        codeNode("app/test/unauthorized.js", client),
         codeNode("app/test/layout.tsx", client),
         codeNode("src/app/test/page.tsx", client),
         codeNode("pages/fixtures/index.tsx", client),
@@ -1888,6 +1891,9 @@ describe("the rule that decides what proves server code", () => {
         ...[
           "app/stories/page.tsx",
           "app/stories/page.ts",
+          "app/stories/forbidden.tsx",
+          "app/fixtures/forbidden.ts",
+          "app/test/unauthorized.js",
           "app/test/layout.tsx",
           "src/app/test/page.tsx",
           "pages/fixtures/index.tsx",
@@ -1898,9 +1904,12 @@ describe("the rule that decides what proves server code", () => {
     );
 
     expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "app/fixtures/forbidden.ts",
+      "app/stories/forbidden.tsx",
       "app/stories/page.ts",
       "app/stories/page.tsx",
       "app/test/layout.tsx",
+      "app/test/unauthorized.js",
       "pages/fixtures/index.tsx",
       "src/app/test/page.tsx",
     ]);

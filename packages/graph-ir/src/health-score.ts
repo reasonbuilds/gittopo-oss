@@ -229,7 +229,11 @@ function isTestOrStoryNode(node: GraphNode): boolean {
  * Route files that Next.js ships to the browser, found below an `app` or `pages` folder.
  * App Router: layout, page, loading, not-found, error, global-error, template and default
  * (nextjs.org/docs/app/getting-started/project-structure, "Routing Files"; `route` is an API
- * endpoint and never a client file), outside private `_folder` folders, which that page says
+ * endpoint and never a client file), and forbidden and unauthorized
+ * (nextjs.org/docs/app/api-reference/file-conventions/forbidden and
+ * nextjs.org/docs/app/api-reference/file-conventions/unauthorized; Next.js
+ * 15.5.8 and 16.5.1 build them into the browser bundle without the experimental flag), outside
+ * private `_folder` folders, which the project-structure page says
  * opt the folder and all its subfolders out of routing. Pages Router: every file outside
  * `pages/api` (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts).
  * Both with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
@@ -238,7 +242,7 @@ function isTestOrStoryNode(node: GraphNode): boolean {
  * test material, so the owner's skip of those folders applies to it.
  */
 const APP_ROUTER_ROUTE_FILE_RE =
-  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default)\.(?:tsx|ts|jsx|js)$/;
+  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;
 const PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
 
 function isRouteFile(node: GraphNode): boolean {

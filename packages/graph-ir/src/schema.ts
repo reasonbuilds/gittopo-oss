@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const GRAPH_IR_SCHEMA_VERSION = "1.0.0" as const;
+export const READABLE_GRAPH_IR_SCHEMA_VERSIONS = ["1.0.0", "1.1.0"] as const;
 export const MAX_MOUNTED_NODES = 150 as const;
 
 export const ArchLaneSchema = z.enum(["ui", "api", "domain", "data", "external"]);
@@ -70,6 +71,7 @@ export const GraphNodeSchema = z
     directive: DirectiveSchema.optional(),
     httpMethods: z.array(HttpMethodSchema).optional(),
     isUtility: z.boolean().optional(),
+    serverOnly: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })
@@ -86,6 +88,7 @@ export const GraphEdgeSchema = z
     confidence: EdgeConfidenceSchema,
     symbols: z.array(z.string().min(1)),
     line: z.number().int().positive().optional(),
+    typeOnly: z.boolean().optional(),
   })
   .strict();
 
@@ -129,7 +132,7 @@ export type GraphStats = z.infer<typeof GraphStatsSchema>;
 
 export const GraphIRSchema = z
   .object({
-    schemaVersion: z.literal(GRAPH_IR_SCHEMA_VERSION),
+    schemaVersion: z.enum(READABLE_GRAPH_IR_SCHEMA_VERSIONS),
     repo: RepoMetaSchema,
     generatedAt: z.string().datetime(),
     analyzerVersion: z.string().min(1),

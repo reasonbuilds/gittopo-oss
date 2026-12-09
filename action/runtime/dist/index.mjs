@@ -4304,6 +4304,7 @@ var NEVER = INVALID;
 
 // ../packages/graph-ir/dist/schema.js
 var GRAPH_IR_SCHEMA_VERSION = "1.0.0";
+var READABLE_GRAPH_IR_SCHEMA_VERSIONS = ["1.0.0", "1.1.0"];
 var ArchLaneSchema = external_exports.enum(["ui", "api", "domain", "data", "external"]);
 var NodeKindSchema = external_exports.enum([
   "app",
@@ -4350,6 +4351,7 @@ var GraphNodeSchema = external_exports.object({
   directive: DirectiveSchema.optional(),
   httpMethods: external_exports.array(HttpMethodSchema).optional(),
   isUtility: external_exports.boolean().optional(),
+  serverOnly: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();
@@ -4360,7 +4362,8 @@ var GraphEdgeSchema = external_exports.object({
   kind: EdgeKindSchema,
   confidence: EdgeConfidenceSchema,
   symbols: external_exports.array(external_exports.string().min(1)),
-  line: external_exports.number().int().positive().optional()
+  line: external_exports.number().int().positive().optional(),
+  typeOnly: external_exports.boolean().optional()
 }).strict();
 var GraphDomainSchema = external_exports.object({
   id: external_exports.string().min(1),
@@ -4384,7 +4387,7 @@ var GraphStatsSchema = external_exports.object({
   truncated: external_exports.boolean()
 }).strict();
 var GraphIRSchema = external_exports.object({
-  schemaVersion: external_exports.literal(GRAPH_IR_SCHEMA_VERSION),
+  schemaVersion: external_exports.enum(READABLE_GRAPH_IR_SCHEMA_VERSIONS),
   repo: RepoMetaSchema,
   generatedAt: external_exports.string().datetime(),
   analyzerVersion: external_exports.string().min(1),

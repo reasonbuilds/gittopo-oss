@@ -66,6 +66,7 @@ export {
   type ProjectedEdge,
   type ProjectedGraph,
   type ProjectedNode,
+  READABLE_GRAPH_IR_SCHEMA_VERSIONS,
   type RepoMeta,
   RepoMetaSchema,
   type RiskLevel,

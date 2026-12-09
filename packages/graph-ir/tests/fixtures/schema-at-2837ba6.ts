@@ -1,0 +1,224 @@
+import { z } from "zod";
+
+export const GRAPH_IR_SCHEMA_VERSION = "1.0.0" as const;
+export const MAX_MOUNTED_NODES = 150 as const;
+
+export const ArchLaneSchema = z.enum(["ui", "api", "domain", "data", "external"]);
+export type ArchLane = z.infer<typeof ArchLaneSchema>;
+
+export const ARCH_LANE_PARTITION: Record<ArchLane, number> = {
+  ui: 0,
+  api: 1,
+  domain: 2,
+  data: 3,
+  external: 4,
+};
+
+export const NodeKindSchema = z.enum([
+  "app",
+  "domain",
+  "route",
+  "api_route",
+  "server_action",
+  "component",
+  "service",
+  "utility",
+  "db_table",
+  "external_sdk",
+  "file",
+]);
+export type NodeKind = z.infer<typeof NodeKindSchema>;
+
+export const EdgeKindSchema = z.enum([
+  "import",
+  "route_call",
+  "server_action_call",
+  "db_query",
+  "fk_relation",
+  "sdk_call",
+]);
+export type EdgeKind = z.infer<typeof EdgeKindSchema>;
+
+export const EdgeConfidenceSchema = z.enum(["deterministic", "inferred"]);
+export type EdgeConfidence = z.infer<typeof EdgeConfidenceSchema>;
+
+export const HttpMethodSchema = z.enum([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+]);
+export type HttpMethod = z.infer<typeof HttpMethodSchema>;
+
+export const DirectiveSchema = z.enum(["use_client", "use_server"]);
+export type Directive = z.infer<typeof DirectiveSchema>;
+
+export const GraphNodeSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    kind: NodeKindSchema,
+    lane: ArchLaneSchema,
+    filePath: z.string().min(1).optional(),
+    domainId: z.string().min(1).optional(),
+    appId: z.string().min(1).optional(),
+    exportedSymbols: z.array(z.string().min(1)),
+    loc: z.number().int().nonnegative().optional(),
+    directive: DirectiveSchema.optional(),
+    httpMethods: z.array(HttpMethodSchema).optional(),
+    isUtility: z.boolean().optional(),
+    summary: z.string().max(400).optional(),
+    blobSha: z.string().min(7).max(64).optional(),
+  })
+  .strict();
+
+export type GraphNode = z.infer<typeof GraphNodeSchema>;
+
+export const GraphEdgeSchema = z
+  .object({
+    id: z.string().min(1),
+    source: z.string().min(1),
+    target: z.string().min(1),
+    kind: EdgeKindSchema,
+    confidence: EdgeConfidenceSchema,
+    symbols: z.array(z.string().min(1)),
+    line: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export type GraphEdge = z.infer<typeof GraphEdgeSchema>;
+
+export const GraphDomainSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    appId: z.string().min(1).optional(),
+    lane: ArchLaneSchema,
+    summary: z.string().max(400).optional(),
+    nodeCount: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export type GraphDomain = z.infer<typeof GraphDomainSchema>;
+
+export const RepoMetaSchema = z
+  .object({
+    owner: z.string().min(1),
+    name: z.string().min(1),
+    commitSha: z.string().min(7).max(64),
+    defaultBranch: z.string().min(1).optional(),
+    ref: z.string().min(1).optional(),
+  })
+  .strict();
+
+export type RepoMeta = z.infer<typeof RepoMetaSchema>;
+
+export const GraphStatsSchema = z
+  .object({
+    totalFiles: z.number().int().nonnegative(),
+    totalNodes: z.number().int().nonnegative(),
+    totalEdges: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+export type GraphStats = z.infer<typeof GraphStatsSchema>;
+
+export const GraphIRSchema = z
+  .object({
+    schemaVersion: z.literal(GRAPH_IR_SCHEMA_VERSION),
+    repo: RepoMetaSchema,
+    generatedAt: z.string().datetime(),
+    analyzerVersion: z.string().min(1),
+    redacted: z.boolean(),
+    stats: GraphStatsSchema,
+    domains: z.array(GraphDomainSchema),
+    nodes: z.array(GraphNodeSchema),
+    edges: z.array(GraphEdgeSchema),
+  })
+  .strict();
+
+export type GraphIR = z.infer<typeof GraphIRSchema>;
+
+export type RiskLevel = "low" | "medium" | "high";
+
+export type ImpactDirection = "changed" | "upstream" | "downstream";
+
+export interface NodeImpact {
+  direction: ImpactDirection;
+  hops: number;
+}
+
+export interface BlastRadiusResult {
+  changedNodeIds: string[];
+  impactByNodeId: Record<string, NodeImpact>;
+  impactedRoutes: string[];
+  impactedApiRoutes: string[];
+  impactedTables: string[];
+  impactedExternals: string[];
+  crossedDomains: string[];
+  subgraphNodeIds: string[];
+  subgraphEdgeIds: string[];
+  riskLevel: RiskLevel;
+}
+
+export interface PrArchitectureDiff {
+  baseCommitSha: string;
+  headCommitSha: string;
+  changedNodeIds: string[];
+  addedNodeIds: string[];
+  removedNodeIds: string[];
+  addedEdgeIds: string[];
+  removedEdgeIds: string[];
+  newCrossDomainEdges: GraphEdge[];
+  introducedCycles: string[][];
+  resolvedCycles: string[][];
+  blastRadius: BlastRadiusResult;
+  shouldComment: boolean;
+}
+
+export type ZoomLevel = "L0" | "L1" | "L2" | "L3";
+
+export interface ZoomQuery {
+  level: ZoomLevel;
+  focusDomainId?: string;
+  focusNodeIds?: string[];
+  blastRadius?: BlastRadiusResult;
+  includeUtilities?: boolean;
+  maxNodes?: number;
+}
+
+export interface ProjectedNode {
+  id: string;
+  label: string;
+  kind: NodeKind;
+  lane: ArchLane;
+  partition: number;
+  parentId?: string;
+  filePath?: string;
+  summary?: string;
+  memberCount?: number;
+  isGhost?: boolean;
+  impact?: NodeImpact;
+}
+
+export interface ProjectedEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: EdgeKind;
+  confidence: EdgeConfidence;
+  edgeCount: number;
+  underlyingEdgeIds: string[];
+}
+
+export interface ProjectedGraph {
+  level: ZoomLevel;
+  nodes: ProjectedNode[];
+  edges: ProjectedEdge[];
+  utilityDock: GraphNode[];
+  hiddenNodeCount: number;
+}

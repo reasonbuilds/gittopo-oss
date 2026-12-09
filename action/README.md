@@ -24,6 +24,7 @@ The step summary lists where client code imports server code or uses a server se
 
 An import used only as a type does not run in the browser, so it does not fail the step.
 With `fail-on-leaks` on, a client file that uses server code fails the step even if no page uses that client file yet.
+If `max-files` leaves code files out, those files are not checked, so a pass covers only the files that were read.
 Set the input to `true` or `false`. Leaving it out or empty means `false`. An invalid value stops the run.
 
 The summary shows up to ten pairs. When the gate fails, the step log shows every pair. To see them all locally with real file names and no upload, run the bundled Action from a GitTopo checkout:

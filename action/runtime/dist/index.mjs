@@ -10372,10 +10372,14 @@ function renderActionStepSummary(params) {
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
+  if (params.leakCheckPartial) {
+    lines.push("", LEAK_CHECK_PARTIAL);
+  }
   lines.push("");
   return lines.join("\n");
 }
 var BASE_PREFIX = "Pull request base: ";
+var LEAK_CHECK_PARTIAL = "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
 function collectFileLimitNotices(head, base) {
   if (head && base && head === base) {
     return [`${head} The pull request base was cut the same way.`];
@@ -10491,10 +10495,9 @@ async function runZeroTrustAction(options) {
     ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
   });
   const baseLimit = options.pullRequest && "files" in options.pullRequest ? options.pullRequest.ancestorFileLimit : void 0;
-  const fileLimitNotices = collectFileLimitNotices(
-    fileLimitNotice(analyzed, droppedCodeFiles),
-    baseLimit?.notice
-  );
+  const headLimitNotice = fileLimitNotice(analyzed, droppedCodeFiles);
+  const leakCheckPartial = options.failOnLeaks === true && headLimitNotice !== void 0;
+  const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
   const redactedIds = /* @__PURE__ */ new Map();
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed, void 0, redactedIds)) : analyzed
@@ -10582,6 +10585,7 @@ async function runZeroTrustAction(options) {
     leaks,
     localOnly,
     fileLimitNotices,
+    leakCheckPartial,
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
@@ -10599,6 +10603,7 @@ async function runZeroTrustAction(options) {
     ...failedLeakGate ? { failedLeakPairs: leaks.map((pair) => describePair(pair)) } : {},
     warnings: [
       ...fileLimitNotices,
+      ...leakCheckPartial ? [LEAK_CHECK_PARTIAL] : [],
       ...riskWarning ? [riskWarning] : [],
       ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []

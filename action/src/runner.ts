@@ -228,6 +228,7 @@ export function renderActionStepSummary(params: {
   localOnly?: boolean;
   riskNote?: string;
   fileLimitNotices?: string[];
+  leakCheckPartial?: boolean;
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -317,12 +318,17 @@ export function renderActionStepSummary(params: {
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
+  if (params.leakCheckPartial) {
+    lines.push("", LEAK_CHECK_PARTIAL);
+  }
 
   lines.push("");
   return lines.join("\n");
 }
 
 const BASE_PREFIX = "Pull request base: ";
+const LEAK_CHECK_PARTIAL =
+  "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
 
 function collectFileLimitNotices(head?: string, base?: string): string[] {
   if (head && base && head === base) {
@@ -457,10 +463,9 @@ export async function runZeroTrustAction(
     options.pullRequest && "files" in options.pullRequest
       ? options.pullRequest.ancestorFileLimit
       : undefined;
-  const fileLimitNotices = collectFileLimitNotices(
-    fileLimitNotice(analyzed, droppedCodeFiles),
-    baseLimit?.notice,
-  );
+  const headLimitNotice = fileLimitNotice(analyzed, droppedCodeFiles);
+  const leakCheckPartial = options.failOnLeaks === true && headLimitNotice !== undefined;
+  const fileLimitNotices = collectFileLimitNotices(headLimitNotice, baseLimit?.notice);
   const redactedIds = new Map<string, string>();
   const prepared = prepareUploadPayload(
     redact ? canonicalizeGraphIR(redactGraphIR(analyzed, undefined, redactedIds)) : analyzed,
@@ -568,6 +573,7 @@ export async function runZeroTrustAction(
     leaks,
     localOnly,
     fileLimitNotices,
+    leakCheckPartial,
     ...(riskNote ? { riskNote } : {}),
   });
 
@@ -592,6 +598,7 @@ export async function runZeroTrustAction(
     ...(failedLeakGate ? { failedLeakPairs: leaks.map((pair) => describePair(pair)) } : {}),
     warnings: [
       ...fileLimitNotices,
+      ...(leakCheckPartial ? [LEAK_CHECK_PARTIAL] : []),
       ...(riskWarning ? [riskWarning] : []),
       ...(uploadWarning ? [uploadWarning] : []),
       ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),

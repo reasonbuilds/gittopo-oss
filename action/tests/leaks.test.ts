@@ -163,3 +163,25 @@ it("shows quotes, tabs and newlines in file names without splitting the pair", a
     '<li><code>loom\\"\\t&amp;.tsx</code> imports <code>spool\\npin.ts</code></li>',
   );
 });
+
+it.each([true, false])(
+  "says files left out by the file limit were not checked for server code (enabled=%s)",
+  async (enabled) => {
+    const dir = await project();
+    await writeFile(
+      path.join(dir, "loom.ts"),
+      '"use client"; import { thread } from "./spool"; export const cloth = thread();',
+    );
+    await writeFile(
+      path.join(dir, "spool.ts"),
+      'import "server-only"; export const thread = () => "linen";',
+    );
+    const result = await run(dir, { INPUT_FAIL_ON_LEAKS: String(enabled), INPUT_MAX_FILES: "1" });
+    const note =
+      "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
+    expect(result.exit).toBe(0);
+    expect(result.summary).toContain("No confirmed uses of server code in client code.");
+    expect(result.summary.includes(note)).toBe(enabled);
+    expect(result.log.includes(`::warning::${note}`)).toBe(enabled);
+  },
+);

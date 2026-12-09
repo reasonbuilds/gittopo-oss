@@ -72,6 +72,7 @@ function sqlForStatements(sql: string): string {
   let out = "";
   let i = 0;
   let forward = true;
+  let executedDollar: string | undefined;
   const write = (text: string, keep: boolean) => {
     for (const ch of text) out += keep && forward ? ch : ch === "\n" ? "\n" : " ";
   };
@@ -95,8 +96,23 @@ function sqlForStatements(sql: string): string {
       blankTo(close === -1 ? sql.length : close + 2);
       continue;
     }
+    if (
+      executedDollar &&
+      sql.startsWith(executedDollar, i) &&
+      (i === 0 || !/[A-Za-z0-9_]/.test(sql[i - 1] ?? ""))
+    ) {
+      blankTo(i + executedDollar.length);
+      executedDollar = undefined;
+      continue;
+    }
     const dollar = dollarOpen(sql, i);
     if (dollar) {
+      // A DO block runs when the migration runs. Drizzle writes foreign keys this way.
+      if (/\bDO\s*$/i.test(sql.slice(Math.max(0, i - 20), i))) {
+        executedDollar = dollar.tag;
+        blankTo(dollar.end);
+        continue;
+      }
       const close = sql.indexOf(dollar.tag, dollar.end);
       blankTo(close === -1 ? sql.length : close + dollar.tag.length);
       continue;

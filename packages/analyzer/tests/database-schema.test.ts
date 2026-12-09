@@ -278,6 +278,22 @@ describe("SQL migrations applied in file order", () => {
     expect(dollar.tables.map((t) => t.id)).toEqual(["table:a", "table:b"]);
   });
 
+  it("keeps a foreign key written in a DO block", () => {
+    const result = extractSqlSchema(
+      "migrations/0000_init.sql",
+      `CREATE TABLE teams (id int primary key);
+      CREATE TABLE activity_logs (id int, team_id int);
+      DO $$ BEGIN
+        ALTER TABLE activity_logs ADD CONSTRAINT activity_logs_team_fk FOREIGN KEY (team_id) REFERENCES teams(id);
+      EXCEPTION
+        WHEN duplicate_object THEN null;
+      END $$;`,
+    );
+    expect(result.foreignKeys.map((fk) => `${fk.sourceTableId} -> ${fk.targetTableId}`)).toEqual([
+      "table:activity_logs -> table:teams",
+    ]);
+  });
+
   it("does not apply a down migration beside an up migration", async () => {
     const result = await analyze({
       "migrations/001_a.up.sql": "CREATE TABLE a (id int);\n",

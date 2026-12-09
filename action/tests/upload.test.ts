@@ -30,6 +30,7 @@ async function upload(options: {
   const summary = path.join(tmp, "summary");
   let beforeToken = "";
   let posts = 0;
+  let redirectedRequests = 0;
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.method === "GET" && req.url?.startsWith("/oidc?")) {
@@ -44,12 +45,16 @@ async function upload(options: {
     } else if (req.method === "POST" && req.url === "/v1/oidc/upload") {
       posts++;
       req.resume();
+      if (options.status === 307) res.setHeader("Location", "/redirect-target");
       res.writeHead(options.status ?? 200);
       if (options.stallFirst && posts === 1) res.write("{");
       else
         res.end(
           JSON.stringify({ ok: !options.status, mapUrl: options.mapUrl, error: options.reason }),
         );
+    } else if (req.url === "/redirect-target") {
+      redirectedRequests++;
+      res.end(JSON.stringify({ ok: true }));
     } else {
       res.writeHead(404).end();
     }
@@ -78,6 +83,7 @@ async function upload(options: {
   }).catch((err: { code: number; stdout: string; stderr: string }) => err);
   return {
     posts,
+    redirectedRequests,
     beforeToken,
     ...result,
     output: await readFile(output, "utf8").catch(() => ""),
@@ -126,6 +132,7 @@ it("reports an upload redirect without retrying it", async () => {
   const result = await upload({ status: 307 });
   expect(result.posts).toBe(1);
   expect(result.stderr).toContain("redirect");
+  expect(result.redirectedRequests).toBe(0);
 });
 
 it(

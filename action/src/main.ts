@@ -79,12 +79,12 @@ export async function runMain(
 ): Promise<ZeroTrustActionResult> {
   const options = readActionOptionsFromEnv(env);
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
-    throw new Error(
-      "Use the pull_request event for GitTopo. pull_request_target runs against the base branch, not the proposed changes.",
-    );
-  }
-  if (env.GITHUB_EVENT_NAME === "pull_request") {
-    if (!env.GITHUB_EVENT_PATH) throw new Error("Missing pull request event file.");
+    options.pullRequest = {
+      warning:
+        "Pull request risk is unknown because pull_request_target describes the base branch. Use the pull_request event to analyze the proposed changes.",
+      skipUpload: true,
+    };
+  } else if (env.GITHUB_EVENT_NAME === "pull_request") {
     options.pullRequest = await readPullRequestChanges(env.GITHUB_EVENT_PATH, options);
   }
   return runZeroTrustAction({

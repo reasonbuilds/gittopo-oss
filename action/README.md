@@ -12,6 +12,8 @@ steps:
 
 Use this with `pull_request`. If history is missing, no changed files match the map, or the run has no pull request change list, `risk-level` is `unknown` and the step warns rather than guessing. The [repository README](../README.md) explains each risk level.
 
+On `pull_request_target`, or when `pull_request` analyzes a plain folder or an unrelated checkout, the step writes the local counts and `risk-level=unknown` without uploading. Use the default `actions/checkout` ref and a working directory inside that checkout.
+
 GitHub starts the file named in `action.yml` without installing packages. Commit the generated JavaScript and the parser and import resolver for each GitHub runner platform together.
 
 To rebuild from the repository root:

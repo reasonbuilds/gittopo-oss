@@ -264,6 +264,7 @@ describe("@gittopo/action", () => {
         },
       });
       expect(posts).toBe(2);
+      expect(timeout.mock.calls).toEqual([[60_000], [60_000]]);
       expect(result.failureReason).toMatch(/two attempts.*final attempt.*60-second/i);
     } finally {
       timeout.mockRestore();

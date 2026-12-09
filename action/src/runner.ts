@@ -171,6 +171,7 @@ export function renderActionStepSummary(params: {
   rawBytes: number;
   gzipBytes: number;
   failedCycleGate: boolean;
+  localOnly?: boolean;
   riskNote?: string;
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
@@ -181,12 +182,14 @@ export function renderActionStepSummary(params: {
       ? "DRY RUN (offline, verified zero-source-code egress)"
       : uploaded
         ? "UPLOADED (OIDC verified, zero-source-code egress)"
-        : "Upload failed";
+        : params.localOnly
+          ? "Local results only (upload skipped)"
+          : "Upload failed";
 
   const lines: string[] = [
     "## GitTopo Zero-Trust Architecture Sync",
     "",
-    `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\` @ \`${ir.repo.commitSha.slice(0, 12)}\``,
+    `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\`${params.localOnly ? " (local checkout)" : ` @ \`${ir.repo.commitSha.slice(0, 12)}\``}`,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...(params.riskNote
@@ -197,7 +200,7 @@ export function renderActionStepSummary(params: {
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...(outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : []),
-    ...(!dryRun && !uploaded && failedCycleGate ? ["- Upload failed"] : []),
+    ...(!dryRun && !uploaded && !params.localOnly && failedCycleGate ? ["- Upload failed"] : []),
     "",
     "| Metric | Value |",
     "| --- | ---: |",
@@ -352,14 +355,19 @@ export async function runZeroTrustAction(
   if (options.githubOutputPath) {
     await appendFile(options.githubOutputPath, formatGitHubOutputs(outputs), "utf8");
   }
-  const defaultMap = safeMapUrl(
-    buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
-    webUrl,
-  );
-  if (!defaultMap) throw new Error("The web-url input must be an HTTPS address.");
+  const localOnly = options.pullRequest?.skipUpload === true;
+  const uploadWarning =
+    localOnly && !dryRun
+      ? "Upload skipped. Use the default actions/checkout step on pull_request so the analyzed code matches the event commit."
+      : undefined;
   let uploaded = false;
   let uploadFailure: string | undefined;
-  if (!dryRun) {
+  if (!dryRun && !localOnly) {
+    const defaultMap = safeMapUrl(
+      buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
+      webUrl,
+    );
+    if (!defaultMap) throw new Error("The web-url input must be an HTTPS address.");
     try {
       await uploadMap(options, prepared, apiUrl);
       // The cloud receipt confirms storage, not a URL. Only link the uploaded repository and commit.
@@ -380,6 +388,7 @@ export async function runZeroTrustAction(
       : [];
   const riskNote = [
     riskWarning,
+    uploadWarning,
     ...unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`),
   ]
     .filter(Boolean)
@@ -393,6 +402,7 @@ export async function runZeroTrustAction(
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
+    localOnly,
     ...(riskNote ? { riskNote } : {}),
   });
 
@@ -415,6 +425,7 @@ export async function runZeroTrustAction(
     ...(failureReason ? { failureReason } : {}),
     warnings: [
       ...(riskWarning ? [riskWarning] : []),
+      ...(uploadWarning ? [uploadWarning] : []),
       ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),
     ],
     uploaded,

@@ -7697,20 +7697,38 @@ async function scoreAncestor(options, base, removed, files) {
   }
 }
 async function readPullRequestChanges(eventPath, options) {
-  const { pull_request: pr } = JSON.parse(await readFile3(eventPath, "utf8"));
+  const event = eventPath ? await readFile3(eventPath, "utf8").then((text) => JSON.parse(text)).catch(() => void 0) : void 0;
+  const pr = event?.pull_request;
   const base = pr?.base?.sha;
   const head = pr?.head?.sha;
   if (![base, head].every((value) => typeof value === "string" && /^[a-f\d]{7,64}$/i.test(value))) {
-    throw new Error("The pull request event is missing its base or head commit.");
-  }
-  const cwd = options.workingDirectory;
-  try {
-    git(cwd, ["rev-parse", "--show-toplevel"]);
-  } catch {
     return {
-      warning: "Pull request risk is unknown because the working directory is not a Git checkout. Use actions/checkout and set working-directory to a folder inside that checkout."
+      warning: "Pull request risk is unknown because the event does not identify both commits. Run GitTopo in a pull_request workflow with the GitHub event file.",
+      skipUpload: true
     };
   }
+  const cwd = options.workingDirectory;
+  let checkout;
+  try {
+    git(cwd, ["rev-parse", "--show-toplevel"]);
+    checkout = git(cwd, ["rev-parse", "--verify", "HEAD"]).trim();
+  } catch {
+    return {
+      warning: "Pull request risk is unknown because the working directory is not a Git checkout. Use actions/checkout and set working-directory to a folder inside that checkout.",
+      skipUpload: true
+    };
+  }
+  if (!checkout.startsWith(head.toLowerCase())) {
+    const header = git(cwd, ["cat-file", "-p", checkout]).split("\n\n", 1)[0] ?? "";
+    const parents = [...header.matchAll(/^parent ([a-f\d]+)$/gm)].map((match) => match[1]);
+    if (checkout !== options.commitSha.toLowerCase() || parents.length !== 2 || !parents[0]?.startsWith(base.toLowerCase()) || !parents[1]?.startsWith(head.toLowerCase())) {
+      return {
+        warning: "Pull request risk is unknown because this checkout is neither the pull request head nor its test merge. Remove the ref override from actions/checkout in the pull_request workflow.",
+        skipUpload: true
+      };
+    }
+  }
+  const uploadGuard = checkout === options.commitSha.toLowerCase() ? {} : { skipUpload: true };
   let ancestor;
   try {
     ancestor = git(cwd, ["merge-base", base, head]).trim();
@@ -7723,18 +7741,13 @@ async function readPullRequestChanges(eventPath, options) {
       detail = "The checkout lacks the commit trees, so GitTopo cannot list the deleted files.";
     }
     return {
+      ...uploadGuard,
       warning: `Pull request risk is unknown because the common ancestor is unavailable. ${detail} Set fetch-depth: 0 on the checkout step.`
     };
   }
-  const [checkout, , mergedHead] = git(cwd, ["rev-list", "--parents", "-1", "HEAD"]).trim().split(" ");
-  const fullHead = git(cwd, ["rev-parse", "--verify", `${head}^{commit}`]).trim();
-  if (checkout !== fullHead && mergedHead !== fullHead) {
-    throw new Error(
-      "The checkout does not contain the pull request head or its test merge. Use the default pull_request checkout."
-    );
-  }
   const { files, removed } = changes(cwd, ancestor, head);
   return {
+    ...uploadGuard,
     files,
     ...removed.length ? await scoreAncestor(options, ancestor, removed, files) : { unmappedRemoved: [] }
   };
@@ -7953,11 +7966,11 @@ function computeActionRiskLevel(ir, options) {
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
-  const statusLabel = failedCycleGate ? "FAILED (circular dependencies detected)" : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : "Upload failed";
+  const statusLabel = failedCycleGate ? "FAILED (circular dependencies detected)" : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : params.localOnly ? "Local results only (upload skipped)" : "Upload failed";
   const lines = [
     "## GitTopo Zero-Trust Architecture Sync",
     "",
-    `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\` @ \`${ir.repo.commitSha.slice(0, 12)}\``,
+    `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\`${params.localOnly ? " (local checkout)" : ` @ \`${ir.repo.commitSha.slice(0, 12)}\``}`,
     `- **Status:** ${statusLabel}`,
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...params.riskNote ? [
@@ -7966,7 +7979,7 @@ function renderActionStepSummary(params) {
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : [],
-    ...!dryRun && !uploaded && failedCycleGate ? ["- Upload failed"] : [],
+    ...!dryRun && !uploaded && !params.localOnly && failedCycleGate ? ["- Upload failed"] : [],
     "",
     "| Metric | Value |",
     "| --- | ---: |",
@@ -8100,14 +8113,16 @@ async function runZeroTrustAction(options) {
   if (options.githubOutputPath) {
     await appendFile(options.githubOutputPath, formatGitHubOutputs(outputs), "utf8");
   }
-  const defaultMap = safeMapUrl(
-    buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
-    webUrl
-  );
-  if (!defaultMap) throw new Error("The web-url input must be an HTTPS address.");
+  const localOnly = options.pullRequest?.skipUpload === true;
+  const uploadWarning = localOnly && !dryRun ? "Upload skipped. Use the default actions/checkout step on pull_request so the analyzed code matches the event commit." : void 0;
   let uploaded = false;
   let uploadFailure;
-  if (!dryRun) {
+  if (!dryRun && !localOnly) {
+    const defaultMap = safeMapUrl(
+      buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha),
+      webUrl
+    );
+    if (!defaultMap) throw new Error("The web-url input must be an HTTPS address.");
     try {
       await uploadMap(options, prepared, apiUrl);
       outputs.mapUrl = defaultMap;
@@ -8124,6 +8139,7 @@ async function runZeroTrustAction(options) {
   const unmapped = options.pullRequest && "unmappedRemoved" in options.pullRequest ? options.pullRequest.unmappedRemoved : [];
   const riskNote = [
     riskWarning,
+    uploadWarning,
     ...unmapped.map((f) => `${JSON.stringify(f)}: not in the map, not scored`)
   ].filter(Boolean).join("\n");
   const stepSummary = renderActionStepSummary({
@@ -8135,6 +8151,7 @@ async function runZeroTrustAction(options) {
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
+    localOnly,
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {
@@ -8150,6 +8167,7 @@ async function runZeroTrustAction(options) {
     ...failureReason ? { failureReason } : {},
     warnings: [
       ...riskWarning ? [riskWarning] : [],
+      ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
     ],
     uploaded,
@@ -8226,12 +8244,11 @@ function readActionOptionsFromEnv(env) {
 async function runMain(env = process.env, fetchImpl) {
   const options = readActionOptionsFromEnv(env);
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
-    throw new Error(
-      "Use the pull_request event for GitTopo. pull_request_target runs against the base branch, not the proposed changes."
-    );
-  }
-  if (env.GITHUB_EVENT_NAME === "pull_request") {
-    if (!env.GITHUB_EVENT_PATH) throw new Error("Missing pull request event file.");
+    options.pullRequest = {
+      warning: "Pull request risk is unknown because pull_request_target describes the base branch. Use the pull_request event to analyze the proposed changes.",
+      skipUpload: true
+    };
+  } else if (env.GITHUB_EVENT_NAME === "pull_request") {
     options.pullRequest = await readPullRequestChanges(env.GITHUB_EVENT_PATH, options);
   }
   return runZeroTrustAction({

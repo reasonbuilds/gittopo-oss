@@ -14,7 +14,7 @@ afterEach(async () => {
 async function history(
   caller: boolean,
   shallow?: "head" | "both",
-  change: "deletion" | "mixed" | "docs" | "sql" = "deletion",
+  change: "deletion" | "mixed" | "docs" | "sql" | "newPayment" = "deletion",
   sha256 = false,
 ) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-pr-risk-"));
@@ -58,7 +58,10 @@ async function history(
       ...(change === "docs"
         ? ["M 100644 inline project/guide.md", "data 4", "docs"]
         : ["D project/empty.sql"]),
-      ...(["deletion", "mixed"].includes(change) ? ["D project/lib/feature.ts"] : []),
+      ...(["deletion", "mixed", "newPayment"].includes(change) ? ["D project/lib/feature.ts"] : []),
+      ...(change === "newPayment"
+        ? ["M 100644 inline project/lib/billing.ts", `data ${module.length}`, module]
+        : []),
       ...(change === "mixed"
         ? ["M 100644 inline project/lib/solo.ts", "data 27", "export const value = false;"]
         : []),
@@ -83,6 +86,7 @@ async function history(
     INPUT_DRY_RUN: "true",
     GITHUB_EVENT_NAME: "pull_request",
     GITHUB_EVENT_PATH: event,
+    GITHUB_SHA: head,
   };
 }
 
@@ -111,9 +115,75 @@ it.each(["head", "both"] as const)(
 );
 
 it("refuses the base-branch pull_request_target event", async () => {
-  await expect(
-    runMain({ ...(await history(true)), GITHUB_EVENT_NAME: "pull_request_target" }),
-  ).rejects.toThrow("pull_request_target");
+  const env = await history(true);
+  await expectLocalOnly(
+    { ...env, GITHUB_EVENT_NAME: "pull_request_target" },
+    "pull_request_target",
+  );
+});
+
+async function expectLocalOnly(
+  env: NodeJS.ProcessEnv & { GITHUB_EVENT_PATH: string },
+  reason: string,
+) {
+  const output = path.join(path.dirname(env.GITHUB_EVENT_PATH), "step-output");
+  const network = vi.fn();
+  const result = await runMain(
+    {
+      ...env,
+      INPUT_DRY_RUN: "false",
+      GITHUB_OUTPUT: output,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "local-request",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://identity.example/test",
+    },
+    network,
+  );
+  expect(result.ok).toBe(true);
+  expect(network).not.toHaveBeenCalled();
+  expect(result.uploaded).toBe(false);
+  expect(result.outputs.nodeCount).toBeGreaterThan(0);
+  expect(await readFile(output, "utf8")).toBe(
+    `node-count=${result.ir.stats.totalNodes}\nedge-count=${result.ir.stats.totalEdges}\ncycle-count=${result.cycles.cycles.length}\nrisk-level=unknown\n`,
+  );
+  expect(result.stepSummary).toContain(reason);
+  expect(result.stepSummary).not.toContain("Upload failed");
+  expect(result.warnings.join(" ")).toContain(reason);
+  return result;
+}
+
+it("keeps the local counts without contacting either server for an unrelated checkout", async () => {
+  const env = await history(true);
+  execFileSync("git", ["checkout", "--quiet", "base"], { cwd: env.INPUT_WORKING_DIRECTORY });
+  await expectLocalOnly(env, "test merge");
+});
+
+it("does not upload a shallow base checkout even when its commit matches the event ID", async () => {
+  const env = await history(true, "both");
+  const { pull_request: pr } = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
+  execFileSync("git", ["checkout", "--quiet", "--detach", pr.base.sha], {
+    cwd: env.INPUT_WORKING_DIRECTORY,
+  });
+  await expectLocalOnly({ ...env, GITHUB_SHA: pr.base.sha }, "test merge");
+});
+
+it("uses the head-side payment risk even when an uncalled file is deleted", async () => {
+  const result = await runMain(await history(false, undefined, "newPayment"));
+  expect(result.outputs.riskLevel).toBe("high");
+});
+
+it("scores the PR head locally without uploading it under a different event commit", async () => {
+  const env = await history(true);
+  const { pull_request: pr } = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
+  const network = vi.fn();
+  const result = await runMain(
+    { ...env, GITHUB_SHA: pr.base.sha, INPUT_DRY_RUN: "false" },
+    network,
+  );
+  expect(result.outputs.riskLevel).toBe("medium");
+  expect(result.uploaded).toBe(false);
+  expect(result.ok).toBe(true);
+  expect(network).not.toHaveBeenCalled();
+  expect(result.warnings.join(" ")).toContain("event commit");
 });
 
 it.each(["docs", "sql"] as const)(
@@ -142,10 +212,13 @@ it.each([7, 64])("resolves a %d-character event commit ID", async (length) => {
 
 it("distinguishes a plain directory from a shallow checkout", async () => {
   const env = await history(true);
-  const result = await runMain({
-    ...env,
-    INPUT_WORKING_DIRECTORY: path.dirname(env.GITHUB_EVENT_PATH),
-  });
+  const result = await expectLocalOnly(
+    {
+      ...env,
+      INPUT_WORKING_DIRECTORY: path.dirname(env.GITHUB_EVENT_PATH),
+    },
+    "not a Git checkout",
+  );
   expect(result.outputs.riskLevel).toBe("unknown");
   expect(result.stepSummary).toContain("not a Git checkout");
   expect(result.stepSummary).not.toContain("fetch-depth");

@@ -161,7 +161,11 @@ jobs:
 
 With `fail-on-upload-error: "false"` an upload failure warns and the build can continue; the default `"true"` fails the step.
 
-On `pull_request`, `risk-level` measures the files changed inside `working-directory`. For a deleted file it includes the code that used the file before deletion. Use `pull_request`, not `pull_request_target`, which checks out the base branch.
+On `pull_request`, `risk-level` measures the files changed inside `working-directory`. For a deleted file it includes the code that used the file before deletion.
+
+On `pull_request_target`, or if a `pull_request` run analyzes a plain folder or the wrong checkout, GitTopo still counts the nodes, connections and cycles in that folder. It writes `risk-level=unknown`, warns, and does not request identity or upload. Use `pull_request` with the default `actions/checkout` ref and point `working-directory` inside that checkout.
+
+A pull request head checked out instead of GitHub’s test merge can be scored locally. If its commit differs from the event commit, GitTopo skips the upload rather than attaching a map to the wrong commit.
 
 * `high` means the change reaches a sensitive file or table, or spans several areas or routes.
 * `medium` means the change reaches a route or external service, or crosses two areas.

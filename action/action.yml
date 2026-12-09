@@ -51,9 +51,9 @@ outputs:
   cycle-count:
     description: "Number of circular dependency SCCs detected."
   risk-level:
-    description: "Pull request risk is low, medium, or high. It is unknown outside a pull request, with missing history, or when no changed file matches the map."
+    description: "Pull request risk is low, medium, or high. It is unknown outside a pull request, with missing history, or with no matched files. On pull_request_target, or a pull_request in a plain folder or the wrong checkout, the step warns and writes local counts and unknown risk without uploading."
   map-url:
-    description: "Map link for the uploaded repository commit. Absent on dry runs and failed uploads."
+    description: "Repository map link after a confirmed upload. Absent when the upload is skipped or fails, including dry runs."
 
 runs:
   using: "node24"

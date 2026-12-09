@@ -6,9 +6,10 @@ import { analyzeRepository, mapInputKind } from "@gittopo/analyzer";
 import { type GraphIR, type RiskLevel, computeBlastRadius } from "@gittopo/graph-ir";
 import type { ZeroTrustActionOptions } from "./runner.js";
 
-export type PullRequestChanges =
+export type PullRequestChanges = (
   | { files: string[]; ancestorRisk?: RiskLevel; unmappedRemoved: string[] }
-  | { warning: string };
+  | { warning: string }
+) & { skipUpload?: true };
 
 export function changedFileRisk(ir: GraphIR, changedFiles: string[]): RiskLevel | undefined {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
@@ -103,24 +104,55 @@ async function scoreAncestor(
 }
 
 export async function readPullRequestChanges(
-  eventPath: string,
+  eventPath: string | undefined,
   options: ZeroTrustActionOptions,
 ): Promise<PullRequestChanges> {
-  const { pull_request: pr } = JSON.parse(await readFile(eventPath, "utf8"));
+  const event = eventPath
+    ? await readFile(eventPath, "utf8")
+        .then((text) => JSON.parse(text))
+        .catch(() => undefined)
+    : undefined;
+  const pr = event?.pull_request;
   const base = pr?.base?.sha;
   const head = pr?.head?.sha;
   if (![base, head].every((value) => typeof value === "string" && /^[a-f\d]{7,64}$/i.test(value))) {
-    throw new Error("The pull request event is missing its base or head commit.");
+    return {
+      warning:
+        "Pull request risk is unknown because the event does not identify both commits. Run GitTopo in a pull_request workflow with the GitHub event file.",
+      skipUpload: true,
+    };
   }
   const cwd = options.workingDirectory;
+  let checkout: string;
   try {
     git(cwd, ["rev-parse", "--show-toplevel"]);
+    checkout = git(cwd, ["rev-parse", "--verify", "HEAD"]).trim();
   } catch {
     return {
       warning:
         "Pull request risk is unknown because the working directory is not a Git checkout. Use actions/checkout and set working-directory to a folder inside that checkout.",
+      skipUpload: true,
     };
   }
+  if (!checkout.startsWith(head.toLowerCase())) {
+    // Read the commit header: history traversal hides parents at a shallow checkout boundary.
+    const header = git(cwd, ["cat-file", "-p", checkout]).split("\n\n", 1)[0] ?? "";
+    const parents = [...header.matchAll(/^parent ([a-f\d]+)$/gm)].map((match) => match[1]);
+    if (
+      checkout !== options.commitSha.toLowerCase() ||
+      parents.length !== 2 ||
+      !parents[0]?.startsWith(base.toLowerCase()) ||
+      !parents[1]?.startsWith(head.toLowerCase())
+    ) {
+      return {
+        warning:
+          "Pull request risk is unknown because this checkout is neither the pull request head nor its test merge. Remove the ref override from actions/checkout in the pull_request workflow.",
+        skipUpload: true,
+      };
+    }
+  }
+  const uploadGuard =
+    checkout === options.commitSha.toLowerCase() ? {} : { skipUpload: true as const };
   let ancestor: string;
   try {
     ancestor = git(cwd, ["merge-base", base, head]).trim();
@@ -135,20 +167,13 @@ export async function readPullRequestChanges(
       detail = "The checkout lacks the commit trees, so GitTopo cannot list the deleted files.";
     }
     return {
+      ...uploadGuard,
       warning: `Pull request risk is unknown because the common ancestor is unavailable. ${detail} Set fetch-depth: 0 on the checkout step.`,
     };
   }
-  const [checkout, , mergedHead] = git(cwd, ["rev-list", "--parents", "-1", "HEAD"])
-    .trim()
-    .split(" ");
-  const fullHead = git(cwd, ["rev-parse", "--verify", `${head}^{commit}`]).trim();
-  if (checkout !== fullHead && mergedHead !== fullHead) {
-    throw new Error(
-      "The checkout does not contain the pull request head or its test merge. Use the default pull_request checkout.",
-    );
-  }
   const { files, removed } = changes(cwd, ancestor, head);
   return {
+    ...uploadGuard,
     files,
     ...(removed.length
       ? await scoreAncestor(options, ancestor, removed, files)

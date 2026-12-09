@@ -21,15 +21,17 @@ export function databaseIdleShortReuses(): number {
   return idleShortReuses;
 }
 
+type Argument = { file: string; ref: DatabaseRef; params: Params };
 type Origin = {
   kind: "package" | "table" | "unknown";
   source: string;
   name: string;
   steps: string[];
   conditional?: true;
+  /** The arguments of the first call on a package export, such as the options of `drizzle()`. */
+  args?: (Argument | undefined)[];
 };
 
-type Argument = { file: string; ref: DatabaseRef; params: Params };
 type Params = Map<number, Argument | undefined>;
 type Value = (
   | Origin
@@ -319,6 +321,9 @@ export class DatabaseOrigins {
                   ...base.steps,
                   ref.kind === "member" ? `.${ref.name}` : ref.construct ? "new" : "call",
                 ],
+                ...(ref.kind === "invoke" && base.kind === "package" && !base.steps.length
+                  ? { args: ref.args.map((arg) => arg && { file, ref: arg, params }) }
+                  : {}),
               },
             ];
           } else if (ref.kind === "member" && base.ref.kind === "record") {
@@ -352,6 +357,28 @@ export class DatabaseOrigins {
         });
       }
     }
+  }
+
+  /**
+   * The table behind `db.query.<key>`: the value under `key` in the `schema` option given to
+   * `drizzle()` (relational queries v1, https://orm.drizzle.team/docs/relations-v1-v2).
+   * `root` is the traced `db.query`.
+   */
+  relationalTable(root: Origin, key: string): Origin | undefined {
+    for (const arg of root.args ?? []) {
+      if (!arg) continue;
+      const schema: DatabaseRef = { kind: "member", object: arg.ref, name: "schema" };
+      const table = this.evaluate(
+        arg.file,
+        { kind: "member", object: schema, name: key },
+        arg.params,
+        new Set(),
+      ).find(
+        (value): value is Origin => !value.pending && value.kind === "table" && !value.steps.length,
+      );
+      if (table) return root.conditional ? { ...table, conditional: true } : table;
+    }
+    return undefined;
   }
 
   private callback(

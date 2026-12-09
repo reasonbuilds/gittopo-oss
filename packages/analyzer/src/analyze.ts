@@ -27,12 +27,12 @@ import {
 } from "./database-client.js";
 import { extractDrizzleSchemas } from "./drizzle-extractor.js";
 import { extractModuleInfo, tableDialect } from "./oxc-extractor.js";
-import { extractPrismaSchema } from "./prisma-extractor.js";
+import { extractPrismaSchemas } from "./prisma-extractor.js";
 import { redactGraphIR } from "./redactor.js";
 import { ModuleResolver } from "./resolver.js";
 import { BABEL_CONFIG_FILES, scanRepositoryFiles } from "./scanner.js";
 import { matchExternalSdk } from "./sdk-registry.js";
-import { extractSqlSchema } from "./sql-extractor.js";
+import { extractSqlSchemas } from "./sql-extractor.js";
 import type {
   AnalyzeRepositoryOptions,
   DatabaseRef,
@@ -208,26 +208,28 @@ export async function analyzeRepositoryWithCoverage(
   const prismaDelegateToTableId = new Map<string, string | null>();
   const generatedEntries = new Set<string>();
 
+  const prismaSources = [];
   for (const prismaRel of scanned.prismaFiles) {
     const content = await readSource(prismaRel);
     if (content === undefined) continue;
-    const prismaResult = extractPrismaSchema(prismaRel, content);
-    for (const entry of prismaResult.clientEntries) generatedEntries.add(entry);
-    for (const table of prismaResult.tables) {
-      if (table.modelName) {
-        const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
-        const previous = prismaDelegateToTableId.get(delegate);
-        prismaDelegateToTableId.set(
-          delegate,
-          previous === undefined || previous === table.id ? table.id : null,
-        );
-      }
-      if (!allTables.has(table.id)) {
-        allTables.set(table.id, table);
-      }
-    }
-    allForeignKeys.push(...prismaResult.foreignKeys);
+    prismaSources.push({ filePath: prismaRel, sourceText: content });
   }
+  const prismaResult = extractPrismaSchemas(prismaSources);
+  for (const entry of prismaResult.clientEntries) generatedEntries.add(entry);
+  for (const table of prismaResult.tables) {
+    if (table.modelName) {
+      const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
+      const previous = prismaDelegateToTableId.get(delegate);
+      prismaDelegateToTableId.set(
+        delegate,
+        previous === undefined || previous === table.id ? table.id : null,
+      );
+    }
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...prismaResult.foreignKeys);
 
   // Step 3: 2-pass barrel symbol resolver over the oxc-resolver + workspace map
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
@@ -330,17 +332,19 @@ export async function analyzeRepositoryWithCoverage(
   allForeignKeys.push(...drizzleResult.foreignKeys);
 
   // Step 5: Extract Raw SQL schemas & FKs
+  const sqlSources = [];
   for (const sqlRel of scanned.sqlFiles) {
     const content = await readSource(sqlRel);
     if (content === undefined) continue;
-    const sqlResult = extractSqlSchema(sqlRel, content);
-    for (const table of sqlResult.tables) {
-      if (!allTables.has(table.id)) {
-        allTables.set(table.id, table);
-      }
-    }
-    allForeignKeys.push(...sqlResult.foreignKeys);
+    sqlSources.push({ filePath: sqlRel, sourceText: content });
   }
+  const sqlResult = extractSqlSchemas(sqlSources);
+  for (const table of sqlResult.tables) {
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...sqlResult.foreignKeys);
 
   // Step 6: Classify all code files into GraphNodes + build Next.js API route URL table
   const nodeMap = new Map<string, GraphNode>();
@@ -483,14 +487,12 @@ export async function analyzeRepositoryWithCoverage(
         model = member.slice(1);
       }
       const client = isPrismaClient(origin);
-      const table = prismaDelegateToTableId.get(model);
-      if (
-        client ||
-        (origin && isDrizzleRelationalRoot(origin)) ||
-        prismaDelegateToTableId.has(model)
-      )
-        possible.add(call.start);
-      if (client && table) {
+      const relational = origin !== undefined && isDrizzleRelationalRoot(origin);
+      const relationalTable =
+        origin && relational ? databaseOrigins.relationalTable(origin, model) : undefined;
+      const table = client ? prismaDelegateToTableId.get(model) : relationalTable?.source;
+      if (client || relational || prismaDelegateToTableId.has(model)) possible.add(call.start);
+      if (table) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
         if (LIVE_SECRET_GUARD.test(symbol)) continue;
         linked.add(call.start);
@@ -498,7 +500,8 @@ export async function analyzeRepositoryWithCoverage(
           source: sourceNodeId,
           target: table,
           kind: "db_query",
-          confidence: origin?.conditional ? "inferred" : "deterministic",
+          confidence:
+            origin?.conditional || relationalTable?.conditional ? "inferred" : "deterministic",
           symbol,
           line: call.line,
         });

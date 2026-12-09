@@ -78,12 +78,29 @@ function stripSqlComments(sql: string): string {
   return out;
 }
 
+/**
+ * The table name of a possibly schema-qualified identifier. The default schemas `public`
+ * (https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PUBLIC) and `dbo`
+ * (https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/ownership-and-user-schema-separation#the-dbo-schema)
+ * are left out, so `public.users` is `users` and `auth.users` stays `auth.users`.
+ */
 function cleanSqlIdentifier(raw: string): string {
-  const parts = raw
-    .trim()
-    .split(".")
-    .map((segment) => segment.trim().replace(/^[`"\[]|[`"\]]$/g, ""));
-  return parts[parts.length - 1] ?? raw.trim();
+  const parts = [...raw.trim().matchAll(SEGMENT)].map((m) => {
+    const segment = m[0];
+    if (segment.startsWith('"')) return segment.slice(1, -1).replaceAll('""', '"');
+    if (segment.startsWith("`")) return segment.slice(1, -1).replaceAll("``", "`");
+    if (segment.startsWith("[")) return segment.slice(1, -1);
+    return segment;
+  });
+  const name = parts.at(-1) ?? raw.trim();
+  const schema = parts.length > 1 ? parts.at(-2) : undefined;
+  return schema && !DEFAULT_SCHEMAS.has(schema.toLowerCase()) ? `${schema}.${name}` : name;
+}
+
+function renamedTable(from: string, to: string): string {
+  if (to.includes(".")) return to;
+  const dot = from.lastIndexOf(".");
+  return dot === -1 ? to : `${from.slice(0, dot)}.${to}`;
 }
 
 function countLinesUpTo(text: string, index: number): number {
@@ -150,13 +167,101 @@ function splitTopLevelCommas(body: string): string[] {
   return segments;
 }
 
-const IDENT_PATTERN = `(?:["\`\\[]?[A-Za-z_][A-Za-z0-9_$]*["\`\\]]?(?:\\s*\\.\\s*["\`\\[]?[A-Za-z_][A-Za-z0-9_$]*["\`\\]]?)?)`;
+const SEGMENT_PATTERN = '(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)';
+const SEGMENT = new RegExp(SEGMENT_PATTERN, "g");
+const IDENT_PATTERN = `(?:${SEGMENT_PATTERN}(?:\\s*\\.\\s*${SEGMENT_PATTERN})?)`;
+const DEFAULT_SCHEMAS = new Set(["public", "dbo"]);
 
 export function extractSqlSchema(filePath: string, sourceText: string): SqlExtractionResult {
+  return extractSqlSchemas([{ filePath, sourceText }]);
+}
+
+type SqlStatement =
+  | {
+      kind: "create";
+      table: string;
+      foreignKeys: { target: string; symbol: string; line: number }[];
+    }
+  | { kind: "foreignKey"; table: string; target: string; symbol: string; line: number }
+  | { kind: "drop"; tables: string[] }
+  | { kind: "rename"; from: string; to: string };
+
+/**
+ * Applies the statements of every file in the given order, so a table dropped or renamed by a
+ * later migration is shown as it is after the last one.
+ */
+export function extractSqlSchemas(
+  files: { filePath: string; sourceText: string }[],
+): SqlExtractionResult {
+  const tables = new Map<string, ExtractedTable>();
+  let foreignKeys: ExtractedForeignKey[] = [];
+  for (const { filePath, sourceText } of files) {
+    for (const statement of sqlStatements(sourceText)) {
+      switch (statement.kind) {
+        case "create": {
+          const sourceTableId = normalizeTableId(statement.table);
+          if (!tables.has(sourceTableId)) {
+            tables.set(sourceTableId, {
+              id: sourceTableId,
+              name: statement.table,
+              source: "sql",
+              filePath,
+            });
+          }
+          for (const fk of statement.foreignKeys) {
+            const targetTableId = normalizeTableId(fk.target);
+            if (targetTableId !== sourceTableId) {
+              foreignKeys.push({ sourceTableId, targetTableId, symbol: fk.symbol, line: fk.line });
+            }
+          }
+          break;
+        }
+        case "foreignKey": {
+          const sourceTableId = normalizeTableId(statement.table);
+          const targetTableId = normalizeTableId(statement.target);
+          if (targetTableId !== sourceTableId) {
+            foreignKeys.push({
+              sourceTableId,
+              targetTableId,
+              symbol: statement.symbol,
+              line: statement.line,
+            });
+          }
+          break;
+        }
+        case "drop": {
+          const dropped = new Set(statement.tables.map(normalizeTableId));
+          for (const id of dropped) tables.delete(id);
+          foreignKeys = foreignKeys.filter((fk) => !dropped.has(fk.sourceTableId));
+          break;
+        }
+        case "rename": {
+          const fromId = normalizeTableId(statement.from);
+          const table = tables.get(fromId);
+          if (!table) break;
+          const name = renamedTable(table.name, statement.to);
+          const toId = normalizeTableId(name);
+          tables.delete(fromId);
+          tables.set(toId, { ...table, id: toId, name });
+          foreignKeys = foreignKeys.flatMap((fk) => {
+            const moved = {
+              ...fk,
+              sourceTableId: fk.sourceTableId === fromId ? toId : fk.sourceTableId,
+              targetTableId: fk.targetTableId === fromId ? toId : fk.targetTableId,
+            };
+            return moved.sourceTableId === moved.targetTableId ? [] : [moved];
+          });
+        }
+      }
+    }
+  }
+  return { tables: [...tables.values()], foreignKeys };
+}
+
+/** The table statements of one file, in the order they appear. */
+function sqlStatements(sourceText: string): SqlStatement[] {
   const cleaned = stripSqlComments(sourceText);
-  const tables: ExtractedTable[] = [];
-  const foreignKeys: ExtractedForeignKey[] = [];
-  const seenTableIds = new Set<string>();
+  const found: { index: number; statement: SqlStatement }[] = [];
 
   const createTableRegex = new RegExp(
     `\\bCREATE\\s+(?:(?:GLOBAL|LOCAL)\\s+)?(?:TEMP(?:ORARY)?\\s+|UNLOGGED\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT_PATTERN})\\s*\\(`,
@@ -168,18 +273,12 @@ export function extractSqlSchema(filePath: string, sourceText: string): SqlExtra
     const matchIndex = match.index;
     if (!rawTableName || matchIndex === undefined) continue;
 
-    const tableName = cleanSqlIdentifier(rawTableName);
-    const sourceTableId = normalizeTableId(tableName);
-
-    if (!seenTableIds.has(sourceTableId)) {
-      seenTableIds.add(sourceTableId);
-      tables.push({
-        id: sourceTableId,
-        name: tableName,
-        source: "sql",
-        filePath,
-      });
-    }
+    const statement: Extract<SqlStatement, { kind: "create" }> = {
+      kind: "create",
+      table: cleanSqlIdentifier(rawTableName),
+      foreignKeys: [],
+    };
+    found.push({ index: matchIndex, statement });
 
     const openParenIdx = matchIndex + match[0].length - 1;
     const closeParenIdx = findMatchingParen(cleaned, openParenIdx);
@@ -200,17 +299,11 @@ export function extractSqlSchema(filePath: string, sourceText: string): SqlExtra
       );
       const fkMatch = trimmed.match(fkRegex);
       if (fkMatch?.[1] && fkMatch[2]) {
-        const fkCol = cleanSqlIdentifier(fkMatch[1].split(",")[0] ?? "fk");
-        const targetTable = cleanSqlIdentifier(fkMatch[2]);
-        const targetTableId = normalizeTableId(targetTable);
-        if (targetTableId !== sourceTableId) {
-          foreignKeys.push({
-            sourceTableId,
-            targetTableId,
-            symbol: fkCol,
-            line: baseLine,
-          });
-        }
+        statement.foreignKeys.push({
+          target: cleanSqlIdentifier(fkMatch[2]),
+          symbol: cleanSqlIdentifier(fkMatch[1].split(",")[0] ?? "fk"),
+          line: baseLine,
+        });
         continue;
       }
 
@@ -221,17 +314,11 @@ export function extractSqlSchema(filePath: string, sourceText: string): SqlExtra
       );
       const inlineMatch = trimmed.match(inlineRefRegex);
       if (inlineMatch?.[1] && inlineMatch[2]) {
-        const colName = cleanSqlIdentifier(inlineMatch[1]);
-        const targetTable = cleanSqlIdentifier(inlineMatch[2]);
-        const targetTableId = normalizeTableId(targetTable);
-        if (targetTableId !== sourceTableId) {
-          foreignKeys.push({
-            sourceTableId,
-            targetTableId,
-            symbol: colName,
-            line: baseLine,
-          });
-        }
+        statement.foreignKeys.push({
+          target: cleanSqlIdentifier(inlineMatch[2]),
+          symbol: cleanSqlIdentifier(inlineMatch[1]),
+          line: baseLine,
+        });
       }
     }
   }
@@ -247,18 +334,63 @@ export function extractSqlSchema(filePath: string, sourceText: string): SqlExtra
     const rawTarget = match[3];
     const matchIndex = match.index;
     if (!rawSource || !rawCol || !rawTarget || matchIndex === undefined) continue;
-
-    const sourceTableId = normalizeTableId(cleanSqlIdentifier(rawSource));
-    const targetTableId = normalizeTableId(cleanSqlIdentifier(rawTarget));
-    if (targetTableId !== sourceTableId) {
-      foreignKeys.push({
-        sourceTableId,
-        targetTableId,
+    found.push({
+      index: matchIndex,
+      statement: {
+        kind: "foreignKey",
+        table: cleanSqlIdentifier(rawSource),
+        target: cleanSqlIdentifier(rawTarget),
         symbol: cleanSqlIdentifier(rawCol.split(",")[0] ?? "fk"),
         line: countLinesUpTo(cleaned, matchIndex),
+      },
+    });
+  }
+
+  // DROP TABLE [IF EXISTS] a, b
+  const dropRegex = new RegExp(
+    `\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(${IDENT_PATTERN}(?:\\s*,\\s*${IDENT_PATTERN})*)`,
+    "gi",
+  );
+  for (const match of cleaned.matchAll(dropRegex)) {
+    if (!match[1] || match.index === undefined) continue;
+    const names = [...match[1].matchAll(new RegExp(IDENT_PATTERN, "g"))].map((m) =>
+      cleanSqlIdentifier(m[0]),
+    );
+    found.push({ index: match.index, statement: { kind: "drop", tables: names } });
+  }
+
+  // ALTER TABLE [IF EXISTS] [ONLY] a RENAME TO|AS b, and RENAME TABLE a TO b [, c TO d]
+  const alterRenameRegex = new RegExp(
+    `\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${IDENT_PATTERN})\\s+RENAME\\s+(?:TO|AS)\\s+(${IDENT_PATTERN})`,
+    "gi",
+  );
+  for (const match of cleaned.matchAll(alterRenameRegex)) {
+    if (!match[1] || !match[2] || match.index === undefined) continue;
+    found.push({
+      index: match.index,
+      statement: {
+        kind: "rename",
+        from: cleanSqlIdentifier(match[1]),
+        to: cleanSqlIdentifier(match[2]),
+      },
+    });
+  }
+  const pair = `(${IDENT_PATTERN})\\s+TO\\s+(${IDENT_PATTERN})`;
+  const pairs = `${IDENT_PATTERN}\\s+TO\\s+${IDENT_PATTERN}`;
+  const renameTableRegex = new RegExp(
+    `\\bRENAME\\s+TABLE\\s+(${pairs}(?:\\s*,\\s*${pairs})*)`,
+    "gi",
+  );
+  for (const match of cleaned.matchAll(renameTableRegex)) {
+    if (!match[1] || match.index === undefined) continue;
+    for (const [, from, to] of match[1].matchAll(new RegExp(pair, "gi"))) {
+      if (!from || !to) continue;
+      found.push({
+        index: match.index,
+        statement: { kind: "rename", from: cleanSqlIdentifier(from), to: cleanSqlIdentifier(to) },
       });
     }
   }
 
-  return { tables, foreignKeys };
+  return found.sort((a, b) => a.index - b.index).map((entry) => entry.statement);
 }

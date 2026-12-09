@@ -1,0 +1,198 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { analyzeRepository } from "../src/index.js";
+
+async function analyze(files: Record<string, string>) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "database-schema-"));
+  try {
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(rootDir, file)), { recursive: true });
+      await writeFile(path.join(rootDir, file), text);
+    }
+    let unlinked = 0;
+    const map = await analyzeRepository({
+      rootDir,
+      owner: "local",
+      name: "schema",
+      commitSha: "0000000",
+      onReport: (report) => {
+        unlinked = report.unlinkedDatabaseCalls;
+      },
+    });
+    return {
+      tables: map.nodes
+        .filter((node) => node.kind === "db_table")
+        .map((node) => [node.id, node.label])
+        .sort(),
+      relations: map.edges
+        .filter((edge) => edge.kind === "fk_relation")
+        .map((edge) => `${edge.source} -> ${edge.target}`)
+        .sort(),
+      queries: map.edges
+        .filter((edge) => edge.kind === "db_query")
+        .map(
+          (edge) => `${edge.source} -> ${edge.target} ${edge.confidence} ${edge.symbols.join(",")}`,
+        )
+        .sort(),
+      unlinked,
+    };
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+}
+
+describe("Prisma schema split into several files", () => {
+  it("links a relation to a model defined in another schema file", async () => {
+    const result = await analyze({
+      "prisma/schema/user.prisma": "model User {\n id String @id\n posts Post[]\n}\n",
+      "prisma/schema/post.prisma":
+        "model Post {\n id String @id\n authorId String\n author User @relation(fields: [authorId], references: [id])\n}\n",
+    });
+    expect(result.relations).toEqual(["table:post -> table:user"]);
+  });
+
+  it("resolves a model name to the schema folder of the file that uses it", async () => {
+    const schema = (app: string) => ({
+      [`apps/${app}/prisma/schema/user.prisma`]: `model User {\n id String @id\n @@map("${app}_users")\n}\n`,
+      [`apps/${app}/prisma/schema/models/post.prisma`]: `model Post {\n id String @id\n userId String\n user User @relation(fields: [userId], references: [id])\n @@map("${app}_posts")\n}\n`,
+    });
+    const result = await analyze({ ...schema("shop"), ...schema("blog") });
+    expect(result.relations).toEqual([
+      "table:blog_posts -> table:blog_users",
+      "table:shop_posts -> table:shop_users",
+    ]);
+  });
+
+  it("gives no relation when two schema folders at the same distance define the model", async () => {
+    const result = await analyze({
+      "a/user.prisma": 'model User {\n id String @id\n @@map("a_users")\n}\n',
+      "b/user.prisma": 'model User {\n id String @id\n @@map("b_users")\n}\n',
+      "c/post.prisma":
+        "model Post {\n id String @id\n userId String\n user User @relation(fields: [userId], references: [id])\n}\n",
+    });
+    expect(result.relations).toEqual([]);
+  });
+});
+
+describe("Drizzle relational queries", () => {
+  const table = `import { pgTable, text } from "drizzle-orm/pg-core";
+    export const users = pgTable("users", { id: text("id").primaryKey() });
+    export const posts = pgTable("posts", { id: text("id").primaryKey() });`;
+
+  it("links db.query.<key> to the table exported under that key of the schema given to drizzle()", async () => {
+    const result = await analyze({
+      "db/schema.ts": table,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as schema from "./schema";
+        export const db = drizzle(process.env.DATABASE_URL!, { schema });`,
+      "lib/users.ts": `import { db } from "../db";
+        import * as schema from "../db/schema";
+        export const all = () => db.query.users.findMany();
+        export const one = () => db.select().from(schema.posts);`,
+      "lib/typed.ts": `import { users } from "../db/schema";
+        export type U = typeof users.$inferSelect;`,
+    });
+    expect(result.queries).toEqual([
+      "file:lib/users.ts -> table:posts deterministic posts",
+      "file:lib/users.ts -> table:users deterministic users.findMany",
+    ]);
+    expect(result.unlinked).toBe(0);
+  });
+
+  it("follows a schema object given with the client in one options object", async () => {
+    const result = await analyze({
+      "db/schema.ts": table,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/postgres-js";
+        import postgres from "postgres";
+        import { users as members } from "./schema";
+        const client = postgres(process.env.DATABASE_URL!);
+        export const db = drizzle({ client, schema: { members } });`,
+      "lib/members.ts": `import { db } from "../db";
+        export const list = () => db.query.members.findFirst();
+        export const none = () => db.query.users.findFirst();`,
+    });
+    expect(result.queries).toEqual([
+      "file:lib/members.ts -> table:users deterministic members.findFirst",
+    ]);
+    expect(result.unlinked).toBe(1);
+  });
+
+  it("marks the link likely when the schema could be another value", async () => {
+    const result = await analyze({
+      "db/schema.ts": table,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        import * as schema from "./schema";
+        export const db = drizzle(process.env.DATABASE_URL!, { schema: globalThis.override ?? schema });`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+    });
+    expect(result.queries).toEqual(["file:lib/users.ts -> table:users inferred users.findMany"]);
+  });
+
+  it("gives no link when drizzle() receives no schema", async () => {
+    const result = await analyze({
+      "db/schema.ts": table,
+      "db/index.ts": `import { drizzle } from "drizzle-orm/node-postgres";
+        export const db = drizzle(process.env.DATABASE_URL!);`,
+      "lib/users.ts": `import { db } from "../db";
+        export const all = () => db.query.users.findMany();`,
+    });
+    expect(result.queries).toEqual([]);
+    expect(result.unlinked).toBe(1);
+  });
+});
+
+describe("SQL migrations applied in file order", () => {
+  it("removes a dropped table, applies a rename, keeps named schemas apart and reads quoted names", async () => {
+    const result = await analyze({
+      "migrations/001.sql": `CREATE TABLE old_orders (id int primary key);
+        CREATE TABLE auth.users (id int primary key);
+        CREATE TABLE public.users (id int primary key, parent_id int references public.users(id));
+        CREATE TABLE "my-table" (id int);
+        CREATE TABLE notes (id int, user_id int references public.users(id), owner_id int references auth.users(id));
+        CREATE TABLE [dbo].[Ledger] (id int);`,
+      "migrations/002.sql": `DROP TABLE old_orders;
+        ALTER TABLE public.users RENAME TO members;`,
+    });
+    expect(result.tables).toEqual([
+      ["table:auth.users", "auth.users"],
+      ["table:ledger", "Ledger"],
+      ["table:members", "members"],
+      ["table:my-table", "my-table"],
+      ["table:notes", "notes"],
+    ]);
+    expect(result.relations).toEqual([
+      "table:notes -> table:auth.users",
+      "table:notes -> table:members",
+    ]);
+  });
+
+  it("follows the order of the migration files, not the order of the statements' names", async () => {
+    const result = await analyze({
+      "db/migrations/20240101_init/migration.sql": `CREATE TABLE "Invoice" (id int primary key);
+        CREATE TABLE "Payment" (id int, "invoiceId" int REFERENCES "Invoice"(id));`,
+      "db/migrations/20240201_drop/migration.sql":
+        'DROP TABLE IF EXISTS "Payment", "Invoice" CASCADE;',
+      "db/migrations/20240301_again/migration.sql": `CREATE TABLE "Invoice" (id int primary key);
+        CREATE TABLE "Payment" (id int);
+        CREATE TABLE ledger (id int);
+        RENAME TABLE ledger TO accounts;`,
+    });
+    expect(result.tables).toEqual([
+      ["table:accounts", "accounts"],
+      ["table:invoice", "Invoice"],
+      ["table:payment", "Payment"],
+    ]);
+    expect(result.relations).toEqual([]);
+  });
+
+  it("does not take a column rename for a table rename", async () => {
+    const result = await analyze({
+      "schema.sql": `CREATE TABLE teams (id int);
+        ALTER TABLE teams RENAME COLUMN id TO team_id;`,
+    });
+    expect(result.tables).toEqual([["table:teams", "teams"]]);
+  });
+});

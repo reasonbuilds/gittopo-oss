@@ -8,6 +8,7 @@ import {
   type ZeroTrustActionOptions,
   type ZeroTrustActionResult,
   defaultAudience,
+  isSendableWorkspaceToken,
   runZeroTrustAction,
 } from "./runner.js";
 
@@ -37,6 +38,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
+  const workspaceToken = readInput(env, "workspace-token");
 
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
@@ -65,6 +67,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     failOnCycles,
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
+    ...(workspaceToken ? { workspaceToken } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(ref ? { ref } : {}),
     ...(oidcRequestUrl ? { oidcRequestUrl } : {}),
@@ -79,6 +82,9 @@ export async function runMain(
   fetchImpl?: typeof fetch,
 ): Promise<ZeroTrustActionResult> {
   const options = readActionOptionsFromEnv(env);
+  if (options.workspaceToken && isSendableWorkspaceToken(options.workspaceToken)) {
+    process.stdout.write(`::add-mask::${escapeCommandData(options.workspaceToken)}\n`);
+  }
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {
       warning:
@@ -97,9 +103,12 @@ export async function runMain(
 const isEntrypoint =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
+function escapeCommandData(message: string): string {
+  return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
 function annotate(level: "warning" | "error", message: string) {
-  const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-  process.stderr.write(`::${level}::${escaped}\n`);
+  process.stderr.write(`::${level}::${escapeCommandData(message)}\n`);
 }
 
 if (isEntrypoint) {

@@ -23,6 +23,8 @@ async function upload(options: {
   reason?: string;
   identityStatus?: number;
   failOnCycles?: boolean;
+  env?: Record<string, string>;
+  outFile?: string;
 }) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-upload-"));
   cleanups.push(() => rm(tmp, { recursive: true, force: true }));
@@ -31,7 +33,13 @@ async function upload(options: {
   let beforeToken = "";
   let posts = 0;
   let redirectedRequests = 0;
+  const requests: Array<{
+    method?: string | undefined;
+    url?: string | undefined;
+    headers: Record<string, unknown>;
+  }> = [];
   const server = createServer(async (req, res) => {
+    requests.push({ method: req.method, url: req.url, headers: { ...req.headers } });
     res.setHeader("Content-Type", "application/json");
     if (req.method === "GET" && req.url?.startsWith("/oidc?")) {
       beforeToken = await readFile(output, "utf8").catch(() => "");
@@ -79,11 +87,14 @@ async function upload(options: {
       GITHUB_REPOSITORY: "acme/demo",
       GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: summary,
+      ...(options.outFile ? { INPUT_OUT_FILE: options.outFile } : {}),
+      ...options.env,
     },
   }).catch((err: { code: number; stdout: string; stderr: string }) => err);
   return {
     posts,
     redirectedRequests,
+    requests,
     beforeToken,
     ...result,
     output: await readFile(output, "utf8").catch(() => ""),
@@ -168,3 +179,104 @@ it("only emits the known map link for an oversized same-host reply", async () =>
   );
   expect(result.summary).not.toContain("?run=");
 });
+
+const TOKEN = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+const TOKEN_HEADER = "x-gittopo-workspace-token";
+
+function tokenEnv(value = TOKEN) {
+  return { "INPUT_WORKSPACE-TOKEN": value };
+}
+
+function logWithoutMaskCommand(text: string): string {
+  return text.replace(`::add-mask::${TOKEN}\n`, "");
+}
+
+it("sends the workspace token on the upload request only, and masks it first", async () => {
+  const result = await upload({ env: tokenEnv() });
+  expect(result.stdout).toContain("uploaded=true");
+  expect(result.requests.map((r) => [r.method, r.url?.split("?")[0]])).toEqual([
+    ["GET", "/oidc"],
+    ["POST", "/v1/oidc/upload"],
+  ]);
+  const [identity, upload_] = result.requests;
+  expect(identity?.headers[TOKEN_HEADER]).toBeUndefined();
+  expect(JSON.stringify(identity)).not.toContain(TOKEN);
+  expect(upload_?.headers[TOKEN_HEADER]).toBe(TOKEN);
+  expect(result.stdout.startsWith(`::add-mask::${TOKEN}\n`)).toBe(true);
+});
+
+it.each([undefined, "", "   "])("sends no workspace header when the input is %j", async (value) => {
+  const result = await upload(value === undefined ? {} : { env: tokenEnv(value) });
+  expect(result.stdout).toContain("uploaded=true");
+  for (const request of result.requests) expect(request.headers[TOKEN_HEADER]).toBeUndefined();
+  expect(result.stdout).not.toContain("::add-mask::");
+});
+
+it("sends the token again on the retry and never leaves it in any output", async () => {
+  const outDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-out-"));
+  cleanups.push(() => rm(outDir, { recursive: true, force: true }));
+  const outFile = path.join(outDir, "graph.json");
+  const result = await upload({
+    status: 503,
+    warn: true,
+    reason: `bad token ${TOKEN} and Bearer ${TOKEN}`,
+    env: { ...tokenEnv(), ACTIONS_STEP_DEBUG: "true", RUNNER_DEBUG: "1" },
+    outFile,
+  });
+  const posts = result.requests.filter((r) => r.method === "POST");
+  expect(posts).toHaveLength(2);
+  for (const post of posts) expect(post.headers[TOKEN_HEADER]).toBe(TOKEN);
+  expect(result.stderr).toContain(
+    "::warning::GitTopo upload failed with HTTP 503: bad token [redacted]",
+  );
+  expect(logWithoutMaskCommand(result.stdout)).not.toContain(TOKEN);
+  expect(result.stderr).not.toContain(TOKEN);
+  expect(result.output).not.toContain(TOKEN);
+  expect(result.summary).not.toContain(TOKEN);
+  expect(await readFile(outFile, "utf8")).not.toContain(TOKEN);
+});
+
+it("does not print the token when the server repeats it in a hard failure", async () => {
+  const result = await upload({ status: 403, reason: `denied for ${TOKEN}`, env: tokenEnv() });
+  expect(result.stderr).toContain(
+    "::error::GitTopo upload failed with HTTP 403: denied for [redacted]",
+  );
+  expect(logWithoutMaskCommand(result.stdout)).not.toContain(TOKEN);
+  expect(result.stderr).not.toContain(TOKEN);
+  expect(result.summary).not.toContain(TOKEN);
+});
+
+it("sends nothing and does not use the token in a dry run", async () => {
+  const result = await upload({ env: { ...tokenEnv(), INPUT_DRY_RUN: "true" } });
+  expect(result.requests).toEqual([]);
+  expect(result.stdout).toContain("uploaded=false");
+  expect(logWithoutMaskCommand(result.stdout)).not.toContain(TOKEN);
+});
+
+it("sends nothing when the upload is skipped on pull_request_target", async () => {
+  const result = await upload({
+    env: { ...tokenEnv(), GITHUB_EVENT_NAME: "pull_request_target" },
+  });
+  expect(result.requests).toEqual([]);
+  expect(logWithoutMaskCommand(result.stdout)).not.toContain(TOKEN);
+  expect(result.stderr).not.toContain(TOKEN);
+  expect(result.summary).not.toContain(TOKEN);
+});
+
+it.each(["\n", "\r", "\u001b", "\u0007", "\t", "\u00e9", "\u2028"])(
+  "refuses a workspace token that cannot be a header value, without printing it: %j",
+  async (bad) => {
+    const result = await upload({ env: tokenEnv(`secretAAA${bad}secretBBB`) });
+    expect(result.requests).toEqual([]);
+    expect("code" in result ? result.code : 0).toBe(1);
+    expect(result.stderr).toContain(
+      "::error::The workspace-token input cannot be sent because it holds a line break, a control character or a character outside printable ASCII. Nothing was uploaded.",
+    );
+    for (const text of [result.stdout, result.stderr, result.summary, result.output]) {
+      expect(text).not.toContain("secretAAA");
+      expect(text).not.toContain("secretBBB");
+    }
+    expect(result.stdout).not.toContain("::add-mask::");
+    expect(result.output).toContain("cycle-count=1\nrisk-level=unknown\n");
+  },
+);

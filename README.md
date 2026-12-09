@@ -155,7 +155,10 @@ jobs:
           fail-on-cycles: "false" # Set "true" to gate PRs on circular dependencies
           fail-on-upload-error: "false"
           dry-run: "false" # Set "true" to audit payload offline with zero network calls
+          workspace-token: ${{ secrets.GITTOPO_WORKSPACE_TOKEN }} # Optional
 ```
+
+**Workspace token (optional):** `workspace-token` is a GitTopo workspace token that you store as a GitHub secret (here `GITTOPO_WORKSPACE_TOKEN`). The Action sends it in the `x-gittopo-workspace-token` header of the upload request, and nowhere else. It is not sent to GitHub, in a dry run, or when the upload is skipped. The Action registers the value with GitHub's [`add-mask` command](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#masking-a-value-in-a-log) so it is hidden in logs, and it never writes it to an output, the step summary or `out-file`. If a server repeats it in an error message, the Action prints `[redacted]` instead. If the input is empty or missing, no header is sent and the upload is the same as before. GitHub does not pass secrets to workflows triggered by pull requests from forks, so no header is sent there. Spaces at the start or end of the value are removed; any other change is never made. A value with a line break, another control character or a non-ASCII character is refused with a plain message that does not print it. This page only describes what the Action sends.
 
 **Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
 

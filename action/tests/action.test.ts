@@ -491,6 +491,78 @@ describe("@gittopo/action", () => {
     expect(JSON.stringify(result.ir)).not.toContain("lib/billing.ts");
   });
 
+  it("reads the workspace token input and removes only the spaces around it", () => {
+    const base = { GITHUB_REPOSITORY: "acme/demo" };
+    expect(
+      readActionOptionsFromEnv({ ...base, "INPUT_WORKSPACE-TOKEN": "  gt_mcp_abc def  " })
+        .workspaceToken,
+    ).toBe("gt_mcp_abc def");
+    expect(
+      readActionOptionsFromEnv({ ...base, INPUT_WORKSPACE_TOKEN: "gt_mcp_abc" }).workspaceToken,
+    ).toBe("gt_mcp_abc");
+    for (const env of [
+      base,
+      { ...base, "INPUT_WORKSPACE-TOKEN": "" },
+      { ...base, "INPUT_WORKSPACE-TOKEN": " \t " },
+    ]) {
+      expect("workspaceToken" in readActionOptionsFromEnv(env)).toBe(false);
+    }
+  });
+
+  it("sends the workspace token with the upload only, never with the identity request", async () => {
+    const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    const fakeFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, headers: new Headers(init?.headers) });
+      return url.includes("/oidc?")
+        ? new Response(JSON.stringify({ value: "jwt" }), { status: 200 })
+        : new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+    });
+    const run = (workspaceToken?: string) =>
+      runZeroTrustAction({
+        workingDirectory: FIXTURE_DIR,
+        owner: "acme",
+        name: "demo",
+        commitSha: "abcdef1234567890",
+        oidcRequestUrl: "https://token.actions.githubusercontent.com/oidc",
+        oidcRequestToken: "request-token",
+        fetchImpl: fakeFetch,
+        ...(workspaceToken !== undefined ? { workspaceToken } : {}),
+      });
+
+    expect((await run(token)).uploaded).toBe(true);
+    expect(calls.map((c) => c.headers.get("x-gittopo-workspace-token"))).toEqual([null, token]);
+    expect(calls[0]?.url).not.toContain(token);
+
+    calls.length = 0;
+    expect((await run()).uploaded).toBe(true);
+    expect(calls.map((c) => c.headers.get("x-gittopo-workspace-token"))).toEqual([null, null]);
+  });
+
+  it("refuses a workspace token with a line break before any request and does not repeat it", async () => {
+    const fakeFetch = vi.fn() as unknown as typeof fetch;
+    const result = await runZeroTrustAction({
+      workingDirectory: FIXTURE_DIR,
+      owner: "acme",
+      name: "demo",
+      commitSha: "abcdef1234567890",
+      oidcRequestUrl: "https://token.actions.githubusercontent.com/oidc",
+      oidcRequestToken: "request-token",
+      workspaceToken: "secretAAA\nsecretBBB",
+      fetchImpl: fakeFetch,
+    });
+    expect(fakeFetch).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    expect(result.uploaded).toBe(false);
+    expect(result.failureReason).toContain("workspace-token");
+    expect(JSON.stringify(result)).not.toContain("secretAAA");
+    expect(JSON.stringify(result)).not.toContain("secretBBB");
+  });
+
   it("starts the shipped Action without a workspace install", async () => {
     const tmp = await makeTempDir();
     const runtime = path.join(tmp, "runtime");

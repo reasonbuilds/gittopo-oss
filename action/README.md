@@ -14,6 +14,16 @@ Use this with `pull_request`. If history is missing, no changed files match the 
 
 On `pull_request_target`, or when `pull_request` analyzes a plain folder or an unrelated checkout, the step writes the local counts and `risk-level=unknown` without uploading. Use the default `actions/checkout` ref and a working directory inside that checkout.
 
+To send a GitTopo workspace token with the upload, store it as a GitHub secret and pass it to the optional `workspace-token` input:
+
+```yaml
+- uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA
+  with:
+    workspace-token: ${{ secrets.GITTOPO_WORKSPACE_TOKEN }}
+```
+
+The Action sends the value in the `x-gittopo-workspace-token` header of the upload request only. It does not send the value to GitHub, in a dry run, or when the upload is skipped. It registers the value with GitHub's [`add-mask` command](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#masking-a-value-in-a-log) and never writes it to an output, the step summary or `out-file`, or to a log line other than that masking command; if a server repeats it in an error, the Action prints `[redacted]` instead. An empty or missing input sends no header. Pull requests from forks get no secrets from GitHub, so they send none. Spaces around the value are removed. A value with a line break, another control character or a non-ASCII character is refused, and the message does not print it. This page only describes what the Action sends.
+
 GitHub starts the file named in `action.yml` without installing packages. Commit the generated JavaScript and the parser and import resolver for each GitHub runner platform together.
 
 To rebuild from the repository root:

@@ -7989,6 +7989,9 @@ function safeMapUrl(value, webUrl) {
   }
   return url.href;
 }
+function isSendableWorkspaceToken(value) {
+  return /^[\x20-\x7E]+$/.test(value);
+}
 function normalizeUrl(url) {
   return url.replace(/\/+$/, "");
 }
@@ -8068,6 +8071,11 @@ function formatGitHubOutputs(outputs) {
   ].join("\n");
 }
 async function uploadMap(options, prepared, apiUrl) {
+  if (options.workspaceToken && !isSendableWorkspaceToken(options.workspaceToken)) {
+    throw new ActionUploadError(
+      "The workspace-token input cannot be sent because it holds a line break, a control character or a character outside printable ASCII. Nothing was uploaded."
+    );
+  }
   const oidcToken = await requestGitHubOidcToken({
     requestUrl: options.oidcRequestUrl ?? "",
     requestToken: options.oidcRequestToken ?? "",
@@ -8089,6 +8097,7 @@ async function uploadMap(options, prepared, apiUrl) {
           "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
           "X-GitTopo-Repo": `${options.owner}/${options.name}`,
           "X-GitTopo-Commit": options.commitSha,
+          ...options.workspaceToken ? { "X-GitTopo-Workspace-Token": options.workspaceToken } : {},
           "User-Agent": ACTION_USER_AGENT
         },
         body: new Uint8Array(prepared.gzipped)
@@ -8102,7 +8111,8 @@ async function uploadMap(options, prepared, apiUrl) {
       if (!response.ok) {
         const reason = serverReason(await readResponseText(response, signal), [
           oidcToken,
-          options.oidcRequestToken ?? ""
+          options.oidcRequestToken ?? "",
+          options.workspaceToken ?? ""
         ]);
         throw new ActionUploadError(
           `GitTopo upload failed with HTTP ${response.status}${reason}`,
@@ -8268,6 +8278,7 @@ function readActionOptionsFromEnv(env) {
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
+  const workspaceToken = readInput(env, "workspace-token");
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
@@ -8293,6 +8304,7 @@ function readActionOptionsFromEnv(env) {
     failOnCycles,
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
+    ...workspaceToken ? { workspaceToken } : {},
     ...defaultBranch ? { defaultBranch } : {},
     ...ref ? { ref } : {},
     ...oidcRequestUrl ? { oidcRequestUrl } : {},
@@ -8303,6 +8315,10 @@ function readActionOptionsFromEnv(env) {
 }
 async function runMain(env = process.env, fetchImpl) {
   const options = readActionOptionsFromEnv(env);
+  if (options.workspaceToken && isSendableWorkspaceToken(options.workspaceToken)) {
+    process.stdout.write(`::add-mask::${escapeCommandData(options.workspaceToken)}
+`);
+  }
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {
       warning: "Pull request risk is unknown because pull_request_target describes the base branch. Use the pull_request event to analyze the proposed changes.",
@@ -8317,9 +8333,11 @@ async function runMain(env = process.env, fetchImpl) {
   });
 }
 var isEntrypoint = process.argv[1] !== void 0 && path8.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+function escapeCommandData(message) {
+  return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
 function annotate(level, message) {
-  const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-  process.stderr.write(`::${level}::${escaped}
+  process.stderr.write(`::${level}::${escapeCommandData(message)}
 `);
 }
 if (isEntrypoint) {

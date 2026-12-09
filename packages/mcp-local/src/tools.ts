@@ -1,5 +1,6 @@
 import {
   type ArchLane,
+  type BoundaryLeakReason,
   type EdgeConfidence,
   type EdgeKind,
   type GraphEdge,
@@ -11,8 +12,8 @@ import {
   type RiskLevel,
   computeBlastRadius,
   computePrArchitectureDiff,
+  detectClientToServerLeaks,
   detectCycles,
-  extractServerEnvKeys,
   parseGraphIR,
   projectSemanticZoom,
 } from "@gittopo/graph-ir";
@@ -187,7 +188,7 @@ export interface ClientToServerLeak {
   source: string;
   target: string;
   edgeKind: EdgeKind;
-  reason: "db_table" | "api_route" | "server_module";
+  reason: BoundaryLeakReason;
   symbols: string[];
   line?: number;
 }
@@ -825,10 +826,6 @@ export function getPrArchitectureDiff(
   };
 }
 
-function hasServerOnlyEnvSummary(node: GraphNode): boolean {
-  return extractServerEnvKeys(node).length > 0;
-}
-
 export function checkBoundaryHealth(
   ctx: ToolContext,
   rawInput: CheckBoundaryHealthInput = {},
@@ -839,52 +836,15 @@ export function checkBoundaryHealth(
 
   const cycleReport = detectCycles(ctx.ir, { excludeUtilities });
 
-  // Identify nodes that query DB tables directly
-  const nodesWithDbQuery = new Set<string>();
-  for (const edge of ctx.ir.edges) {
-    if (edge.kind === "db_query") {
-      nodesWithDbQuery.add(edge.source);
-    }
-  }
-
-  const clientToServerLeaks: ClientToServerLeak[] = [];
-  for (const edge of ctx.ir.edges) {
-    if (edge.kind !== "import" && edge.kind !== "db_query") continue;
-
-    const src = nodeMap.get(edge.source);
-    const tgt = nodeMap.get(edge.target);
-    if (!src || !tgt) continue;
-    if (src.directive !== "use_client") continue;
-    if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
-
-    let reason: ClientToServerLeak["reason"] | null = null;
-    if (tgt.kind === "db_table") {
-      reason = "db_table";
-    } else if (tgt.kind === "api_route") {
-      reason = "api_route";
-    } else if (
-      tgt.lane === "data" ||
-      tgt.directive === "use_server" ||
-      nodesWithDbQuery.has(tgt.id) ||
-      hasServerOnlyEnvSummary(tgt)
-    ) {
-      reason = "server_module";
-    }
-
-    if (reason) {
-      clientToServerLeaks.push({
-        source: formatNodeRef(src, src.id),
-        target: formatNodeRef(tgt, tgt.id),
-        edgeKind: edge.kind,
-        reason,
-        symbols: edge.symbols.slice(0, 6),
-        ...(edge.line !== undefined ? { line: edge.line } : {}),
-      });
-    }
-  }
-
-  clientToServerLeaks.sort(
-    (a, b) => compareLex(a.source, b.source) || compareLex(a.target, b.target),
+  const clientToServerLeaks: ClientToServerLeak[] = detectClientToServerLeaks(ctx.ir).map(
+    (leak) => ({
+      source: leak.sourceRef,
+      target: leak.targetRef,
+      edgeKind: leak.edgeKind,
+      reason: leak.reason,
+      symbols: leak.symbols.slice(0, 6),
+      ...(leak.line !== undefined ? { line: leak.line } : {}),
+    }),
   );
 
   // Coupling analysis (in-degree + out-degree)

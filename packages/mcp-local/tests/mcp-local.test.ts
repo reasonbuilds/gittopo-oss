@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeRepository } from "@gittopo/analyzer";
-import type { GraphIR } from "@gittopo/graph-ir";
+import { type GraphIR, detectClientToServerLeaks, scoreRepoHealth } from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -207,6 +207,72 @@ describe("@gittopo/mcp-local", () => {
     const nodeEnvHealth = checkBoundaryHealth({ ir: nodeEnvIr }, { exclude_utilities: true });
     expect(nodeEnvHealth.clientToServerLeaks.some((leak) => leak.target === "lib/utils.ts")).toBe(
       false,
+    );
+  });
+
+  it("check_boundary_health and the score use one leak rule and report the same leaks", () => {
+    const withPrismaHelper: GraphIR = {
+      ...fixtureIr,
+      nodes: [
+        ...fixtureIr.nodes,
+        {
+          id: "sdk:prisma",
+          label: "Prisma",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        {
+          id: "file:components/role-badge.tsx",
+          label: "role-badge.tsx",
+          kind: "component",
+          lane: "ui",
+          filePath: "components/role-badge.tsx",
+          directive: "use_client",
+          exportedSymbols: ["RoleBadge"],
+        },
+        {
+          id: "file:lib/workspace-roles.ts",
+          label: "workspace-roles.ts",
+          kind: "service",
+          lane: "domain",
+          filePath: "lib/workspace-roles.ts",
+          exportedSymbols: ["WORKSPACE_ROLES"],
+        },
+      ],
+      edges: [
+        ...fixtureIr.edges,
+        {
+          id: "e-roles-prisma",
+          source: "file:lib/workspace-roles.ts",
+          target: "sdk:prisma",
+          kind: "sdk_call",
+          confidence: "deterministic",
+          symbols: ["WorkspaceRole"],
+        },
+        {
+          id: "e-badge-roles",
+          source: "file:components/role-badge.tsx",
+          target: "file:lib/workspace-roles.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["WORKSPACE_ROLES"],
+        },
+      ],
+    };
+
+    for (const ir of [fixtureIr, withPrismaHelper]) {
+      const health = checkBoundaryHealth({ ir }, { exclude_utilities: true });
+      const score = scoreRepoHealth(ir);
+      const shared = detectClientToServerLeaks(ir);
+      expect(health.clientToServerLeakCount).toBe(score.metrics.clientToServerLeaks);
+      expect(health.clientToServerLeakCount).toBe(shared.length);
+      expect(health.clientToServerLeaks.map((l) => [l.source, l.target, l.reason])).toEqual(
+        shared.map((l) => [l.sourceRef, l.targetRef, l.reason]),
+      );
+    }
+    expect(checkBoundaryHealth({ ir: withPrismaHelper }).clientToServerLeakCount).toBe(
+      checkBoundaryHealth({ ir: fixtureIr }).clientToServerLeakCount,
     );
   });
 

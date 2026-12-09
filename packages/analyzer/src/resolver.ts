@@ -2,6 +2,9 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { ResolverFactory } from "oxc-resolver";
 import { extractPackageName } from "./sdk-registry.js";
+import type { TypeScriptEmitOptions } from "./types.js";
+
+const AUTOMATIC_JSX_MODES = new Set(["react-jsx", "react-jsxdev"]);
 
 export type ResolvedImport =
   | { kind: "internal"; filePath: string }
@@ -195,6 +198,30 @@ export class ModuleResolver {
       `${subpath}/index.ts`,
     ];
     return findEntryInCodeSet(ws.dirRel, candidates, this.codeFileSet);
+  }
+
+  typeScriptEmitOptions(relPath: string): TypeScriptEmitOptions {
+    let options: Record<string, unknown> = {};
+    try {
+      const found = this.resolver.findTsconfigSync(path.join(this.rootDir, relPath));
+      options = (found?.tsconfig.compilerOptions ?? {}) as Record<string, unknown>;
+    } catch {
+      options = {};
+    }
+    const importsNotUsedAsValues = String(options.importsNotUsedAsValues ?? "").toLowerCase();
+    const keepsValueImports =
+      options.verbatimModuleSyntax === true ||
+      options.preserveValueImports === true ||
+      importsNotUsedAsValues === "preserve" ||
+      importsNotUsedAsValues === "error";
+    const jsxMode = String(options.jsx ?? "").toLowerCase();
+    const jsxFactoryNames = AUTOMATIC_JSX_MODES.has(jsxMode)
+      ? []
+      : [
+          String(options.jsxFactory ?? "React.createElement"),
+          String(options.jsxFragmentFactory ?? "React.Fragment"),
+        ].map((name) => name.split(".")[0] ?? name);
+    return { keepsValueImports, jsxFactoryNames: [...new Set(jsxFactoryNames)] };
   }
 
   resolve(fromRelPath: string, specifier: string): ResolvedImport {

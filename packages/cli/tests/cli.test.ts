@@ -83,7 +83,7 @@ describe("@gittopo/cli", () => {
     expect(out).toContain("GitTopo Analysis Complete");
     expect(out).toContain("zero-egress=verified");
     expect(out).toContain("Dry-run sample payload");
-    expect(out).toContain('"schemaVersion": "1.0.0"');
+    expect(out).toContain('"schemaVersion": "1.1.0"');
   });
 
   it("writes valid GraphIR JSON via `gittopo analyze --out` and simulates blast radius via `gittopo blast`", async () => {

@@ -15,6 +15,7 @@ export interface ImportBinding {
   importedName: string;
   localName: string;
   isType: boolean;
+  usedOnlyAsType?: boolean;
 }
 
 export interface ParsedImport {
@@ -22,6 +23,7 @@ export interface ParsedImport {
   bindings: ImportBinding[];
   isNamespace: boolean;
   namespaceLocalName?: string;
+  namespaceUsedOnlyAsType?: boolean;
   isSideEffect: boolean;
   isTypeOnly: boolean;
   line: number;
@@ -72,6 +74,11 @@ export interface ParsedDrizzleTable {
   exported: boolean;
   references: DrizzleForeignKeyRef[];
   line: number;
+}
+
+export interface TypeScriptEmitOptions {
+  keepsValueImports: boolean;
+  jsxFactoryNames: string[];
 }
 
 export interface ParsedModule {

@@ -246,6 +246,36 @@ export const EXTERNAL_SDK_REGISTRY: ReadonlyArray<ExternalSdkDefinition> = [
     packages: ["typeorm"],
   },
   {
+    id: "sdk:knex",
+    label: "Knex",
+    category: "database",
+    packages: ["knex"],
+  },
+  {
+    id: "sdk:sqlite",
+    label: "SQLite",
+    category: "database",
+    packages: ["better-sqlite3", "sqlite3", "sqlite"],
+  },
+  {
+    id: "sdk:sequelize",
+    label: "Sequelize",
+    category: "database",
+    packages: ["sequelize"],
+  },
+  {
+    id: "sdk:mssql",
+    label: "SQL Server",
+    category: "database",
+    packages: ["mssql", "tedious"],
+  },
+  {
+    id: "sdk:oracle",
+    label: "Oracle Database",
+    category: "database",
+    packages: ["oracledb"],
+  },
+  {
     id: "sdk:convex",
     label: "Convex",
     category: "database",

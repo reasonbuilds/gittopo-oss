@@ -8,9 +8,10 @@ import {
   type RepoHealthIssueSeverity,
   type RepoHealthScore,
   type TangleWithLinkKinds,
+  describeServerCodeProof,
   detectClientToServerLeaks,
-  extractServerEnvKeys,
   findHighBlastRadiusHotspots,
+  findServerCodeNodeIds,
   findTanglesWithLinkKinds,
   formatNodeRef,
   scoreRepoHealth,
@@ -114,21 +115,15 @@ function buildBoundaryLeakPrompt(
     );
   } else if (leak?.reason === "server_sdk") {
     riskReasons.push(
-      `\`${targetRef}\` is a server-only backend service that cannot run safely in client bundles.`,
+      `\`${targetRef}\` is a database, queue, or mail client (${leak.symbols.join(", ")}). It needs server credentials and must only run on the server.`,
     );
   } else {
-    const details: string[] = [];
-    if (leak && leak.targetTables.length > 0) {
-      details.push(`queries tables (${leak.targetTables.join(", ")})`);
-    }
-    if (leak && leak.targetServerEnvKeys.length > 0) {
-      details.push(`reads server env keys (${leak.targetServerEnvKeys.join(", ")})`);
-    }
-    const detailSuffix = details.length > 0 ? `: ${details.join("; ")}` : "";
-    riskReasons.push(`\`${targetRef}\` contains server-only logic${detailSuffix}.`);
+    const proof = leak ? describeServerCodeProof(leak) : [];
+    const detailSuffix = proof.length > 0 ? `: it ${proof.join("; ")}` : "";
+    riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
   }
   riskReasons.push(
-    `Importing it inside \`"use client"\` file \`${sourceRef}\` can break production builds or expose backend code to browsers.`,
+    `Importing it at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
   );
 
   const serverCallers = leak
@@ -547,12 +542,7 @@ function formatCappedInlineList(items: string[], maxItems: number, backtick = tr
 }
 
 function findServerOnlyModules(graph: GraphIR): string[] {
-  const dbQuerySources = new Set<string>();
-  for (const edge of graph.edges) {
-    if (edge.kind === "db_query") {
-      dbQuerySources.add(edge.source);
-    }
-  }
+  const serverCodeIds = findServerCodeNodeIds(graph);
 
   const serverFiles: string[] = [];
   for (const node of graph.nodes) {
@@ -566,11 +556,7 @@ function findServerOnlyModules(graph: GraphIR): string[] {
       continue;
     }
     if (node.directive === "use_client" || node.kind === "server_action") continue;
-    const isServerOnly =
-      node.kind === "api_route" ||
-      node.lane === "data" ||
-      dbQuerySources.has(node.id) ||
-      extractServerEnvKeys(node).length > 0;
+    const isServerOnly = node.kind === "api_route" || serverCodeIds.has(node.id);
     if (isServerOnly) {
       serverFiles.push(node.filePath);
     }

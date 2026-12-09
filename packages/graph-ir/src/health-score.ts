@@ -54,7 +54,8 @@ export interface ClientToServerLeakDetail {
   symbols: string[];
   line?: number;
   targetTables: string[];
-  targetServerEnvKeys: string[];
+  targetServerClients: string[];
+  targetServerOnlyMark: boolean;
 }
 
 export interface HighBlastRadiusDetail {
@@ -430,22 +431,91 @@ export function detectAiSdks(graph: GraphIR): string[] {
   return [...labels].sort(compareLex);
 }
 
-export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
-  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+const SERVER_CLIENT_SDK_IDS: ReadonlySet<string> = new Set([
+  "sdk:postgres",
+  "sdk:mysql",
+  "sdk:mongodb",
+  "sdk:neon",
+  "sdk:planetscale",
+  "sdk:turso",
+  "sdk:typeorm",
+  "sdk:redis",
+  "sdk:bullmq",
+  "sdk:nodemailer",
+  "sdk:knex",
+  "sdk:sqlite",
+  "sdk:mssql",
+  "sdk:oracle",
+  "sdk:sequelize",
+]);
 
+const SERVER_CLIENT_EXPORTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "sdk:prisma": new Set(["PrismaClient"]),
+  "sdk:drizzle": new Set(["drizzle"]),
+  "sdk:kysely": new Set(["Kysely"]),
+};
+
+function isServerClientUse(edge: GraphEdge): boolean {
+  if (edge.kind !== "sdk_call" || edge.typeOnly === true) return false;
+  if (SERVER_CLIENT_SDK_IDS.has(edge.target)) return true;
+  const clientExports = SERVER_CLIENT_EXPORTS[edge.target];
+  return clientExports !== undefined && edge.symbols.some((s) => clientExports.has(s));
+}
+
+interface ServerCodeEvidence {
+  tablesBySource: Map<string, Set<string>>;
+  serverClientsBySource: Map<string, Set<string>>;
+}
+
+function collectServerCodeEvidence(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+): ServerCodeEvidence {
   const tablesBySource = new Map<string, Set<string>>();
-  const nodesWithServerSdk = new Set<string>();
-
+  const serverClientsBySource = new Map<string, Set<string>>();
   for (const edge of graph.edges) {
+    if (edge.typeOnly === true) continue;
     if (edge.kind === "db_query") {
       const tableLabel = nodeMap.get(edge.target)?.label ?? edge.target.replace(/^table:/, "");
       const set = tablesBySource.get(edge.source) ?? new Set<string>();
       set.add(tableLabel);
       tablesBySource.set(edge.source, set);
-    } else if (edge.kind === "sdk_call" && isRuntimeServerSdkEdge(edge)) {
-      nodesWithServerSdk.add(edge.source);
+    } else if (isServerClientUse(edge)) {
+      const set = serverClientsBySource.get(edge.source) ?? new Set<string>();
+      set.add(nodeMap.get(edge.target)?.label ?? edge.target);
+      serverClientsBySource.set(edge.source, set);
     }
   }
+  return { tablesBySource, serverClientsBySource };
+}
+
+function hasServerCodeProof(node: GraphNode, evidence: ServerCodeEvidence): boolean {
+  return (
+    node.serverOnly === true ||
+    evidence.tablesBySource.has(node.id) ||
+    evidence.serverClientsBySource.has(node.id)
+  );
+}
+
+/**
+ * Ids of files proven to be server code: they query the database, use a database, queue, or
+ * mail client at run time, or import "server-only". Types and enums from a database package,
+ * private setting names, and folder names are not proof. "use server" files are Server Action
+ * files, which client files may import, so they are not treated as leaks.
+ */
+export function findServerCodeNodeIds(graph: GraphIR): Set<string> {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  const evidence = collectServerCodeEvidence(graph, nodeMap);
+  const ids = new Set<string>();
+  for (const node of graph.nodes) {
+    if (hasServerCodeProof(node, evidence)) ids.add(node.id);
+  }
+  return ids;
+}
+
+export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  const evidence = collectServerCodeEvidence(graph, nodeMap);
 
   const leakByPair = new Map<string, ClientToServerLeakDetail>();
 
@@ -453,6 +523,7 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
     if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
       continue;
     }
+    if (edge.typeOnly === true) continue;
 
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
@@ -462,24 +533,15 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
 
     let reason: BoundaryLeakReason | null = null;
     if (edge.kind === "sdk_call") {
-      if (isRuntimeServerSdkEdge(edge)) {
+      if (isServerClientUse(edge)) {
         reason = "server_sdk";
       }
     } else if (tgt.kind === "db_table") {
       reason = "db_table";
     } else if (tgt.kind === "api_route") {
       reason = "api_route";
-    } else {
-      const hasRuntimeServerSignal =
-        tgt.directive === "use_server" ||
-        tablesBySource.has(tgt.id) ||
-        nodesWithServerSdk.has(tgt.id) ||
-        extractServerEnvKeys(tgt).length > 0;
-      const isDataServerModule =
-        tgt.lane === "data" && !DATA_LANE_NON_SERVER_PATH_RE.test(tgt.filePath ?? tgt.label ?? "");
-      if (hasRuntimeServerSignal || isDataServerModule) {
-        reason = "server_module";
-      }
+    } else if (hasServerCodeProof(tgt, evidence)) {
+      reason = "server_module";
     }
 
     if (!reason) continue;
@@ -498,8 +560,10 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
     const targetTables =
       tgt.kind === "db_table"
         ? [tgt.label]
-        : [...(tablesBySource.get(tgt.id) ?? new Set<string>())].sort(compareLex);
-    const targetServerEnvKeys = extractServerEnvKeys(tgt);
+        : [...(evidence.tablesBySource.get(tgt.id) ?? new Set<string>())].sort(compareLex);
+    const targetServerClients = [
+      ...(evidence.serverClientsBySource.get(tgt.id) ?? new Set<string>()),
+    ].sort(compareLex);
 
     leakByPair.set(pairKey, {
       sourceNodeId: src.id,
@@ -511,7 +575,8 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
       symbols,
       ...(edge.line !== undefined ? { line: edge.line } : {}),
       targetTables,
-      targetServerEnvKeys,
+      targetServerClients,
+      targetServerOnlyMark: tgt.serverOnly === true,
     });
   }
 
@@ -777,27 +842,33 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
   return { crossDomainEdgeCount, tangles };
 }
 
-function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
-  const details: string[] = [];
+export function describeServerCodeProof(leak: ClientToServerLeakDetail): string[] {
+  const proof: string[] = [];
   if (leak.targetTables.length > 0) {
-    details.push(`queries ${joinList(leak.targetTables.slice(0, 3))}`);
+    proof.push(`queries database tables (${leak.targetTables.join(", ")})`);
   }
-  if (leak.targetServerEnvKeys.length > 0) {
-    details.push(`reads server env ${leak.targetServerEnvKeys.slice(0, 2).join(", ")}`);
+  if (leak.targetServerClients.length > 0) {
+    proof.push(`uses the database, queue, or mail client ${joinList(leak.targetServerClients)}`);
   }
+  if (leak.targetServerOnlyMark) {
+    proof.push(`imports "server-only"`);
+  }
+  return proof;
+}
 
+function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
+  const imported = leak.symbols.length > 0 ? leak.symbols.join(", ") : "code";
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} directly references database table ${leak.targetRef}, which cannot run safely in a browser bundle.`;
+    return `"use client" file ${leak.sourceRef} directly references database table ${leak.targetRef} (${imported}), which cannot run safely in a browser bundle.`;
   }
   if (leak.reason === "api_route") {
     return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.`;
   }
   if (leak.reason === "server_sdk") {
-    return `"use client" file ${leak.sourceRef} imports server-only service ${leak.targetRef}, which can break client builds or expose backend credentials.`;
+    return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} (${imported}), a database, queue, or mail client that needs server credentials and cannot run safely in a browser bundle.`;
   }
-
-  const extra = details.length > 0 ? ` (${details.join("; ")})` : "";
-  return `"use client" file ${leak.sourceRef} imports server-only module ${leak.targetRef}${extra}, risking build failures or leaking server logic to browsers.`;
+  const proof = describeServerCodeProof(leak);
+  return `"use client" file ${leak.sourceRef} imports ${imported} from ${leak.targetRef}, which is server code: it ${joinList(proof)}. Importing it at run time puts that server code in the browser bundle.`;
 }
 
 function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
@@ -911,10 +982,10 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       id: `boundary_leak:${leak.sourceRef}->${leak.targetRef}`,
       severity: "critical",
       category: "boundary_leak",
-      title: `Client file imports server-only code: ${leak.sourceRef} -> ${leak.targetRef}`,
+      title: `Client file imports server code: ${leak.sourceRef} -> ${leak.targetRef}`,
       summary: buildBoundaryLeakSummary(leak),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
-      impactCount: 1 + leak.targetTables.length + leak.targetServerEnvKeys.length,
+      impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,
       pointsDeducted,
     });
   }

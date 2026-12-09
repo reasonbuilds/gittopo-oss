@@ -504,6 +504,172 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(health.grade).toBe("A+");
   });
 
+  it("reports only client imports of proven server code, never type or enum imports from the database package", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-proof-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "prisma"), { recursive: true });
+    await mkdir(path.join(dir, "lib/api"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+
+    const files: Record<string, string> = {
+      "prisma/schema.prisma": `
+        model Integration {
+          id   String @id
+          name String
+        }
+        enum WorkspaceRole {
+          owner
+          member
+        }
+      `,
+      "lib/types.ts": `
+        import { Integration, WorkspaceRole } from "@prisma/client";
+        export type IntegrationProps = Integration & { role: WorkspaceRole };
+        export const PLAN_NAMES = ["free", "pro"];
+      `,
+      "lib/workspace-roles.ts": `
+        import { WorkspaceRole } from "@prisma/client";
+        export const WORKSPACE_ROLES = Object.values(WorkspaceRole);
+      `,
+      "lib/prisma.ts": `
+        import { PrismaClient } from "@prisma/client";
+        export const prisma = new PrismaClient();
+      `,
+      "lib/integrations.ts": `
+        import { prisma } from "./prisma";
+        export async function listIntegrations() {
+          return prisma.integration.findMany();
+        }
+      `,
+      "lib/api/errors.ts": `
+        import "server-only";
+        export function handleApiError(error: unknown) {
+          return { error: String(error) };
+        }
+      `,
+      "components/authorize-form.tsx": `
+        "use client";
+        import { Integration } from "@prisma/client";
+        import { IntegrationProps, PLAN_NAMES } from "../lib/types";
+        import { WORKSPACE_ROLES } from "../lib/workspace-roles";
+        export function AuthorizeForm(props: { integration: Integration; details: IntegrationProps }) {
+          return <p>{props.integration.name} {PLAN_NAMES.join()} {WORKSPACE_ROLES.join()}</p>;
+        }
+      `,
+      "components/members.tsx": `
+        "use client";
+        import { WorkspaceRole } from "@prisma/client";
+        export function Members() {
+          return <p>{WorkspaceRole.owner}</p>;
+        }
+      `,
+      "components/integration-list.tsx": `
+        "use client";
+        import { listIntegrations } from "../lib/integrations";
+        import { handleApiError } from "../lib/api/errors";
+        export function IntegrationList() {
+          listIntegrations().catch(handleApiError);
+          return null;
+        }
+      `,
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-proof",
+      commitSha: "eeeeeee",
+    });
+
+    expect(ir.schemaVersion).toBe("1.1.0");
+    expect(parseGraphIR(ir)).toEqual(ir);
+    expect(ir.nodes.find((n) => n.id === "file:lib/api/errors.ts")?.serverOnly).toBe(true);
+    expect(ir.nodes.filter((n) => n.serverOnly === true).map((n) => n.id)).toEqual([
+      "file:lib/api/errors.ts",
+    ]);
+    const formToPrisma = ir.edges.filter(
+      (e) => e.source === "file:components/authorize-form.tsx" && e.target === "sdk:prisma",
+    );
+    expect(formToPrisma.map((e) => [e.kind, e.symbols, e.typeOnly])).toEqual([
+      ["sdk_call", ["Integration"], true],
+    ]);
+    const membersToPrisma = ir.edges.filter(
+      (e) => e.source === "file:components/members.tsx" && e.target === "sdk:prisma",
+    );
+    expect(membersToPrisma.map((e) => [e.symbols, e.typeOnly])).toEqual([
+      [["WorkspaceRole"], undefined],
+    ]);
+
+    const health = scoreRepoHealth(ir);
+    const leaks = health.issues
+      .filter((issue) => issue.category === "boundary_leak")
+      .map((issue) => issue.affectedFiles)
+      .sort((a, b) => a.join().localeCompare(b.join()));
+    expect(leaks).toEqual([
+      ["components/integration-list.tsx", "lib/api/errors.ts"],
+      ["components/integration-list.tsx", "lib/integrations.ts"],
+    ]);
+    expect(health.metrics.clientToServerLeaks).toBe(2);
+  });
+
+  it("follows the compiler settings for kept value imports and reports a client that uses a database driver", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-compiler-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+
+    const files: Record<string, string> = {
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { verbatimModuleSyntax: true, jsx: "react-jsx" },
+      }),
+      "lib/billing-client.ts": `
+        import nodemailer from "nodemailer";
+        export class BillingClient {
+          transport = nodemailer.createTransport({});
+        }
+      `,
+      "components/billing-badge.tsx": `
+        "use client";
+        import { BillingClient } from "../lib/billing-client";
+        export function BillingBadge(props: { client?: BillingClient }) {
+          return <span>{String(props.client)}</span>;
+        }
+      `,
+      "components/raw-query.tsx": `
+        "use client";
+        import { Pool } from "pg";
+        export async function RawQuery() {
+          await new Pool().query("select 1");
+          return null;
+        }
+      `,
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-compiler",
+      commitSha: "fffffff",
+    });
+
+    const leaks = scoreRepoHealth(ir)
+      .issues.filter((issue) => issue.category === "boundary_leak")
+      .map((issue) => issue.affectedFiles)
+      .sort((x, y) => x.join().localeCompare(y.join()));
+    expect(leaks).toEqual([
+      ["components/billing-badge.tsx", "lib/billing-client.ts"],
+      ["components/raw-query.tsx", "PostgreSQL"],
+    ]);
+  });
+
   it("detects runtime imports of newly added AI SDKs and scores next-saas-demo end-to-end", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-ai-sdks-"));
     tempDirs.push(dir);
@@ -559,7 +725,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     ).toBe(true);
   });
 
-  it("emits 0 boundary leaks for NODE_ENV and public env keys in client trees, while flagging real server secrets", async () => {
+  it("emits 0 boundary leaks for NODE_ENV, public env keys, or private settings read by a helper a client imports", async () => {
     const cleanDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-public-env-"));
     tempDirs.push(cleanDir);
     const { mkdir } = await import("node:fs/promises");
@@ -620,7 +786,8 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(cleanHealth.score).toBe(100);
     expect(cleanHealth.grade).toBe("A+");
 
-    // Adding a real server secret to the imported helper must trigger a critical boundary leak
+    // A helper that reads private settings is not proof of server code (shared config files read
+    // them in code paths that never run in the browser), so it must not produce a leak either.
     await writeFile(
       path.join(cleanDir, "lib/env-helpers.ts"),
       `
@@ -656,13 +823,109 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       commitSha: "fffffff",
     });
     const leakyHealth = scoreRepoHealth(leakyIr);
-    expect(leakyHealth.metrics.clientToServerLeaks).toBe(1);
-    expect(leakyHealth.issues[0]).toMatchObject({
-      severity: "critical",
-      category: "boundary_leak",
-      affectedFiles: ["app/settings/page.tsx", "lib/env-helpers.ts"],
+    expect(leakyHealth.metrics.clientToServerLeaks).toBe(0);
+    expect(leakyHealth.issues.filter((i) => i.category === "boundary_leak")).toEqual([]);
+  });
+
+  it("reports clients that use knex, better-sqlite3, or nodemailer at run time, directly or through a module, and not type-only uses", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-drivers-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib/db"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+
+    const files: Record<string, string> = {
+      "lib/db/orders.ts": `
+        import knex from "knex";
+        const db = knex({ client: "pg" });
+        export function listOrders() {
+          return db("orders").select();
+        }
+      `,
+      "lib/db/notes.ts": `
+        import Database from "better-sqlite3";
+        const db = new Database("notes.db");
+        export function listNotes() {
+          return db.prepare("select * from notes").all();
+        }
+      `,
+      "lib/mailer.ts": `
+        import nodemailer from "nodemailer";
+        export function sendMail(to: string) {
+          return nodemailer.createTransport({}).sendMail({ to });
+        }
+      `,
+      "lib/db/query-types.ts": `
+        import { Knex } from "knex";
+        import type BetterSqlite from "better-sqlite3";
+        export type OrderQuery = Knex.QueryBuilder;
+        export type NotesDb = BetterSqlite.Database;
+        export const PAGE_SIZE = 20;
+      `,
+      "components/orders.tsx": `
+        "use client";
+        import { listOrders } from "../lib/db/orders";
+        import { listNotes } from "../lib/db/notes";
+        import { sendMail } from "../lib/mailer";
+        export function Orders() {
+          listOrders();
+          listNotes();
+          sendMail("a@example.com");
+          return null;
+        }
+      `,
+      "components/order-table.tsx": `
+        "use client";
+        import { OrderQuery, PAGE_SIZE } from "../lib/db/query-types";
+        import { Knex } from "knex";
+        export function OrderTable(props: { query?: OrderQuery; db?: Knex }) {
+          return <p>{PAGE_SIZE}{String(props.query)}{String(props.db)}</p>;
+        }
+      `,
+      "components/raw-sqlite.tsx": `
+        "use client";
+        import Database from "better-sqlite3";
+        export function RawSqlite() {
+          new Database("x.db");
+          return null;
+        }
+      `,
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-drivers",
+      commitSha: "abababa",
     });
-    expect(leakyHealth.issues[0]?.summary).not.toContain("NODE_ENV");
+
+    expect(
+      ir.edges
+        .filter((e) => e.kind === "sdk_call")
+        .map((e) => `${e.source} -> ${e.target}${e.typeOnly ? " (type only)" : ""}`)
+        .sort(),
+    ).toEqual([
+      "file:components/order-table.tsx -> sdk:knex (type only)",
+      "file:components/raw-sqlite.tsx -> sdk:sqlite",
+      "file:lib/db/notes.ts -> sdk:sqlite",
+      "file:lib/db/orders.ts -> sdk:knex",
+      "file:lib/db/query-types.ts -> sdk:knex (type only)",
+      "file:lib/mailer.ts -> sdk:nodemailer",
+    ]);
+
+    const leaks = scoreRepoHealth(ir)
+      .issues.filter((issue) => issue.category === "boundary_leak")
+      .map((issue) => issue.affectedFiles)
+      .sort((x, y) => x.join().localeCompare(y.join()));
+    expect(leaks).toEqual([
+      ["components/orders.tsx", "lib/db/notes.ts"],
+      ["components/orders.tsx", "lib/db/orders.ts"],
+      ["components/orders.tsx", "lib/mailer.ts"],
+      ["components/raw-sqlite.tsx", "SQLite"],
+    ]);
   });
 
   it("does not tag type/enum-only @prisma/client imports in lib/types.ts as a runtime DB leak while still flagging PrismaClient", async () => {

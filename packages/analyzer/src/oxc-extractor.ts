@@ -10,6 +10,7 @@ import type {
   ParsedPrismaCall,
   ParsedReExport,
   ParsedStarExport,
+  TypeScriptEmitOptions,
 } from "./types.js";
 
 const HTTP_METHODS = new Set<HttpMethod>([
@@ -279,6 +280,113 @@ function walkAst(root: unknown, handlers: AstHandlers): void {
   }
 }
 
+const TYPE_SCRIPT_FILE_RE = /\.(?:ts|tsx|mts|cts)$/i;
+
+const TYPE_POSITION_KEYS = new Set([
+  "typeAnnotation",
+  "returnType",
+  "typeParameters",
+  "typeArguments",
+  "superTypeArguments",
+  "superTypeParameters",
+  "implements",
+]);
+
+const TYPE_DECLARATION_NODES = new Set([
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSDeclareFunction",
+]);
+
+const NON_REFERENCE_KEYS: Record<string, ReadonlySet<string>> = {
+  MemberExpression: new Set(["property"]),
+  Property: new Set(["key"]),
+  PropertyDefinition: new Set(["key"]),
+  MethodDefinition: new Set(["key"]),
+  AccessorProperty: new Set(["key"]),
+  TSAbstractPropertyDefinition: new Set(["key"]),
+  TSAbstractMethodDefinition: new Set(["key"]),
+  TSAbstractAccessorProperty: new Set(["key"]),
+  ExportSpecifier: new Set(["exported"]),
+  LabeledStatement: new Set(["label"]),
+  BreakStatement: new Set(["label"]),
+  ContinueStatement: new Set(["label"]),
+  MetaProperty: new Set(["meta", "property"]),
+  JSXAttribute: new Set(["name"]),
+  JSXMemberExpression: new Set(["property"]),
+};
+
+interface IdentifierUsage {
+  value: Set<string>;
+  type: Set<string>;
+  hasJsx: boolean;
+}
+
+/**
+ * Splits identifier references into value positions and type positions so an import written
+ * without `type` but used only in types is treated like `import type`, the way TypeScript
+ * elides it from emitted code. Returns null when decorators are present, because decorator
+ * metadata can turn type annotations into runtime references.
+ */
+function collectIdentifierUsage(program: Program): IdentifierUsage | null {
+  const usage: IdentifierUsage = { value: new Set(), type: new Set(), hasJsx: false };
+  const stack: Array<{ node: unknown; inType: boolean }> = [{ node: program, inType: false }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (!entry) continue;
+    const { node, inType } = entry;
+    if (!node || typeof node !== "object") continue;
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        stack.push({ node: node[i], inType });
+      }
+      continue;
+    }
+
+    const record = node as Record<string, unknown>;
+    const nodeType = typeof record.type === "string" ? record.type : "";
+
+    if (nodeType === "Decorator") return null;
+    if (nodeType === "JSXElement" || nodeType === "JSXFragment") usage.hasJsx = true;
+    if (nodeType === "ImportDeclaration" || nodeType === "ExportAllDeclaration") continue;
+    if (nodeType === "ExportNamedDeclaration" && record.source) continue;
+
+    let childInType = inType;
+    if (
+      TYPE_DECLARATION_NODES.has(nodeType) ||
+      record.declare === true ||
+      record.exportKind === "type" ||
+      record.importKind === "type"
+    ) {
+      childInType = true;
+    }
+
+    if (nodeType === "Identifier" || nodeType === "JSXIdentifier") {
+      const name = record.name;
+      if (typeof name === "string") {
+        (childInType ? usage.type : usage.value).add(name);
+      }
+    }
+
+    const skipKeys = NON_REFERENCE_KEYS[nodeType];
+    const isComputed = record.computed === true;
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (!key || key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      if (skipKeys?.has(key) && !(isComputed && (key === "property" || key === "key"))) continue;
+      const val = record[key];
+      if (val && typeof val === "object") {
+        stack.push({ node: val, inType: childInType || TYPE_POSITION_KEYS.has(key) });
+      }
+    }
+  }
+
+  return usage;
+}
+
 function extractForeignKeyCallsFromThirdArg(
   expr: Expression,
   lineStarts: number[],
@@ -358,7 +466,18 @@ function detectTopLevelDirective(program: Program): Directive | undefined {
   return undefined;
 }
 
-export function extractModuleInfo(filePath: string, sourceText: string): ParsedModule {
+const DEFAULT_EMIT_OPTIONS: TypeScriptEmitOptions = {
+  keepsValueImports: false,
+  jsxFactoryNames: ["React"],
+};
+
+const JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
+
+export function extractModuleInfo(
+  filePath: string,
+  sourceText: string,
+  emitOptions: TypeScriptEmitOptions = DEFAULT_EMIT_OPTIONS,
+): ParsedModule {
   const lineStarts = buildLineStarts(sourceText);
   const loc = sourceText.length === 0 ? 0 : lineStarts.length;
 
@@ -379,6 +498,21 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
     }
   }
 
+  const identifierUsage =
+    TYPE_SCRIPT_FILE_RE.test(filePath) && !emitOptions.keepsValueImports
+      ? collectIdentifierUsage(program)
+      : null;
+  if (identifierUsage?.hasJsx) {
+    for (const name of emitOptions.jsxFactoryNames) identifierUsage.value.add(name);
+    for (const comment of parsed.comments) {
+      for (const match of comment.value.matchAll(JSX_PRAGMA_RE)) {
+        if (match[1]) identifierUsage.value.add(match[1]);
+      }
+    }
+  }
+  const isUsedOnlyAsType = (localName: string): boolean =>
+    identifierUsage?.type.has(localName) === true && !identifierUsage.value.has(localName);
+
   // Extract static imports
   const imports: ParsedImport[] = [];
   for (const imp of mod.staticImports) {
@@ -398,12 +532,18 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
           importedName: "default",
           localName: entry.localName.value,
           isType: entry.isType,
+          ...(!entry.isType && isUsedOnlyAsType(entry.localName.value)
+            ? { usedOnlyAsType: true }
+            : {}),
         });
       } else if (kind === "Name" || kind === "Source") {
         bindings.push({
           importedName: entry.importName.name ?? entry.localName.value,
           localName: entry.localName.value,
           isType: entry.isType,
+          ...(!entry.isType && isUsedOnlyAsType(entry.localName.value)
+            ? { usedOnlyAsType: true }
+            : {}),
         });
       }
     }
@@ -418,6 +558,9 @@ export function extractModuleInfo(filePath: string, sourceText: string): ParsedM
       bindings,
       isNamespace,
       ...(namespaceLocalName ? { namespaceLocalName } : {}),
+      ...(namespaceLocalName !== undefined && isUsedOnlyAsType(namespaceLocalName)
+        ? { namespaceUsedOnlyAsType: true }
+        : {}),
       isSideEffect,
       isTypeOnly,
       line,

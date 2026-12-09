@@ -74,7 +74,7 @@ describe("GraphIR boundary validation and zero-trust guard", () => {
   it("parses a valid GraphIR v1 payload", () => {
     const parsed = parseGraphIR(makeValidIR());
 
-    expect(parsed.schemaVersion).toBe("1.0.0");
+    expect(parsed.schemaVersion).toBe("1.1.0");
     expect(parsed.nodes).toHaveLength(2);
     expect(parsed.edges).toHaveLength(1);
   });
@@ -199,7 +199,9 @@ describe("type-only and server-only markers in the map format", () => {
   });
 
   it("documents that the reader at commit 2837ba6 rejects the markers and format 1.1.0", () => {
-    expect(GraphIRSchemaAt2837ba6.safeParse(makeValidIR()).success).toBe(true);
+    expect(
+      GraphIRSchemaAt2837ba6.safeParse({ ...makeValidIR(), schemaVersion: "1.0.0" }).success,
+    ).toBe(true);
 
     const marked = GraphIRSchemaAt2837ba6.safeParse(makeMarkedIR("1.0.0"));
     expect(marked.success).toBe(false);

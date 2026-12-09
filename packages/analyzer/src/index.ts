@@ -61,4 +61,5 @@ export type {
   ParsedPrismaCall,
   ParsedReExport,
   ParsedStarExport,
+  TypeScriptEmitOptions,
 } from "./types.js";

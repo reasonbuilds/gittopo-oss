@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const GRAPH_IR_SCHEMA_VERSION = "1.0.0" as const;
+export const GRAPH_IR_SCHEMA_VERSION = "1.1.0" as const;
 export const READABLE_GRAPH_IR_SCHEMA_VERSIONS = ["1.0.0", "1.1.0"] as const;
 export const MAX_MOUNTED_NODES = 150 as const;
 

@@ -41,6 +41,7 @@ interface EdgeAccumulator {
   confidence: EdgeConfidence;
   symbols: Set<string>;
   line?: number;
+  typeOnly: boolean;
 }
 
 function addEdge(
@@ -52,6 +53,7 @@ function addEdge(
     confidence: EdgeConfidence;
     symbol: string;
     line?: number;
+    typeOnly?: boolean;
   },
 ): void {
   if (params.source === params.target) return;
@@ -62,6 +64,7 @@ function addEdge(
   const existing = edges.get(id);
   if (existing) {
     existing.symbols.add(cleanSymbol);
+    existing.typeOnly = existing.typeOnly && params.typeOnly === true;
     if (params.confidence === "deterministic") {
       existing.confidence = "deterministic";
     }
@@ -76,6 +79,7 @@ function addEdge(
       confidence: params.confidence,
       symbols: new Set([cleanSymbol]),
       ...(params.line !== undefined ? { line: params.line } : {}),
+      typeOnly: params.typeOnly === true,
     });
   }
 }
@@ -109,11 +113,21 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
   const rootDir = await realpath(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
 
+  const moduleResolver = await ModuleResolver.create(
+    rootDir,
+    scanned.codeFiles,
+    scanned.packageJsonFiles,
+  );
+
   // Step 1: Parse all TS/JS code files via Oxc
   const modules = new Map<string, ParsedModule>();
   for (const relPath of scanned.codeFiles) {
     const sourceText = await readFile(path.join(rootDir, relPath), "utf8");
-    const parsed = extractModuleInfo(relPath, sourceText);
+    const parsed = extractModuleInfo(
+      relPath,
+      sourceText,
+      moduleResolver.typeScriptEmitOptions(relPath),
+    );
     modules.set(relPath, parsed);
   }
 
@@ -136,12 +150,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     }
   }
 
-  // Step 3: Build oxc-resolver + workspace map & 2-pass barrel symbol resolver
-  const moduleResolver = await ModuleResolver.create(
-    rootDir,
-    scanned.codeFiles,
-    scanned.packageJsonFiles,
-  );
+  // Step 3: 2-pass barrel symbol resolver over the oxc-resolver + workspace map
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
 
   // Step 4: Extract Drizzle schemas (resolved across imports & barrels)
@@ -175,6 +184,9 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     const classification = classifyCodeFile(mod, isPureBarrel);
     const nodeId = `file:${filePath}`;
     const envSummary = buildEnvSummary(mod.envKeys);
+    const hasServerOnlyMark = mod.imports.some(
+      (imp) => imp.specifier === "server-only" && imp.isSideEffect,
+    );
 
     if (classification.kind === "server_action") {
       serverActionFileSet.add(filePath);
@@ -203,6 +215,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         ? { httpMethods: mod.httpMethods }
         : {}),
       ...(classification.isUtility ? { isUtility: true } : {}),
+      ...(hasServerOnlyMark ? { serverOnly: true } : {}),
       ...(envSummary ? { summary: envSummary } : {}),
     };
 
@@ -284,6 +297,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               confidence: "deterministic",
               symbol: imp.namespaceLocalName ?? "*",
               line: imp.line,
+              typeOnly: imp.namespaceUsedOnlyAsType === true,
             });
           }
         }
@@ -307,6 +321,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               confidence: "deterministic",
               symbol: binding.importedName === "default" ? binding.localName : binding.importedName,
               line: imp.line,
+              typeOnly: binding.usedOnlyAsType === true,
             });
           }
 
@@ -322,6 +337,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               confidence: "deterministic",
               symbol: origin.symbolName,
               line: imp.line,
+              typeOnly: binding.usedOnlyAsType === true,
             });
           }
         }
@@ -330,10 +346,16 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
         if (sdk) {
           const symbols =
             runtimeBindings.length > 0
-              ? runtimeBindings.map((b) =>
-                  b.importedName === "default" ? b.localName : b.importedName,
-                )
-              : [imp.namespaceLocalName ?? resolved.packageName];
+              ? runtimeBindings.map((b) => ({
+                  name: b.importedName === "default" ? b.localName : b.importedName,
+                  typeOnly: b.usedOnlyAsType === true,
+                }))
+              : [
+                  {
+                    name: imp.namespaceLocalName ?? resolved.packageName,
+                    typeOnly: imp.namespaceUsedOnlyAsType === true,
+                  },
+                ];
 
           // Skip type/enum-only `@prisma/client` imports (e.g. `import { User, Role, Prisma } from "@prisma/client"`
           // in shared `lib/types.ts`) when the file neither imports a runtime Prisma client/driver symbol nor runs Prisma queries.
@@ -355,8 +377,9 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
               target: sdk.id,
               kind: "sdk_call",
               confidence: "deterministic",
-              symbol: sym,
+              symbol: sym.name,
               line: imp.line,
+              typeOnly: sym.typeOnly,
             });
           }
         }
@@ -474,6 +497,7 @@ export async function analyzeRepository(options: AnalyzeRepositoryOptions): Prom
     confidence: acc.confidence,
     symbols: [...acc.symbols],
     ...(acc.line !== undefined ? { line: acc.line } : {}),
+    ...(acc.typeOnly ? { typeOnly: true } : {}),
   }));
 
   const domains = buildDomains(nodes);

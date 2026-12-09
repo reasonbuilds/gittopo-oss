@@ -1,3 +1,11 @@
+import {
+  HELPER_IMPORTER_RATIO,
+  HELPER_MIN_IMPORTERS,
+  codeNodeCount,
+  importerCounts,
+  matchesHelperName,
+  sharedHelperIds,
+} from "./helper-rule.js";
 import type { GraphIR, GraphNode, NodeKind } from "./schema.js";
 
 export interface UtilityScoreOptions {
@@ -21,68 +29,50 @@ const PROTECTED_KINDS = new Set<NodeKind>([
   "external_sdk",
 ]);
 
-const UTILITY_PATH_PATTERNS: ReadonlyArray<RegExp> = [
-  /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
-  /(^|\/)components\/ui\//i,
-  /(^|\/)ui\/primitives?\//i,
-];
-
-function matchesUtilityHeuristic(node: GraphNode): boolean {
-  if (node.kind === "utility" || node.isUtility === true) {
-    return true;
-  }
-  const candidate = node.filePath ?? node.label;
-  return UTILITY_PATH_PATTERNS.some((regex) => regex.test(candidate));
-}
-
 export function scoreUtilities(ir: GraphIR, options: UtilityScoreOptions = {}): UtilityReport {
-  const minInDegree = options.minInDegree ?? 8;
-  const fanInRatio = options.fanInRatio ?? 0.05;
-
+  const counts = importerCounts(ir);
   const inDegreeByNodeId: Record<string, number> = {};
-  for (const node of ir.nodes) {
-    inDegreeByNodeId[node.id] = 0;
-  }
+  for (const [id, count] of counts) inDegreeByNodeId[id] = count;
 
-  for (const edge of ir.edges) {
-    inDegreeByNodeId[edge.target] = (inDegreeByNodeId[edge.target] ?? 0) + 1;
-  }
+  const utilityNodeIds = usesDefaultThreshold(options)
+    ? sharedHelperIds(ir)
+    : helperIdsAtThreshold(ir, counts, options);
 
-  const codeNodeCount = ir.nodes.filter(
-    (n) =>
-      n.kind !== "db_table" && n.kind !== "external_sdk" && n.kind !== "domain" && n.kind !== "app",
-  ).length;
-  const dynamicThreshold = Math.max(minInDegree, Math.ceil(codeNodeCount * fanInRatio));
-
-  const utilityNodeIds = new Set<string>();
-  const utilityDock: GraphNode[] = [];
-
-  for (const node of ir.nodes) {
-    if (PROTECTED_KINDS.has(node.kind)) {
-      continue;
-    }
-
-    const inDegree = inDegreeByNodeId[node.id] ?? 0;
-    const explicitlyMarked = node.isUtility === true || node.kind === "utility";
-    const isGravitySink = inDegree >= dynamicThreshold && matchesUtilityHeuristic(node);
-
-    if (explicitlyMarked || isGravitySink) {
-      utilityNodeIds.add(node.id);
-      utilityDock.push(node);
-    }
-  }
-
+  const utilityDock = ir.nodes.filter((node) => utilityNodeIds.has(node.id));
   utilityDock.sort((a, b) => {
     const degDiff = (inDegreeByNodeId[b.id] ?? 0) - (inDegreeByNodeId[a.id] ?? 0);
     if (degDiff !== 0) return degDiff;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
-  return {
-    utilityNodeIds,
-    utilityDock,
-    inDegreeByNodeId,
-  };
+  return { utilityNodeIds, utilityDock, inDegreeByNodeId };
+}
+
+function usesDefaultThreshold(options: UtilityScoreOptions): boolean {
+  return (
+    (options.minInDegree === undefined || options.minInDegree === HELPER_MIN_IMPORTERS) &&
+    (options.fanInRatio === undefined || options.fanInRatio === HELPER_IMPORTER_RATIO)
+  );
+}
+
+function helperIdsAtThreshold(
+  ir: GraphIR,
+  counts: Map<string, number>,
+  options: UtilityScoreOptions,
+): Set<string> {
+  const codeNodes = codeNodeCount(ir.nodes);
+  const threshold = Math.max(
+    options.minInDegree ?? HELPER_MIN_IMPORTERS,
+    Math.ceil(codeNodes * (options.fanInRatio ?? HELPER_IMPORTER_RATIO)),
+  );
+  const ids = new Set<string>();
+  for (const node of ir.nodes) {
+    if (PROTECTED_KINDS.has(node.kind)) continue;
+    const candidate = node.filePath ?? node.label;
+    if (!matchesHelperName(candidate)) continue;
+    if ((counts.get(node.id) ?? 0) >= threshold) ids.add(node.id);
+  }
+  return ids;
 }
 
 export function applyUtilityScoring(ir: GraphIR, options: UtilityScoreOptions = {}): GraphIR {
@@ -92,9 +82,11 @@ export function applyUtilityScoring(ir: GraphIR, options: UtilityScoreOptions = 
     ...ir,
     nodes: ir.nodes.map((node) => {
       if (utilityNodeIds.has(node.id)) {
-        return { ...node, isUtility: true };
+        return { ...node, kind: "utility", isUtility: true };
       }
-      return { ...node };
+      if (node.isUtility !== true) return node;
+      const { isUtility: _ignored, ...rest } = node;
+      return rest;
     }),
   };
 }

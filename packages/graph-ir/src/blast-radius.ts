@@ -81,8 +81,6 @@ export function describeTableQueryEvidence(
 }
 
 export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): BlastRadiusResult {
-  const includeUtilities = options.includeUtilities ?? false;
-
   const nodeMap = new Map<string, GraphNode>();
   for (const node of ir.nodes) {
     nodeMap.set(node.id, node);
@@ -102,14 +100,6 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     const srcNode = nodeMap.get(edge.source);
     const tgtNode = nodeMap.get(edge.target);
     if (!srcNode || !tgtNode) continue;
-
-    if (!includeUtilities) {
-      const srcIsUtil = srcNode.isUtility === true || srcNode.kind === "utility";
-      const tgtIsUtil = tgtNode.isUtility === true || tgtNode.kind === "utility";
-      if ((srcIsUtil || tgtIsUtil) && !changed.has(edge.source) && !changed.has(edge.target)) {
-        continue;
-      }
-    }
 
     const fList = forwardAdj.get(edge.source) ?? [];
     fList.push(edge);

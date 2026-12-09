@@ -91,6 +91,15 @@ export {
   type ZoomQuery,
 } from "./schema.js";
 export {
+  HELPER_IMPORTER_RATIO,
+  HELPER_MIN_IMPORTERS,
+  HELPER_NAME_PATTERNS,
+  helperImporterThreshold,
+  isSharedHelper,
+  matchesHelperName,
+  sharedHelperIds,
+} from "./helper-rule.js";
+export {
   type UtilityReport,
   type UtilityScoreOptions,
   applyUtilityScoring,

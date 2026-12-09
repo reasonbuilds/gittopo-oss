@@ -132,4 +132,96 @@ describe("Gravity-sink utility demotion", () => {
     expect(originalUtils?.isUtility).toBeUndefined();
     expect(scoredUtils?.isUtility).toBe(true);
   });
+
+  it("does not treat a folder name or a stored helper mark as enough", () => {
+    const nodes: GraphNode[] = [
+      {
+        id: "file:lib/orders.ts",
+        label: "orders.ts",
+        kind: "service",
+        lane: "domain",
+        filePath: "lib/orders.ts",
+        exportedSymbols: ["place"],
+      },
+      {
+        id: "file:lib/shared/money.ts",
+        label: "money.ts",
+        kind: "utility",
+        lane: "domain",
+        filePath: "lib/shared/money.ts",
+        isUtility: true,
+        exportedSymbols: ["format"],
+      },
+      {
+        id: "file:lib/env.ts",
+        label: "env.ts",
+        kind: "file",
+        lane: "domain",
+        filePath: "lib/env.ts",
+        exportedSymbols: ["env"],
+      },
+      {
+        id: "file:lib/plain.ts",
+        label: "plain.ts",
+        kind: "file",
+        lane: "domain",
+        filePath: "lib/plain.ts",
+        exportedSymbols: ["plain"],
+      },
+    ];
+    const edges: GraphEdge[] = [
+      {
+        id: "orders->money",
+        source: "file:lib/orders.ts",
+        target: "file:lib/shared/money.ts",
+        kind: "import",
+        confidence: "deterministic",
+        symbols: ["format"],
+      },
+    ];
+    for (let i = 0; i < 12; i++) {
+      const id = `file:caller/c${i}.ts`;
+      nodes.push({
+        id,
+        label: `c${i}.ts`,
+        kind: "file",
+        lane: "domain",
+        filePath: `caller/c${i}.ts`,
+        exportedSymbols: [],
+      });
+      edges.push(
+        {
+          id: `${id}->env`,
+          source: id,
+          target: "file:lib/env.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["env"],
+        },
+        {
+          id: `${id}->plain`,
+          source: id,
+          target: "file:lib/plain.ts",
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["plain"],
+        },
+      );
+    }
+    const ir: GraphIR = {
+      ...makeStarGraph(),
+      nodes,
+      edges,
+      stats: {
+        totalFiles: nodes.length,
+        totalNodes: nodes.length,
+        totalEdges: edges.length,
+        truncated: false,
+      },
+    };
+    const report = scoreUtilities(ir);
+    expect(report.utilityNodeIds.has("file:lib/shared/money.ts")).toBe(false);
+    expect(report.utilityNodeIds.has("file:lib/env.ts")).toBe(false);
+    expect(report.utilityNodeIds.has("file:lib/plain.ts")).toBe(false);
+  });
 });

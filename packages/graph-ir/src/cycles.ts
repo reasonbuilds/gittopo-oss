@@ -1,3 +1,4 @@
+import { sharedHelperIds } from "./helper-rule.js";
 import type { EdgeKind, GraphIR } from "./schema.js";
 
 const SOURCE_IMPORT_KINDS = [
@@ -28,14 +29,7 @@ export function detectCycles(ir: GraphIR, options: CycleDetectOptions = {}): Cyc
   const allowedKinds = new Set(options.edgeKinds ?? SOURCE_IMPORT_KINDS);
   const excludeUtilities = options.excludeUtilities ?? false;
 
-  const excludedNodeIds = new Set<string>();
-  if (excludeUtilities) {
-    for (const node of ir.nodes) {
-      if (node.isUtility || node.kind === "utility") {
-        excludedNodeIds.add(node.id);
-      }
-    }
-  }
+  const excludedNodeIds = excludeUtilities ? sharedHelperIds(ir) : new Set<string>();
 
   const nodeIds = ir.nodes
     .map((n) => n.id)

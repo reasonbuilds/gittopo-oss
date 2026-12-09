@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { GRAPH_IR_SCHEMA_VERSION, type GraphIR, detectCycles } from "../src/index.js";
+import {
+  type EdgeKind,
+  GRAPH_IR_SCHEMA_VERSION,
+  type GraphIR,
+  detectCycles,
+  scoreRepoHealth,
+} from "../src/index.js";
 
-function buildGraph(nodeIds: string[], edgePairs: Array<[string, string]>): GraphIR {
+function buildGraph(nodeIds: string[], edgePairs: Array<[string, string, EdgeKind?]>): GraphIR {
   return {
     schemaVersion: GRAPH_IR_SCHEMA_VERSION,
     repo: { owner: "acme", name: "app", commitSha: "1111111111111111111111111111111111111111" },
@@ -22,11 +28,11 @@ function buildGraph(nodeIds: string[], edgePairs: Array<[string, string]>): Grap
       lane: "domain" as const,
       exportedSymbols: [],
     })),
-    edges: edgePairs.map(([source, target]) => ({
-      id: `${source}->${target}:import`,
+    edges: edgePairs.map(([source, target, kind = "import"]) => ({
+      id: `${source}->${target}:${kind}`,
       source,
       target,
-      kind: "import" as const,
+      kind,
       confidence: "deterministic" as const,
       symbols: [],
     })),
@@ -87,5 +93,68 @@ describe("Tarjan SCC cycle detection", () => {
     expect(report.hasCycles).toBe(true);
     expect(report.cycles).toEqual([["self"]]);
     expect(report.cycleEdgeIds).toEqual(["self->self:import"]);
+  });
+
+  it("checks and scores a 50,000-file import chain and finds a loop at its far end", () => {
+    const size = 50_000;
+    const id = (n: number) => `file:${String(n).padStart(5, "0")}.ts`;
+    const ir = buildGraph(
+      Array.from({ length: size }, (_, i) => id(i)),
+      Array.from({ length: size - 1 }, (_, i) => [id(i), id(i + 1)]),
+    );
+    expect(detectCycles(ir)).toEqual({ hasCycles: false, cycles: [], cycleEdgeIds: [] });
+    expect(scoreRepoHealth(ir).metrics.circularDeps).toBe(0);
+
+    const tail = id(size - 1);
+    const prev = id(size - 2);
+    ir.edges.push({
+      id: `${tail}->${prev}:import`,
+      source: tail,
+      target: prev,
+      kind: "import",
+      confidence: "deterministic",
+      symbols: [],
+    });
+    ir.stats.totalEdges++;
+    expect(detectCycles(ir).cycles).toEqual([[prev, tail]]);
+  });
+
+  it("reports only import links by default, even inside a real import loop", () => {
+    const ir = buildGraph(
+      ["a", "b", "c"],
+      [
+        ["a", "b"],
+        ["b", "a"],
+        ["a", "b", "route_call"],
+        ["b", "c"],
+        ["c", "b", "server_action_call"],
+      ],
+    );
+    expect(detectCycles(ir)).toEqual({
+      hasCycles: true,
+      cycles: [["a", "b"]],
+      cycleEdgeIds: ["a->b:import", "b->a:import"],
+    });
+    expect(detectCycles(ir, { edgeKinds: ["import", "server_action_call"] }).cycles).toEqual([
+      ["a", "b", "c"],
+    ]);
+  });
+
+  it("does not count mutual table references as circular imports or deduct points", () => {
+    const ir = buildGraph(
+      ["table:users", "table:teams"],
+      [
+        ["table:users", "table:teams", "fk_relation"],
+        ["table:teams", "table:users", "fk_relation"],
+      ],
+    );
+    for (const node of ir.nodes) {
+      node.kind = "db_table";
+      node.lane = "data";
+    }
+    expect(detectCycles(ir)).toEqual({ hasCycles: false, cycles: [], cycleEdgeIds: [] });
+    const health = scoreRepoHealth(ir);
+    expect(health.metrics.circularDeps).toBe(0);
+    expect(health.score).toBe(100);
   });
 });

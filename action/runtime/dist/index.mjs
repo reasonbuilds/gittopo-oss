@@ -19,7 +19,7 @@ function compareLex(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function detectCycles(ir, options = {}) {
-  const allowedKinds = options.edgeKinds ? new Set(options.edgeKinds) : null;
+  const allowedKinds = new Set(options.edgeKinds ?? ["import"]);
   const excludeUtilities = options.excludeUtilities ?? false;
   const excludedNodeIds = /* @__PURE__ */ new Set();
   if (excludeUtilities) {
@@ -36,7 +36,7 @@ function detectCycles(ir, options = {}) {
     adjacency.set(id, []);
   }
   const activeEdges = ir.edges.filter((edge) => {
-    if (allowedKinds && !allowedKinds.has(edge.kind)) {
+    if (!allowedKinds.has(edge.kind)) {
       return false;
     }
     if (excludedNodeIds.has(edge.source) || excludedNodeIds.has(edge.target)) {
@@ -56,32 +56,39 @@ function detectCycles(ir, options = {}) {
   for (const list of adjacency.values()) {
     list.sort(compareLex);
   }
-  let indexCounter = 0;
   const indices = /* @__PURE__ */ new Map();
-  const lowLink = /* @__PURE__ */ new Map();
   const onStack = /* @__PURE__ */ new Set();
   const stack = [];
+  const frames = [];
   const rawSccs = [];
-  function strongConnect(v) {
-    indices.set(v, indexCounter);
-    lowLink.set(v, indexCounter);
-    indexCounter += 1;
-    stack.push(v);
-    onStack.add(v);
-    const neighbors = adjacency.get(v) ?? [];
-    for (const w of neighbors) {
-      const wIdx = indices.get(w);
-      if (wIdx === void 0) {
-        strongConnect(w);
-        const vLow = lowLink.get(v) ?? 0;
-        const wLow = lowLink.get(w) ?? 0;
-        lowLink.set(v, Math.min(vLow, wLow));
-      } else if (onStack.has(w)) {
-        const vLow = lowLink.get(v) ?? 0;
-        lowLink.set(v, Math.min(vLow, wIdx));
+  function discover(id) {
+    const index = indices.size;
+    indices.set(id, index);
+    stack.push(id);
+    onStack.add(id);
+    frames.push({ id, low: index, neighbors: (adjacency.get(id) ?? []).values() });
+  }
+  for (const id of nodeIds) {
+    if (indices.has(id))
+      continue;
+    discover(id);
+    for (let frame = frames.at(-1); frame; frame = frames.at(-1)) {
+      const next = frame.neighbors.next();
+      if (!next.done) {
+        const index = indices.get(next.value);
+        if (index === void 0) {
+          discover(next.value);
+        } else if (onStack.has(next.value)) {
+          frame.low = Math.min(frame.low, index);
+        }
+        continue;
       }
-    }
-    if (lowLink.get(v) === indices.get(v)) {
+      frames.pop();
+      const parent = frames.at(-1);
+      if (parent)
+        parent.low = Math.min(parent.low, frame.low);
+      if (frame.low !== indices.get(frame.id))
+        continue;
       const component = [];
       while (stack.length > 0) {
         const w = stack.pop();
@@ -89,18 +96,13 @@ function detectCycles(ir, options = {}) {
           break;
         onStack.delete(w);
         component.push(w);
-        if (w === v)
+        if (w === frame.id)
           break;
       }
       if (component.length > 1 || component.length === 1 && selfLoops.has(component[0] ?? "")) {
         component.sort(compareLex);
         rawSccs.push(component);
       }
-    }
-  }
-  for (const id of nodeIds) {
-    if (!indices.has(id)) {
-      strongConnect(id);
     }
   }
   rawSccs.sort((a, b) => compareLex(a[0] ?? "", b[0] ?? ""));

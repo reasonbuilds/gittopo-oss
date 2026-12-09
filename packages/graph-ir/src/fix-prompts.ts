@@ -197,10 +197,21 @@ function buildBoundaryLeakPrompt(
         ? `Move the database call into a dedicated API route handler or \`"use server"\` Server Action, and call that from \`${sourceRef}\` with plain JSON-serializable arguments.`
         : `Create a dedicated API route handler or \`"use server"\` Server Action wrapper around \`${targetRef}\`, and call it from \`${sourceRef}\` with plain JSON-serializable arguments.`;
 
+  const tableUsers = [
+    ...new Set([
+      ...serverCallers.apiRoutes,
+      ...serverCallers.serverActions,
+      ...serverCallers.otherCallers,
+    ]),
+  ]
+    .filter((ref) => ref !== sourceRef)
+    .sort(compareLex)
+    .slice(0, 6);
+
   const watchOutLines = tableName
-    ? uniqueSharedCallers.length > 0
+    ? tableUsers.length > 0
       ? [
-          `- Table \`${tableName}\` is also used by ${uniqueSharedCallers.map((c) => `\`${c}\``).join(", ")}. Keep those server-side uses working.`,
+          `- Table \`${tableName}\` is also used by ${tableUsers.map((c) => `\`${c}\``).join(", ")}. Keep those server-side uses working.`,
         ]
       : [`- Keep the server-side uses of table \`${tableName}\` working.`]
     : uniqueSharedCallers.length > 0

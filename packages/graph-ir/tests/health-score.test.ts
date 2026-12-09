@@ -1746,6 +1746,8 @@ describe("the rule that decides what proves server code", () => {
   it("gives true repair steps for a client file's own database call", () => {
     const graph = graphWith(
       [
+        codeNode("lib/users.ts"),
+        codeNode("app/stats/page.tsx", { kind: "route", lane: "ui" }),
         codeNode("components/stats.tsx", {
           kind: "component",
           lane: "ui",
@@ -1760,7 +1762,11 @@ describe("the rule that decides what proves server code", () => {
           exportedSymbols: [],
         },
       ],
-      [edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"])],
+      [
+        edge("file:components/stats.tsx", "table:User", "db_query", ["user.count"]),
+        edge("file:lib/users.ts", "table:User", "db_query", ["user.findMany"]),
+        edge("file:app/stats/page.tsx", "file:components/stats.tsx", "import", ["Stats"]),
+      ],
     );
 
     const prompt = generateFixPrompts(graph).find(
@@ -1777,6 +1783,9 @@ describe("the rule that decides what proves server code", () => {
       "3. Give `components/stats.tsx` the data it needs as props or as the return value of that server call.",
       '4. Confirm no `"use client"` file calls the database itself.',
     ]);
+    expect(lines).toContain(
+      "- Table `User` is also used by `lib/users.ts`. Keep those server-side uses working.",
+    );
     const afterFirstLine = lines.slice(1).join("\n");
     expect(afterFirstLine).not.toContain("Loading it");
     expect(afterFirstLine).not.toContain("import type");

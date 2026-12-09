@@ -8254,12 +8254,12 @@ async function runZeroTrustAction(options) {
 }
 
 // src/main.ts
-function readInput(env, name) {
+function readInput(env, name, edges) {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
   const raw = env[hyphenKey] ?? env[underscoreKey];
   if (raw === void 0) return void 0;
-  const trimmed = raw.trim();
+  const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : void 0;
 }
 function parseBoolInput(value, defaultValue) {
@@ -8278,7 +8278,7 @@ function readActionOptionsFromEnv(env) {
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
-  const workspaceToken = readInput(env, "workspace-token");
+  const workspaceToken = readInput(env, "workspace-token", /^ +| +$/g);
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";

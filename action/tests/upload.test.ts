@@ -264,6 +264,21 @@ it("sends nothing when the upload is skipped on pull_request_target", async () =
 });
 
 it.each(["\n", "\r", "\u001b", "\u0007", "\t", "\u00e9", "\u2028"])(
+  "refuses a workspace token with %j at its edge, without printing it",
+  async (bad) => {
+    for (const value of [`secretAAA${bad}`, `${bad}secretAAA`, ...(bad === "\n" ? [bad] : [])]) {
+      const result = await upload({ env: tokenEnv(value) });
+      expect(result.requests).toEqual([]);
+      expect("code" in result ? result.code : 0).toBe(1);
+      expect(result.stderr).toContain("The workspace-token input cannot be sent");
+      for (const text of [result.stdout, result.stderr, result.summary, result.output]) {
+        expect(text).not.toContain("secretAAA");
+      }
+    }
+  },
+);
+
+it.each(["\n", "\r", "\u001b", "\u0007", "\t", "\u00e9", "\u2028"])(
   "refuses a workspace token that cannot be a header value, without printing it: %j",
   async (bad) => {
     const result = await upload({ env: tokenEnv(`secretAAA${bad}secretBBB`) });

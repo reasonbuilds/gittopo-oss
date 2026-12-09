@@ -491,6 +491,22 @@ describe("@gittopo/action", () => {
     expect(JSON.stringify(result.ir)).not.toContain("lib/billing.ts");
   });
 
+  it("keeps a line break or tab at the edge of the workspace token so it is refused", () => {
+    const base = { GITHUB_REPOSITORY: "acme/demo" };
+    for (const value of [
+      "gt_mcp_abc\n",
+      "\ngt_mcp_abc",
+      "\n",
+      "\u00a0gt_mcp_abc",
+      "gt_mcp_abc\t",
+      " \r\n ",
+    ]) {
+      expect(
+        readActionOptionsFromEnv({ ...base, "INPUT_WORKSPACE-TOKEN": value }).workspaceToken,
+      ).toBe(value.replace(/^ +| +$/g, ""));
+    }
+  });
+
   it("reads the workspace token input and removes only the spaces around it", () => {
     const base = { GITHUB_REPOSITORY: "acme/demo" };
     expect(
@@ -503,7 +519,7 @@ describe("@gittopo/action", () => {
     for (const env of [
       base,
       { ...base, "INPUT_WORKSPACE-TOKEN": "" },
-      { ...base, "INPUT_WORKSPACE-TOKEN": " \t " },
+      { ...base, "INPUT_WORKSPACE-TOKEN": "   " },
     ]) {
       expect("workspaceToken" in readActionOptionsFromEnv(env)).toBe(false);
     }

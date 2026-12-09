@@ -12,12 +12,12 @@ import {
   runZeroTrustAction,
 } from "./runner.js";
 
-function readInput(env: NodeJS.ProcessEnv, name: string): string | undefined {
+function readInput(env: NodeJS.ProcessEnv, name: string, edges?: RegExp): string | undefined {
   const hyphenKey = `INPUT_${name.toUpperCase()}`;
   const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
   const raw = env[hyphenKey] ?? env[underscoreKey];
   if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
+  const trimmed = edges ? raw.replace(edges, "") : raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
@@ -38,7 +38,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
-  const workspaceToken = readInput(env, "workspace-token");
+  const workspaceToken = readInput(env, "workspace-token", /^ +| +$/g);
 
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");

@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +7,7 @@ import { gunzipSync } from "node:zlib";
 import {
   GraphIRValidationError,
   assertZeroSourceCodeEgress,
+  detectCycles,
   parseGraphIR,
 } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -246,5 +248,23 @@ describe("@gittopo/action", () => {
     expect(result.ok).toBe(true);
     expect(result.redacted).toBe(true);
     expect(result.uploaded).toBe(false);
+  });
+
+  it("starts the shipped Action without a workspace install", async () => {
+    const tmp = await makeTempDir();
+    const runtime = path.join(tmp, "runtime");
+    await cp(path.resolve(__dirname, "../runtime/dist"), runtime, { recursive: true });
+    const graphPath = path.join(tmp, "graph.json");
+    const stdout = execFileSync(process.execPath, [path.join(runtime, "index.mjs")], {
+      cwd: FIXTURE_DIR,
+      env: {
+        "INPUT_DRY-RUN": "true",
+        "INPUT_OUT-FILE": graphPath,
+      },
+      encoding: "utf8",
+    });
+    expect(stdout).toContain("uploaded=false");
+    const graph = parseGraphIR(JSON.parse(await readFile(graphPath, "utf8")));
+    expect(detectCycles(graph, { excludeUtilities: true }).hasCycles).toBe(true);
   });
 });

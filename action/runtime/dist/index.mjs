@@ -1,0 +1,7923 @@
+var __defProp = Object.defineProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+
+// src/main.ts
+import path7 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+
+// src/runner.ts
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import path6 from "node:path";
+import { gzipSync } from "node:zlib";
+
+// ../packages/graph-ir/dist/cycles.js
+function compareLex(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function detectCycles(ir, options = {}) {
+  const allowedKinds = options.edgeKinds ? new Set(options.edgeKinds) : null;
+  const excludeUtilities = options.excludeUtilities ?? false;
+  const excludedNodeIds = /* @__PURE__ */ new Set();
+  if (excludeUtilities) {
+    for (const node of ir.nodes) {
+      if (node.isUtility || node.kind === "utility") {
+        excludedNodeIds.add(node.id);
+      }
+    }
+  }
+  const nodeIds = ir.nodes.map((n) => n.id).filter((id) => !excludedNodeIds.has(id)).sort(compareLex);
+  const adjacency = /* @__PURE__ */ new Map();
+  const selfLoops = /* @__PURE__ */ new Set();
+  for (const id of nodeIds) {
+    adjacency.set(id, []);
+  }
+  const activeEdges = ir.edges.filter((edge) => {
+    if (allowedKinds && !allowedKinds.has(edge.kind)) {
+      return false;
+    }
+    if (excludedNodeIds.has(edge.source) || excludedNodeIds.has(edge.target)) {
+      return false;
+    }
+    return adjacency.has(edge.source) && adjacency.has(edge.target);
+  });
+  for (const edge of activeEdges) {
+    if (edge.source === edge.target) {
+      selfLoops.add(edge.source);
+    }
+    const list = adjacency.get(edge.source);
+    if (list) {
+      list.push(edge.target);
+    }
+  }
+  for (const list of adjacency.values()) {
+    list.sort(compareLex);
+  }
+  let indexCounter = 0;
+  const indices = /* @__PURE__ */ new Map();
+  const lowLink = /* @__PURE__ */ new Map();
+  const onStack = /* @__PURE__ */ new Set();
+  const stack = [];
+  const rawSccs = [];
+  function strongConnect(v) {
+    indices.set(v, indexCounter);
+    lowLink.set(v, indexCounter);
+    indexCounter += 1;
+    stack.push(v);
+    onStack.add(v);
+    const neighbors = adjacency.get(v) ?? [];
+    for (const w of neighbors) {
+      const wIdx = indices.get(w);
+      if (wIdx === void 0) {
+        strongConnect(w);
+        const vLow = lowLink.get(v) ?? 0;
+        const wLow = lowLink.get(w) ?? 0;
+        lowLink.set(v, Math.min(vLow, wLow));
+      } else if (onStack.has(w)) {
+        const vLow = lowLink.get(v) ?? 0;
+        lowLink.set(v, Math.min(vLow, wIdx));
+      }
+    }
+    if (lowLink.get(v) === indices.get(v)) {
+      const component = [];
+      while (stack.length > 0) {
+        const w = stack.pop();
+        if (w === void 0)
+          break;
+        onStack.delete(w);
+        component.push(w);
+        if (w === v)
+          break;
+      }
+      if (component.length > 1 || component.length === 1 && selfLoops.has(component[0] ?? "")) {
+        component.sort(compareLex);
+        rawSccs.push(component);
+      }
+    }
+  }
+  for (const id of nodeIds) {
+    if (!indices.has(id)) {
+      strongConnect(id);
+    }
+  }
+  rawSccs.sort((a, b) => compareLex(a[0] ?? "", b[0] ?? ""));
+  const nodeToScc = /* @__PURE__ */ new Map();
+  for (let i = 0; i < rawSccs.length; i++) {
+    const scc = rawSccs[i];
+    if (!scc)
+      continue;
+    for (const id of scc) {
+      nodeToScc.set(id, i);
+    }
+  }
+  const cycleEdgeIds = activeEdges.filter((edge) => {
+    const srcScc = nodeToScc.get(edge.source);
+    const tgtScc = nodeToScc.get(edge.target);
+    return srcScc !== void 0 && srcScc === tgtScc;
+  }).map((edge) => edge.id).sort(compareLex);
+  return {
+    hasCycles: rawSccs.length > 0,
+    cycles: rawSccs,
+    cycleEdgeIds
+  };
+}
+
+// ../packages/graph-ir/dist/blast-radius.js
+var HIGH_SENSITIVITY_PATH = /(^|\/)(auth|middleware|proxy|billing|payments?|stripe|security|rbac|session)/i;
+function compareLex2(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function computeBlastRadius(ir, options) {
+  const maxUpstreamHops = options.maxUpstreamHops ?? 3;
+  const maxDownstreamHops = options.maxDownstreamHops ?? 1;
+  const includeUtilities = options.includeUtilities ?? false;
+  const nodeMap = /* @__PURE__ */ new Map();
+  for (const node of ir.nodes) {
+    nodeMap.set(node.id, node);
+  }
+  const changedNodeIds = [...new Set(options.changedNodeIds)].filter((id) => nodeMap.has(id)).sort(compareLex2);
+  const forwardAdj = /* @__PURE__ */ new Map();
+  const reverseAdj = /* @__PURE__ */ new Map();
+  for (const edge of ir.edges) {
+    const srcNode = nodeMap.get(edge.source);
+    const tgtNode = nodeMap.get(edge.target);
+    if (!srcNode || !tgtNode)
+      continue;
+    if (!includeUtilities) {
+      const srcIsUtil = srcNode.isUtility === true || srcNode.kind === "utility";
+      const tgtIsUtil = tgtNode.isUtility === true || tgtNode.kind === "utility";
+      if ((srcIsUtil || tgtIsUtil) && !changedNodeIds.includes(edge.source) && !changedNodeIds.includes(edge.target)) {
+        continue;
+      }
+    }
+    const fList = forwardAdj.get(edge.source) ?? [];
+    fList.push(edge);
+    forwardAdj.set(edge.source, fList);
+    const rList = reverseAdj.get(edge.target) ?? [];
+    rList.push(edge);
+    reverseAdj.set(edge.target, rList);
+  }
+  const impactByNodeId = {};
+  const subgraphEdgeIdSet = /* @__PURE__ */ new Set();
+  for (const id of changedNodeIds) {
+    impactByNodeId[id] = { direction: "changed", hops: 0 };
+  }
+  const upstreamQueue = changedNodeIds.map((id) => ({
+    id,
+    hops: 0
+  }));
+  const upstreamVisited = new Set(changedNodeIds);
+  while (upstreamQueue.length > 0) {
+    const current = upstreamQueue.shift();
+    if (!current)
+      break;
+    if (current.hops >= maxUpstreamHops)
+      continue;
+    const incoming = reverseAdj.get(current.id) ?? [];
+    for (const edge of incoming) {
+      subgraphEdgeIdSet.add(edge.id);
+      if (!upstreamVisited.has(edge.source)) {
+        upstreamVisited.add(edge.source);
+        const nextHops = current.hops + 1;
+        if (!impactByNodeId[edge.source]) {
+          impactByNodeId[edge.source] = { direction: "upstream", hops: nextHops };
+        }
+        upstreamQueue.push({ id: edge.source, hops: nextHops });
+      }
+    }
+  }
+  const downstreamQueue = changedNodeIds.map((id) => ({
+    id,
+    hops: 0
+  }));
+  const downstreamVisited = new Set(changedNodeIds);
+  while (downstreamQueue.length > 0) {
+    const current = downstreamQueue.shift();
+    if (!current)
+      break;
+    if (current.hops >= maxDownstreamHops)
+      continue;
+    const outgoing = forwardAdj.get(current.id) ?? [];
+    for (const edge of outgoing) {
+      subgraphEdgeIdSet.add(edge.id);
+      if (!downstreamVisited.has(edge.target)) {
+        downstreamVisited.add(edge.target);
+        const nextHops = current.hops + 1;
+        if (!impactByNodeId[edge.target]) {
+          impactByNodeId[edge.target] = { direction: "downstream", hops: nextHops };
+        }
+        downstreamQueue.push({ id: edge.target, hops: nextHops });
+      }
+    }
+  }
+  const subgraphNodeIds = Object.keys(impactByNodeId).sort(compareLex2);
+  const impactedRoutes = [];
+  const impactedApiRoutes = [];
+  const impactedTables = [];
+  const impactedExternals = [];
+  const domainSet = /* @__PURE__ */ new Set();
+  let touchesSensitivePath = false;
+  for (const id of subgraphNodeIds) {
+    const node = nodeMap.get(id);
+    if (!node)
+      continue;
+    if (node.domainId) {
+      domainSet.add(node.domainId);
+    }
+    if (node.filePath && HIGH_SENSITIVITY_PATH.test(node.filePath)) {
+      touchesSensitivePath = true;
+    }
+    if (node.kind === "route") {
+      impactedRoutes.push(id);
+    } else if (node.kind === "api_route" || node.kind === "server_action") {
+      impactedApiRoutes.push(id);
+    } else if (node.kind === "db_table") {
+      impactedTables.push(id);
+    } else if (node.kind === "external_sdk") {
+      impactedExternals.push(id);
+    }
+  }
+  const crossedDomains = [...domainSet].sort(compareLex2);
+  const totalRouteSurfaces = impactedRoutes.length + impactedApiRoutes.length;
+  let riskLevel = "low";
+  if (impactedTables.length > 0 || touchesSensitivePath || crossedDomains.length >= 3 || totalRouteSurfaces >= 3) {
+    riskLevel = "high";
+  } else if (crossedDomains.length >= 2 || totalRouteSurfaces >= 1 || impactedExternals.length >= 1) {
+    riskLevel = "medium";
+  }
+  return {
+    changedNodeIds,
+    impactByNodeId,
+    impactedRoutes: impactedRoutes.sort(compareLex2),
+    impactedApiRoutes: impactedApiRoutes.sort(compareLex2),
+    impactedTables: impactedTables.sort(compareLex2),
+    impactedExternals: impactedExternals.sort(compareLex2),
+    crossedDomains,
+    subgraphNodeIds,
+    subgraphEdgeIds: [...subgraphEdgeIdSet].sort(compareLex2),
+    riskLevel
+  };
+}
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/external.js
+var external_exports = {};
+__export(external_exports, {
+  BRAND: () => BRAND,
+  DIRTY: () => DIRTY,
+  EMPTY_PATH: () => EMPTY_PATH,
+  INVALID: () => INVALID,
+  NEVER: () => NEVER,
+  OK: () => OK,
+  ParseStatus: () => ParseStatus,
+  Schema: () => ZodType,
+  ZodAny: () => ZodAny,
+  ZodArray: () => ZodArray,
+  ZodBigInt: () => ZodBigInt,
+  ZodBoolean: () => ZodBoolean,
+  ZodBranded: () => ZodBranded,
+  ZodCatch: () => ZodCatch,
+  ZodDate: () => ZodDate,
+  ZodDefault: () => ZodDefault,
+  ZodDiscriminatedUnion: () => ZodDiscriminatedUnion,
+  ZodEffects: () => ZodEffects,
+  ZodEnum: () => ZodEnum,
+  ZodError: () => ZodError,
+  ZodFirstPartyTypeKind: () => ZodFirstPartyTypeKind,
+  ZodFunction: () => ZodFunction,
+  ZodIntersection: () => ZodIntersection,
+  ZodIssueCode: () => ZodIssueCode,
+  ZodLazy: () => ZodLazy,
+  ZodLiteral: () => ZodLiteral,
+  ZodMap: () => ZodMap,
+  ZodNaN: () => ZodNaN,
+  ZodNativeEnum: () => ZodNativeEnum,
+  ZodNever: () => ZodNever,
+  ZodNull: () => ZodNull,
+  ZodNullable: () => ZodNullable,
+  ZodNumber: () => ZodNumber,
+  ZodObject: () => ZodObject,
+  ZodOptional: () => ZodOptional,
+  ZodParsedType: () => ZodParsedType,
+  ZodPipeline: () => ZodPipeline,
+  ZodPromise: () => ZodPromise,
+  ZodReadonly: () => ZodReadonly,
+  ZodRecord: () => ZodRecord,
+  ZodSchema: () => ZodType,
+  ZodSet: () => ZodSet,
+  ZodString: () => ZodString,
+  ZodSymbol: () => ZodSymbol,
+  ZodTransformer: () => ZodEffects,
+  ZodTuple: () => ZodTuple,
+  ZodType: () => ZodType,
+  ZodUndefined: () => ZodUndefined,
+  ZodUnion: () => ZodUnion,
+  ZodUnknown: () => ZodUnknown,
+  ZodVoid: () => ZodVoid,
+  addIssueToContext: () => addIssueToContext,
+  any: () => anyType,
+  array: () => arrayType,
+  bigint: () => bigIntType,
+  boolean: () => booleanType,
+  coerce: () => coerce,
+  custom: () => custom,
+  date: () => dateType,
+  datetimeRegex: () => datetimeRegex,
+  defaultErrorMap: () => en_default,
+  discriminatedUnion: () => discriminatedUnionType,
+  effect: () => effectsType,
+  enum: () => enumType,
+  function: () => functionType,
+  getErrorMap: () => getErrorMap,
+  getParsedType: () => getParsedType,
+  instanceof: () => instanceOfType,
+  intersection: () => intersectionType,
+  isAborted: () => isAborted,
+  isAsync: () => isAsync,
+  isDirty: () => isDirty,
+  isValid: () => isValid,
+  late: () => late,
+  lazy: () => lazyType,
+  literal: () => literalType,
+  makeIssue: () => makeIssue,
+  map: () => mapType,
+  nan: () => nanType,
+  nativeEnum: () => nativeEnumType,
+  never: () => neverType,
+  null: () => nullType,
+  nullable: () => nullableType,
+  number: () => numberType,
+  object: () => objectType,
+  objectUtil: () => objectUtil,
+  oboolean: () => oboolean,
+  onumber: () => onumber,
+  optional: () => optionalType,
+  ostring: () => ostring,
+  pipeline: () => pipelineType,
+  preprocess: () => preprocessType,
+  promise: () => promiseType,
+  quotelessJson: () => quotelessJson,
+  record: () => recordType,
+  set: () => setType,
+  setErrorMap: () => setErrorMap,
+  strictObject: () => strictObjectType,
+  string: () => stringType,
+  symbol: () => symbolType,
+  transformer: () => effectsType,
+  tuple: () => tupleType,
+  undefined: () => undefinedType,
+  union: () => unionType,
+  unknown: () => unknownType,
+  util: () => util,
+  void: () => voidType
+});
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/util.js
+var util;
+(function(util2) {
+  util2.assertEqual = (_) => {
+  };
+  function assertIs(_arg) {
+  }
+  util2.assertIs = assertIs;
+  function assertNever(_x) {
+    throw new Error();
+  }
+  util2.assertNever = assertNever;
+  util2.arrayToEnum = (items) => {
+    const obj = {};
+    for (const item of items) {
+      obj[item] = item;
+    }
+    return obj;
+  };
+  util2.getValidEnumValues = (obj) => {
+    const validKeys = util2.objectKeys(obj).filter((k) => typeof obj[obj[k]] !== "number");
+    const filtered = {};
+    for (const k of validKeys) {
+      filtered[k] = obj[k];
+    }
+    return util2.objectValues(filtered);
+  };
+  util2.objectValues = (obj) => {
+    return util2.objectKeys(obj).map(function(e) {
+      return obj[e];
+    });
+  };
+  util2.objectKeys = typeof Object.keys === "function" ? (obj) => Object.keys(obj) : (object) => {
+    const keys = [];
+    for (const key in object) {
+      if (Object.prototype.hasOwnProperty.call(object, key)) {
+        keys.push(key);
+      }
+    }
+    return keys;
+  };
+  util2.find = (arr, checker) => {
+    for (const item of arr) {
+      if (checker(item))
+        return item;
+    }
+    return void 0;
+  };
+  util2.isInteger = typeof Number.isInteger === "function" ? (val) => Number.isInteger(val) : (val) => typeof val === "number" && Number.isFinite(val) && Math.floor(val) === val;
+  function joinValues(array, separator = " | ") {
+    return array.map((val) => typeof val === "string" ? `'${val}'` : val).join(separator);
+  }
+  util2.joinValues = joinValues;
+  util2.jsonStringifyReplacer = (_, value) => {
+    if (typeof value === "bigint") {
+      return value.toString();
+    }
+    return value;
+  };
+})(util || (util = {}));
+var objectUtil;
+(function(objectUtil2) {
+  objectUtil2.mergeShapes = (first, second) => {
+    return {
+      ...first,
+      ...second
+      // second overwrites first
+    };
+  };
+})(objectUtil || (objectUtil = {}));
+var ZodParsedType = util.arrayToEnum([
+  "string",
+  "nan",
+  "number",
+  "integer",
+  "float",
+  "boolean",
+  "date",
+  "bigint",
+  "symbol",
+  "function",
+  "undefined",
+  "null",
+  "array",
+  "object",
+  "unknown",
+  "promise",
+  "void",
+  "never",
+  "map",
+  "set"
+]);
+var getParsedType = (data) => {
+  const t = typeof data;
+  switch (t) {
+    case "undefined":
+      return ZodParsedType.undefined;
+    case "string":
+      return ZodParsedType.string;
+    case "number":
+      return Number.isNaN(data) ? ZodParsedType.nan : ZodParsedType.number;
+    case "boolean":
+      return ZodParsedType.boolean;
+    case "function":
+      return ZodParsedType.function;
+    case "bigint":
+      return ZodParsedType.bigint;
+    case "symbol":
+      return ZodParsedType.symbol;
+    case "object":
+      if (Array.isArray(data)) {
+        return ZodParsedType.array;
+      }
+      if (data === null) {
+        return ZodParsedType.null;
+      }
+      if (data.then && typeof data.then === "function" && data.catch && typeof data.catch === "function") {
+        return ZodParsedType.promise;
+      }
+      if (typeof Map !== "undefined" && data instanceof Map) {
+        return ZodParsedType.map;
+      }
+      if (typeof Set !== "undefined" && data instanceof Set) {
+        return ZodParsedType.set;
+      }
+      if (typeof Date !== "undefined" && data instanceof Date) {
+        return ZodParsedType.date;
+      }
+      return ZodParsedType.object;
+    default:
+      return ZodParsedType.unknown;
+  }
+};
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/ZodError.js
+var ZodIssueCode = util.arrayToEnum([
+  "invalid_type",
+  "invalid_literal",
+  "custom",
+  "invalid_union",
+  "invalid_union_discriminator",
+  "invalid_enum_value",
+  "unrecognized_keys",
+  "invalid_arguments",
+  "invalid_return_type",
+  "invalid_date",
+  "invalid_string",
+  "too_small",
+  "too_big",
+  "invalid_intersection_types",
+  "not_multiple_of",
+  "not_finite"
+]);
+var quotelessJson = (obj) => {
+  const json = JSON.stringify(obj, null, 2);
+  return json.replace(/"([^"]+)":/g, "$1:");
+};
+var ZodError = class _ZodError extends Error {
+  get errors() {
+    return this.issues;
+  }
+  constructor(issues) {
+    super();
+    this.issues = [];
+    this.addIssue = (sub) => {
+      this.issues = [...this.issues, sub];
+    };
+    this.addIssues = (subs = []) => {
+      this.issues = [...this.issues, ...subs];
+    };
+    const actualProto = new.target.prototype;
+    if (Object.setPrototypeOf) {
+      Object.setPrototypeOf(this, actualProto);
+    } else {
+      this.__proto__ = actualProto;
+    }
+    this.name = "ZodError";
+    this.issues = issues;
+  }
+  format(_mapper) {
+    const mapper = _mapper || function(issue) {
+      return issue.message;
+    };
+    const fieldErrors = { _errors: [] };
+    const processError = (error) => {
+      for (const issue of error.issues) {
+        if (issue.code === "invalid_union") {
+          issue.unionErrors.map(processError);
+        } else if (issue.code === "invalid_return_type") {
+          processError(issue.returnTypeError);
+        } else if (issue.code === "invalid_arguments") {
+          processError(issue.argumentsError);
+        } else if (issue.path.length === 0) {
+          fieldErrors._errors.push(mapper(issue));
+        } else {
+          let curr = fieldErrors;
+          let i = 0;
+          while (i < issue.path.length) {
+            const el = issue.path[i];
+            const terminal = i === issue.path.length - 1;
+            if (!terminal) {
+              curr[el] = curr[el] || { _errors: [] };
+            } else {
+              curr[el] = curr[el] || { _errors: [] };
+              curr[el]._errors.push(mapper(issue));
+            }
+            curr = curr[el];
+            i++;
+          }
+        }
+      }
+    };
+    processError(this);
+    return fieldErrors;
+  }
+  static assert(value) {
+    if (!(value instanceof _ZodError)) {
+      throw new Error(`Not a ZodError: ${value}`);
+    }
+  }
+  toString() {
+    return this.message;
+  }
+  get message() {
+    return JSON.stringify(this.issues, util.jsonStringifyReplacer, 2);
+  }
+  get isEmpty() {
+    return this.issues.length === 0;
+  }
+  flatten(mapper = (issue) => issue.message) {
+    const fieldErrors = {};
+    const formErrors = [];
+    for (const sub of this.issues) {
+      if (sub.path.length > 0) {
+        const firstEl = sub.path[0];
+        fieldErrors[firstEl] = fieldErrors[firstEl] || [];
+        fieldErrors[firstEl].push(mapper(sub));
+      } else {
+        formErrors.push(mapper(sub));
+      }
+    }
+    return { formErrors, fieldErrors };
+  }
+  get formErrors() {
+    return this.flatten();
+  }
+};
+ZodError.create = (issues) => {
+  const error = new ZodError(issues);
+  return error;
+};
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/locales/en.js
+var errorMap = (issue, _ctx) => {
+  let message;
+  switch (issue.code) {
+    case ZodIssueCode.invalid_type:
+      if (issue.received === ZodParsedType.undefined) {
+        message = "Required";
+      } else {
+        message = `Expected ${issue.expected}, received ${issue.received}`;
+      }
+      break;
+    case ZodIssueCode.invalid_literal:
+      message = `Invalid literal value, expected ${JSON.stringify(issue.expected, util.jsonStringifyReplacer)}`;
+      break;
+    case ZodIssueCode.unrecognized_keys:
+      message = `Unrecognized key(s) in object: ${util.joinValues(issue.keys, ", ")}`;
+      break;
+    case ZodIssueCode.invalid_union:
+      message = `Invalid input`;
+      break;
+    case ZodIssueCode.invalid_union_discriminator:
+      message = `Invalid discriminator value. Expected ${util.joinValues(issue.options)}`;
+      break;
+    case ZodIssueCode.invalid_enum_value:
+      message = `Invalid enum value. Expected ${util.joinValues(issue.options)}, received '${issue.received}'`;
+      break;
+    case ZodIssueCode.invalid_arguments:
+      message = `Invalid function arguments`;
+      break;
+    case ZodIssueCode.invalid_return_type:
+      message = `Invalid function return type`;
+      break;
+    case ZodIssueCode.invalid_date:
+      message = `Invalid date`;
+      break;
+    case ZodIssueCode.invalid_string:
+      if (typeof issue.validation === "object") {
+        if ("includes" in issue.validation) {
+          message = `Invalid input: must include "${issue.validation.includes}"`;
+          if (typeof issue.validation.position === "number") {
+            message = `${message} at one or more positions greater than or equal to ${issue.validation.position}`;
+          }
+        } else if ("startsWith" in issue.validation) {
+          message = `Invalid input: must start with "${issue.validation.startsWith}"`;
+        } else if ("endsWith" in issue.validation) {
+          message = `Invalid input: must end with "${issue.validation.endsWith}"`;
+        } else {
+          util.assertNever(issue.validation);
+        }
+      } else if (issue.validation !== "regex") {
+        message = `Invalid ${issue.validation}`;
+      } else {
+        message = "Invalid";
+      }
+      break;
+    case ZodIssueCode.too_small:
+      if (issue.type === "array")
+        message = `Array must contain ${issue.exact ? "exactly" : issue.inclusive ? `at least` : `more than`} ${issue.minimum} element(s)`;
+      else if (issue.type === "string")
+        message = `String must contain ${issue.exact ? "exactly" : issue.inclusive ? `at least` : `over`} ${issue.minimum} character(s)`;
+      else if (issue.type === "number")
+        message = `Number must be ${issue.exact ? `exactly equal to ` : issue.inclusive ? `greater than or equal to ` : `greater than `}${issue.minimum}`;
+      else if (issue.type === "bigint")
+        message = `Number must be ${issue.exact ? `exactly equal to ` : issue.inclusive ? `greater than or equal to ` : `greater than `}${issue.minimum}`;
+      else if (issue.type === "date")
+        message = `Date must be ${issue.exact ? `exactly equal to ` : issue.inclusive ? `greater than or equal to ` : `greater than `}${new Date(Number(issue.minimum))}`;
+      else
+        message = "Invalid input";
+      break;
+    case ZodIssueCode.too_big:
+      if (issue.type === "array")
+        message = `Array must contain ${issue.exact ? `exactly` : issue.inclusive ? `at most` : `less than`} ${issue.maximum} element(s)`;
+      else if (issue.type === "string")
+        message = `String must contain ${issue.exact ? `exactly` : issue.inclusive ? `at most` : `under`} ${issue.maximum} character(s)`;
+      else if (issue.type === "number")
+        message = `Number must be ${issue.exact ? `exactly` : issue.inclusive ? `less than or equal to` : `less than`} ${issue.maximum}`;
+      else if (issue.type === "bigint")
+        message = `BigInt must be ${issue.exact ? `exactly` : issue.inclusive ? `less than or equal to` : `less than`} ${issue.maximum}`;
+      else if (issue.type === "date")
+        message = `Date must be ${issue.exact ? `exactly` : issue.inclusive ? `smaller than or equal to` : `smaller than`} ${new Date(Number(issue.maximum))}`;
+      else
+        message = "Invalid input";
+      break;
+    case ZodIssueCode.custom:
+      message = `Invalid input`;
+      break;
+    case ZodIssueCode.invalid_intersection_types:
+      message = `Intersection results could not be merged`;
+      break;
+    case ZodIssueCode.not_multiple_of:
+      message = `Number must be a multiple of ${issue.multipleOf}`;
+      break;
+    case ZodIssueCode.not_finite:
+      message = "Number must be finite";
+      break;
+    default:
+      message = _ctx.defaultError;
+      util.assertNever(issue);
+  }
+  return { message };
+};
+var en_default = errorMap;
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/errors.js
+var overrideErrorMap = en_default;
+function setErrorMap(map) {
+  overrideErrorMap = map;
+}
+function getErrorMap() {
+  return overrideErrorMap;
+}
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
+var makeIssue = (params) => {
+  const { data, path: path8, errorMaps, issueData } = params;
+  const fullPath = [...path8, ...issueData.path || []];
+  const fullIssue = {
+    ...issueData,
+    path: fullPath
+  };
+  if (issueData.message !== void 0) {
+    return {
+      ...issueData,
+      path: fullPath,
+      message: issueData.message
+    };
+  }
+  let errorMessage = "";
+  const maps = errorMaps.filter((m) => !!m).slice().reverse();
+  for (const map of maps) {
+    errorMessage = map(fullIssue, { data, defaultError: errorMessage }).message;
+  }
+  return {
+    ...issueData,
+    path: fullPath,
+    message: errorMessage
+  };
+};
+var EMPTY_PATH = [];
+function addIssueToContext(ctx, issueData) {
+  const overrideMap = getErrorMap();
+  const issue = makeIssue({
+    issueData,
+    data: ctx.data,
+    path: ctx.path,
+    errorMaps: [
+      ctx.common.contextualErrorMap,
+      // contextual error map is first priority
+      ctx.schemaErrorMap,
+      // then schema-bound map if available
+      overrideMap,
+      // then global override map
+      overrideMap === en_default ? void 0 : en_default
+      // then global default map
+    ].filter((x) => !!x)
+  });
+  ctx.common.issues.push(issue);
+}
+var ParseStatus = class _ParseStatus {
+  constructor() {
+    this.value = "valid";
+  }
+  dirty() {
+    if (this.value === "valid")
+      this.value = "dirty";
+  }
+  abort() {
+    if (this.value !== "aborted")
+      this.value = "aborted";
+  }
+  static mergeArray(status, results) {
+    const arrayValue = [];
+    for (const s of results) {
+      if (s.status === "aborted")
+        return INVALID;
+      if (s.status === "dirty")
+        status.dirty();
+      arrayValue.push(s.value);
+    }
+    return { status: status.value, value: arrayValue };
+  }
+  static async mergeObjectAsync(status, pairs) {
+    const syncPairs = [];
+    for (const pair of pairs) {
+      const key = await pair.key;
+      const value = await pair.value;
+      syncPairs.push({
+        key,
+        value
+      });
+    }
+    return _ParseStatus.mergeObjectSync(status, syncPairs);
+  }
+  static mergeObjectSync(status, pairs) {
+    const finalObject = {};
+    for (const pair of pairs) {
+      const { key, value } = pair;
+      if (key.status === "aborted")
+        return INVALID;
+      if (value.status === "aborted")
+        return INVALID;
+      if (key.status === "dirty")
+        status.dirty();
+      if (value.status === "dirty")
+        status.dirty();
+      if (key.value !== "__proto__" && (typeof value.value !== "undefined" || pair.alwaysSet)) {
+        finalObject[key.value] = value.value;
+      }
+    }
+    return { status: status.value, value: finalObject };
+  }
+};
+var INVALID = Object.freeze({
+  status: "aborted"
+});
+var DIRTY = (value) => ({ status: "dirty", value });
+var OK = (value) => ({ status: "valid", value });
+var isAborted = (x) => x.status === "aborted";
+var isDirty = (x) => x.status === "dirty";
+var isValid = (x) => x.status === "valid";
+var isAsync = (x) => typeof Promise !== "undefined" && x instanceof Promise;
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/errorUtil.js
+var errorUtil;
+(function(errorUtil2) {
+  errorUtil2.errToObj = (message) => typeof message === "string" ? { message } : message || {};
+  errorUtil2.toString = (message) => typeof message === "string" ? message : message?.message;
+})(errorUtil || (errorUtil = {}));
+
+// ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
+var ParseInputLazyPath = class {
+  constructor(parent, value, path8, key) {
+    this._cachedPath = [];
+    this.parent = parent;
+    this.data = value;
+    this._path = path8;
+    this._key = key;
+  }
+  get path() {
+    if (!this._cachedPath.length) {
+      if (Array.isArray(this._key)) {
+        this._cachedPath.push(...this._path, ...this._key);
+      } else {
+        this._cachedPath.push(...this._path, this._key);
+      }
+    }
+    return this._cachedPath;
+  }
+};
+var handleResult = (ctx, result) => {
+  if (isValid(result)) {
+    return { success: true, data: result.value };
+  } else {
+    if (!ctx.common.issues.length) {
+      throw new Error("Validation failed but no issues detected.");
+    }
+    return {
+      success: false,
+      get error() {
+        if (this._error)
+          return this._error;
+        const error = new ZodError(ctx.common.issues);
+        this._error = error;
+        return this._error;
+      }
+    };
+  }
+};
+function processCreateParams(params) {
+  if (!params)
+    return {};
+  const { errorMap: errorMap2, invalid_type_error, required_error, description } = params;
+  if (errorMap2 && (invalid_type_error || required_error)) {
+    throw new Error(`Can't use "invalid_type_error" or "required_error" in conjunction with custom error map.`);
+  }
+  if (errorMap2)
+    return { errorMap: errorMap2, description };
+  const customMap = (iss, ctx) => {
+    const { message } = params;
+    if (iss.code === "invalid_enum_value") {
+      return { message: message ?? ctx.defaultError };
+    }
+    if (typeof ctx.data === "undefined") {
+      return { message: message ?? required_error ?? ctx.defaultError };
+    }
+    if (iss.code !== "invalid_type")
+      return { message: ctx.defaultError };
+    return { message: message ?? invalid_type_error ?? ctx.defaultError };
+  };
+  return { errorMap: customMap, description };
+}
+var ZodType = class {
+  get description() {
+    return this._def.description;
+  }
+  _getType(input) {
+    return getParsedType(input.data);
+  }
+  _getOrReturnCtx(input, ctx) {
+    return ctx || {
+      common: input.parent.common,
+      data: input.data,
+      parsedType: getParsedType(input.data),
+      schemaErrorMap: this._def.errorMap,
+      path: input.path,
+      parent: input.parent
+    };
+  }
+  _processInputParams(input) {
+    return {
+      status: new ParseStatus(),
+      ctx: {
+        common: input.parent.common,
+        data: input.data,
+        parsedType: getParsedType(input.data),
+        schemaErrorMap: this._def.errorMap,
+        path: input.path,
+        parent: input.parent
+      }
+    };
+  }
+  _parseSync(input) {
+    const result = this._parse(input);
+    if (isAsync(result)) {
+      throw new Error("Synchronous parse encountered promise.");
+    }
+    return result;
+  }
+  _parseAsync(input) {
+    const result = this._parse(input);
+    return Promise.resolve(result);
+  }
+  parse(data, params) {
+    const result = this.safeParse(data, params);
+    if (result.success)
+      return result.data;
+    throw result.error;
+  }
+  safeParse(data, params) {
+    const ctx = {
+      common: {
+        issues: [],
+        async: params?.async ?? false,
+        contextualErrorMap: params?.errorMap
+      },
+      path: params?.path || [],
+      schemaErrorMap: this._def.errorMap,
+      parent: null,
+      data,
+      parsedType: getParsedType(data)
+    };
+    const result = this._parseSync({ data, path: ctx.path, parent: ctx });
+    return handleResult(ctx, result);
+  }
+  "~validate"(data) {
+    const ctx = {
+      common: {
+        issues: [],
+        async: !!this["~standard"].async
+      },
+      path: [],
+      schemaErrorMap: this._def.errorMap,
+      parent: null,
+      data,
+      parsedType: getParsedType(data)
+    };
+    if (!this["~standard"].async) {
+      try {
+        const result = this._parseSync({ data, path: [], parent: ctx });
+        return isValid(result) ? {
+          value: result.value
+        } : {
+          issues: ctx.common.issues
+        };
+      } catch (err) {
+        if (err?.message?.toLowerCase()?.includes("encountered")) {
+          this["~standard"].async = true;
+        }
+        ctx.common = {
+          issues: [],
+          async: true
+        };
+      }
+    }
+    return this._parseAsync({ data, path: [], parent: ctx }).then((result) => isValid(result) ? {
+      value: result.value
+    } : {
+      issues: ctx.common.issues
+    });
+  }
+  async parseAsync(data, params) {
+    const result = await this.safeParseAsync(data, params);
+    if (result.success)
+      return result.data;
+    throw result.error;
+  }
+  async safeParseAsync(data, params) {
+    const ctx = {
+      common: {
+        issues: [],
+        contextualErrorMap: params?.errorMap,
+        async: true
+      },
+      path: params?.path || [],
+      schemaErrorMap: this._def.errorMap,
+      parent: null,
+      data,
+      parsedType: getParsedType(data)
+    };
+    const maybeAsyncResult = this._parse({ data, path: ctx.path, parent: ctx });
+    const result = await (isAsync(maybeAsyncResult) ? maybeAsyncResult : Promise.resolve(maybeAsyncResult));
+    return handleResult(ctx, result);
+  }
+  refine(check, message) {
+    const getIssueProperties = (val) => {
+      if (typeof message === "string" || typeof message === "undefined") {
+        return { message };
+      } else if (typeof message === "function") {
+        return message(val);
+      } else {
+        return message;
+      }
+    };
+    return this._refinement((val, ctx) => {
+      const result = check(val);
+      const setError = () => ctx.addIssue({
+        code: ZodIssueCode.custom,
+        ...getIssueProperties(val)
+      });
+      if (typeof Promise !== "undefined" && result instanceof Promise) {
+        return result.then((data) => {
+          if (!data) {
+            setError();
+            return false;
+          } else {
+            return true;
+          }
+        });
+      }
+      if (!result) {
+        setError();
+        return false;
+      } else {
+        return true;
+      }
+    });
+  }
+  refinement(check, refinementData) {
+    return this._refinement((val, ctx) => {
+      if (!check(val)) {
+        ctx.addIssue(typeof refinementData === "function" ? refinementData(val, ctx) : refinementData);
+        return false;
+      } else {
+        return true;
+      }
+    });
+  }
+  _refinement(refinement) {
+    return new ZodEffects({
+      schema: this,
+      typeName: ZodFirstPartyTypeKind.ZodEffects,
+      effect: { type: "refinement", refinement }
+    });
+  }
+  superRefine(refinement) {
+    return this._refinement(refinement);
+  }
+  constructor(def) {
+    this.spa = this.safeParseAsync;
+    this._def = def;
+    this.parse = this.parse.bind(this);
+    this.safeParse = this.safeParse.bind(this);
+    this.parseAsync = this.parseAsync.bind(this);
+    this.safeParseAsync = this.safeParseAsync.bind(this);
+    this.spa = this.spa.bind(this);
+    this.refine = this.refine.bind(this);
+    this.refinement = this.refinement.bind(this);
+    this.superRefine = this.superRefine.bind(this);
+    this.optional = this.optional.bind(this);
+    this.nullable = this.nullable.bind(this);
+    this.nullish = this.nullish.bind(this);
+    this.array = this.array.bind(this);
+    this.promise = this.promise.bind(this);
+    this.or = this.or.bind(this);
+    this.and = this.and.bind(this);
+    this.transform = this.transform.bind(this);
+    this.brand = this.brand.bind(this);
+    this.default = this.default.bind(this);
+    this.catch = this.catch.bind(this);
+    this.describe = this.describe.bind(this);
+    this.pipe = this.pipe.bind(this);
+    this.readonly = this.readonly.bind(this);
+    this.isNullable = this.isNullable.bind(this);
+    this.isOptional = this.isOptional.bind(this);
+    this["~standard"] = {
+      version: 1,
+      vendor: "zod",
+      validate: (data) => this["~validate"](data)
+    };
+  }
+  optional() {
+    return ZodOptional.create(this, this._def);
+  }
+  nullable() {
+    return ZodNullable.create(this, this._def);
+  }
+  nullish() {
+    return this.nullable().optional();
+  }
+  array() {
+    return ZodArray.create(this);
+  }
+  promise() {
+    return ZodPromise.create(this, this._def);
+  }
+  or(option) {
+    return ZodUnion.create([this, option], this._def);
+  }
+  and(incoming) {
+    return ZodIntersection.create(this, incoming, this._def);
+  }
+  transform(transform) {
+    return new ZodEffects({
+      ...processCreateParams(this._def),
+      schema: this,
+      typeName: ZodFirstPartyTypeKind.ZodEffects,
+      effect: { type: "transform", transform }
+    });
+  }
+  default(def) {
+    const defaultValueFunc = typeof def === "function" ? def : () => def;
+    return new ZodDefault({
+      ...processCreateParams(this._def),
+      innerType: this,
+      defaultValue: defaultValueFunc,
+      typeName: ZodFirstPartyTypeKind.ZodDefault
+    });
+  }
+  brand() {
+    return new ZodBranded({
+      typeName: ZodFirstPartyTypeKind.ZodBranded,
+      type: this,
+      ...processCreateParams(this._def)
+    });
+  }
+  catch(def) {
+    const catchValueFunc = typeof def === "function" ? def : () => def;
+    return new ZodCatch({
+      ...processCreateParams(this._def),
+      innerType: this,
+      catchValue: catchValueFunc,
+      typeName: ZodFirstPartyTypeKind.ZodCatch
+    });
+  }
+  describe(description) {
+    const This = this.constructor;
+    return new This({
+      ...this._def,
+      description
+    });
+  }
+  pipe(target) {
+    return ZodPipeline.create(this, target);
+  }
+  readonly() {
+    return ZodReadonly.create(this);
+  }
+  isOptional() {
+    return this.safeParse(void 0).success;
+  }
+  isNullable() {
+    return this.safeParse(null).success;
+  }
+};
+var cuidRegex = /^c[^\s-]{8,}$/i;
+var cuid2Regex = /^[0-9a-z]+$/;
+var ulidRegex = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
+var uuidRegex = /^[0-9a-fA-F]{8}\b-[0-9a-fA-F]{4}\b-[0-9a-fA-F]{4}\b-[0-9a-fA-F]{4}\b-[0-9a-fA-F]{12}$/i;
+var nanoidRegex = /^[a-z0-9_-]{21}$/i;
+var jwtRegex = /^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]*$/;
+var durationRegex = /^[-+]?P(?!$)(?:(?:[-+]?\d+Y)|(?:[-+]?\d+[.,]\d+Y$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:(?:[-+]?\d+W)|(?:[-+]?\d+[.,]\d+W$))?(?:(?:[-+]?\d+D)|(?:[-+]?\d+[.,]\d+D$))?(?:T(?=[\d+-])(?:(?:[-+]?\d+H)|(?:[-+]?\d+[.,]\d+H$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:[-+]?\d+(?:[.,]\d+)?S)?)??$/;
+var emailRegex = /^(?!\.)(?!.*\.\.)([A-Z0-9_'+\-\.]*)[A-Z0-9_+-]@([A-Z0-9][A-Z0-9\-]*\.)+[A-Z]{2,}$/i;
+var _emojiRegex = `^(\\p{Extended_Pictographic}|\\p{Emoji_Component})+$`;
+var emojiRegex;
+var ipv4Regex = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
+var ipv4CidrRegex = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/(3[0-2]|[12]?[0-9])$/;
+var ipv6Regex = /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$/;
+var ipv6CidrRegex = /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
+var base64Regex = /^([0-9a-zA-Z+/]{4})*(([0-9a-zA-Z+/]{2}==)|([0-9a-zA-Z+/]{3}=))?$/;
+var base64urlRegex = /^([0-9a-zA-Z-_]{4})*(([0-9a-zA-Z-_]{2}(==)?)|([0-9a-zA-Z-_]{3}(=)?))?$/;
+var dateRegexSource = `((\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-((0[13578]|1[02])-(0[1-9]|[12]\\d|3[01])|(0[469]|11)-(0[1-9]|[12]\\d|30)|(02)-(0[1-9]|1\\d|2[0-8])))`;
+var dateRegex = new RegExp(`^${dateRegexSource}$`);
+function timeRegexSource(args) {
+  let secondsRegexSource = `[0-5]\\d`;
+  if (args.precision) {
+    secondsRegexSource = `${secondsRegexSource}\\.\\d{${args.precision}}`;
+  } else if (args.precision == null) {
+    secondsRegexSource = `${secondsRegexSource}(\\.\\d+)?`;
+  }
+  const secondsQuantifier = args.precision ? "+" : "?";
+  return `([01]\\d|2[0-3]):[0-5]\\d(:${secondsRegexSource})${secondsQuantifier}`;
+}
+function timeRegex(args) {
+  return new RegExp(`^${timeRegexSource(args)}$`);
+}
+function datetimeRegex(args) {
+  let regex = `${dateRegexSource}T${timeRegexSource(args)}`;
+  const opts = [];
+  opts.push(args.local ? `Z?` : `Z`);
+  if (args.offset)
+    opts.push(`([+-]\\d{2}:?\\d{2})`);
+  regex = `${regex}(${opts.join("|")})`;
+  return new RegExp(`^${regex}$`);
+}
+function isValidIP(ip, version) {
+  if ((version === "v4" || !version) && ipv4Regex.test(ip)) {
+    return true;
+  }
+  if ((version === "v6" || !version) && ipv6Regex.test(ip)) {
+    return true;
+  }
+  return false;
+}
+function isValidJWT(jwt, alg) {
+  if (!jwtRegex.test(jwt))
+    return false;
+  try {
+    const [header] = jwt.split(".");
+    if (!header)
+      return false;
+    const base64 = header.replace(/-/g, "+").replace(/_/g, "/").padEnd(header.length + (4 - header.length % 4) % 4, "=");
+    const decoded = JSON.parse(atob(base64));
+    if (typeof decoded !== "object" || decoded === null)
+      return false;
+    if ("typ" in decoded && decoded?.typ !== "JWT")
+      return false;
+    if (!decoded.alg)
+      return false;
+    if (alg && decoded.alg !== alg)
+      return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isValidCidr(ip, version) {
+  if ((version === "v4" || !version) && ipv4CidrRegex.test(ip)) {
+    return true;
+  }
+  if ((version === "v6" || !version) && ipv6CidrRegex.test(ip)) {
+    return true;
+  }
+  return false;
+}
+var ZodString = class _ZodString extends ZodType {
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = String(input.data);
+    }
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.string) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.string,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    const status = new ParseStatus();
+    let ctx = void 0;
+    for (const check of this._def.checks) {
+      if (check.kind === "min") {
+        if (input.data.length < check.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            minimum: check.value,
+            type: "string",
+            inclusive: true,
+            exact: false,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "max") {
+        if (input.data.length > check.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            maximum: check.value,
+            type: "string",
+            inclusive: true,
+            exact: false,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "length") {
+        const tooBig = input.data.length > check.value;
+        const tooSmall = input.data.length < check.value;
+        if (tooBig || tooSmall) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          if (tooBig) {
+            addIssueToContext(ctx, {
+              code: ZodIssueCode.too_big,
+              maximum: check.value,
+              type: "string",
+              inclusive: true,
+              exact: true,
+              message: check.message
+            });
+          } else if (tooSmall) {
+            addIssueToContext(ctx, {
+              code: ZodIssueCode.too_small,
+              minimum: check.value,
+              type: "string",
+              inclusive: true,
+              exact: true,
+              message: check.message
+            });
+          }
+          status.dirty();
+        }
+      } else if (check.kind === "email") {
+        if (!emailRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "email",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "emoji") {
+        if (!emojiRegex) {
+          emojiRegex = new RegExp(_emojiRegex, "u");
+        }
+        if (!emojiRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "emoji",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "uuid") {
+        if (!uuidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "uuid",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "nanoid") {
+        if (!nanoidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "nanoid",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "cuid") {
+        if (!cuidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "cuid",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "cuid2") {
+        if (!cuid2Regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "cuid2",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "ulid") {
+        if (!ulidRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "ulid",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "url") {
+        try {
+          new URL(input.data);
+        } catch {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "url",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "regex") {
+        check.regex.lastIndex = 0;
+        const testResult = check.regex.test(input.data);
+        if (!testResult) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "regex",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "trim") {
+        input.data = input.data.trim();
+      } else if (check.kind === "includes") {
+        if (!input.data.includes(check.value, check.position)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: { includes: check.value, position: check.position },
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "toLowerCase") {
+        input.data = input.data.toLowerCase();
+      } else if (check.kind === "toUpperCase") {
+        input.data = input.data.toUpperCase();
+      } else if (check.kind === "startsWith") {
+        if (!input.data.startsWith(check.value)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: { startsWith: check.value },
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "endsWith") {
+        if (!input.data.endsWith(check.value)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: { endsWith: check.value },
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "datetime") {
+        const regex = datetimeRegex(check);
+        if (!regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: "datetime",
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "date") {
+        const regex = dateRegex;
+        if (!regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: "date",
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "time") {
+        const regex = timeRegex(check);
+        if (!regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_string,
+            validation: "time",
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "duration") {
+        if (!durationRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "duration",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "ip") {
+        if (!isValidIP(input.data, check.version)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "ip",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "jwt") {
+        if (!isValidJWT(input.data, check.alg)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "jwt",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "cidr") {
+        if (!isValidCidr(input.data, check.version)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "cidr",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "base64") {
+        if (!base64Regex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "base64",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "base64url") {
+        if (!base64urlRegex.test(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            validation: "base64url",
+            code: ZodIssueCode.invalid_string,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check);
+      }
+    }
+    return { status: status.value, value: input.data };
+  }
+  _regex(regex, validation, message) {
+    return this.refinement((data) => regex.test(data), {
+      validation,
+      code: ZodIssueCode.invalid_string,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  _addCheck(check) {
+    return new _ZodString({
+      ...this._def,
+      checks: [...this._def.checks, check]
+    });
+  }
+  email(message) {
+    return this._addCheck({ kind: "email", ...errorUtil.errToObj(message) });
+  }
+  url(message) {
+    return this._addCheck({ kind: "url", ...errorUtil.errToObj(message) });
+  }
+  emoji(message) {
+    return this._addCheck({ kind: "emoji", ...errorUtil.errToObj(message) });
+  }
+  uuid(message) {
+    return this._addCheck({ kind: "uuid", ...errorUtil.errToObj(message) });
+  }
+  nanoid(message) {
+    return this._addCheck({ kind: "nanoid", ...errorUtil.errToObj(message) });
+  }
+  cuid(message) {
+    return this._addCheck({ kind: "cuid", ...errorUtil.errToObj(message) });
+  }
+  cuid2(message) {
+    return this._addCheck({ kind: "cuid2", ...errorUtil.errToObj(message) });
+  }
+  ulid(message) {
+    return this._addCheck({ kind: "ulid", ...errorUtil.errToObj(message) });
+  }
+  base64(message) {
+    return this._addCheck({ kind: "base64", ...errorUtil.errToObj(message) });
+  }
+  base64url(message) {
+    return this._addCheck({
+      kind: "base64url",
+      ...errorUtil.errToObj(message)
+    });
+  }
+  jwt(options) {
+    return this._addCheck({ kind: "jwt", ...errorUtil.errToObj(options) });
+  }
+  ip(options) {
+    return this._addCheck({ kind: "ip", ...errorUtil.errToObj(options) });
+  }
+  cidr(options) {
+    return this._addCheck({ kind: "cidr", ...errorUtil.errToObj(options) });
+  }
+  datetime(options) {
+    if (typeof options === "string") {
+      return this._addCheck({
+        kind: "datetime",
+        precision: null,
+        offset: false,
+        local: false,
+        message: options
+      });
+    }
+    return this._addCheck({
+      kind: "datetime",
+      precision: typeof options?.precision === "undefined" ? null : options?.precision,
+      offset: options?.offset ?? false,
+      local: options?.local ?? false,
+      ...errorUtil.errToObj(options?.message)
+    });
+  }
+  date(message) {
+    return this._addCheck({ kind: "date", message });
+  }
+  time(options) {
+    if (typeof options === "string") {
+      return this._addCheck({
+        kind: "time",
+        precision: null,
+        message: options
+      });
+    }
+    return this._addCheck({
+      kind: "time",
+      precision: typeof options?.precision === "undefined" ? null : options?.precision,
+      ...errorUtil.errToObj(options?.message)
+    });
+  }
+  duration(message) {
+    return this._addCheck({ kind: "duration", ...errorUtil.errToObj(message) });
+  }
+  regex(regex, message) {
+    return this._addCheck({
+      kind: "regex",
+      regex,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  includes(value, options) {
+    return this._addCheck({
+      kind: "includes",
+      value,
+      position: options?.position,
+      ...errorUtil.errToObj(options?.message)
+    });
+  }
+  startsWith(value, message) {
+    return this._addCheck({
+      kind: "startsWith",
+      value,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  endsWith(value, message) {
+    return this._addCheck({
+      kind: "endsWith",
+      value,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  min(minLength, message) {
+    return this._addCheck({
+      kind: "min",
+      value: minLength,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  max(maxLength, message) {
+    return this._addCheck({
+      kind: "max",
+      value: maxLength,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  length(len, message) {
+    return this._addCheck({
+      kind: "length",
+      value: len,
+      ...errorUtil.errToObj(message)
+    });
+  }
+  /**
+   * Equivalent to `.min(1)`
+   */
+  nonempty(message) {
+    return this.min(1, errorUtil.errToObj(message));
+  }
+  trim() {
+    return new _ZodString({
+      ...this._def,
+      checks: [...this._def.checks, { kind: "trim" }]
+    });
+  }
+  toLowerCase() {
+    return new _ZodString({
+      ...this._def,
+      checks: [...this._def.checks, { kind: "toLowerCase" }]
+    });
+  }
+  toUpperCase() {
+    return new _ZodString({
+      ...this._def,
+      checks: [...this._def.checks, { kind: "toUpperCase" }]
+    });
+  }
+  get isDatetime() {
+    return !!this._def.checks.find((ch) => ch.kind === "datetime");
+  }
+  get isDate() {
+    return !!this._def.checks.find((ch) => ch.kind === "date");
+  }
+  get isTime() {
+    return !!this._def.checks.find((ch) => ch.kind === "time");
+  }
+  get isDuration() {
+    return !!this._def.checks.find((ch) => ch.kind === "duration");
+  }
+  get isEmail() {
+    return !!this._def.checks.find((ch) => ch.kind === "email");
+  }
+  get isURL() {
+    return !!this._def.checks.find((ch) => ch.kind === "url");
+  }
+  get isEmoji() {
+    return !!this._def.checks.find((ch) => ch.kind === "emoji");
+  }
+  get isUUID() {
+    return !!this._def.checks.find((ch) => ch.kind === "uuid");
+  }
+  get isNANOID() {
+    return !!this._def.checks.find((ch) => ch.kind === "nanoid");
+  }
+  get isCUID() {
+    return !!this._def.checks.find((ch) => ch.kind === "cuid");
+  }
+  get isCUID2() {
+    return !!this._def.checks.find((ch) => ch.kind === "cuid2");
+  }
+  get isULID() {
+    return !!this._def.checks.find((ch) => ch.kind === "ulid");
+  }
+  get isIP() {
+    return !!this._def.checks.find((ch) => ch.kind === "ip");
+  }
+  get isCIDR() {
+    return !!this._def.checks.find((ch) => ch.kind === "cidr");
+  }
+  get isBase64() {
+    return !!this._def.checks.find((ch) => ch.kind === "base64");
+  }
+  get isBase64url() {
+    return !!this._def.checks.find((ch) => ch.kind === "base64url");
+  }
+  get minLength() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min;
+  }
+  get maxLength() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max;
+  }
+};
+ZodString.create = (params) => {
+  return new ZodString({
+    checks: [],
+    typeName: ZodFirstPartyTypeKind.ZodString,
+    coerce: params?.coerce ?? false,
+    ...processCreateParams(params)
+  });
+};
+function floatSafeRemainder(val, step) {
+  const valDecCount = (val.toString().split(".")[1] || "").length;
+  const stepDecCount = (step.toString().split(".")[1] || "").length;
+  const decCount = valDecCount > stepDecCount ? valDecCount : stepDecCount;
+  const valInt = Number.parseInt(val.toFixed(decCount).replace(".", ""));
+  const stepInt = Number.parseInt(step.toFixed(decCount).replace(".", ""));
+  return valInt % stepInt / 10 ** decCount;
+}
+var ZodNumber = class _ZodNumber extends ZodType {
+  constructor() {
+    super(...arguments);
+    this.min = this.gte;
+    this.max = this.lte;
+    this.step = this.multipleOf;
+  }
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = Number(input.data);
+    }
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.number) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.number,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    let ctx = void 0;
+    const status = new ParseStatus();
+    for (const check of this._def.checks) {
+      if (check.kind === "int") {
+        if (!util.isInteger(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.invalid_type,
+            expected: "integer",
+            received: "float",
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "min") {
+        const tooSmall = check.inclusive ? input.data < check.value : input.data <= check.value;
+        if (tooSmall) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            minimum: check.value,
+            type: "number",
+            inclusive: check.inclusive,
+            exact: false,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "max") {
+        const tooBig = check.inclusive ? input.data > check.value : input.data >= check.value;
+        if (tooBig) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            maximum: check.value,
+            type: "number",
+            inclusive: check.inclusive,
+            exact: false,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "multipleOf") {
+        if (floatSafeRemainder(input.data, check.value) !== 0) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.not_multiple_of,
+            multipleOf: check.value,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "finite") {
+        if (!Number.isFinite(input.data)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.not_finite,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check);
+      }
+    }
+    return { status: status.value, value: input.data };
+  }
+  gte(value, message) {
+    return this.setLimit("min", value, true, errorUtil.toString(message));
+  }
+  gt(value, message) {
+    return this.setLimit("min", value, false, errorUtil.toString(message));
+  }
+  lte(value, message) {
+    return this.setLimit("max", value, true, errorUtil.toString(message));
+  }
+  lt(value, message) {
+    return this.setLimit("max", value, false, errorUtil.toString(message));
+  }
+  setLimit(kind, value, inclusive, message) {
+    return new _ZodNumber({
+      ...this._def,
+      checks: [
+        ...this._def.checks,
+        {
+          kind,
+          value,
+          inclusive,
+          message: errorUtil.toString(message)
+        }
+      ]
+    });
+  }
+  _addCheck(check) {
+    return new _ZodNumber({
+      ...this._def,
+      checks: [...this._def.checks, check]
+    });
+  }
+  int(message) {
+    return this._addCheck({
+      kind: "int",
+      message: errorUtil.toString(message)
+    });
+  }
+  positive(message) {
+    return this._addCheck({
+      kind: "min",
+      value: 0,
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  negative(message) {
+    return this._addCheck({
+      kind: "max",
+      value: 0,
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonpositive(message) {
+    return this._addCheck({
+      kind: "max",
+      value: 0,
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonnegative(message) {
+    return this._addCheck({
+      kind: "min",
+      value: 0,
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  multipleOf(value, message) {
+    return this._addCheck({
+      kind: "multipleOf",
+      value,
+      message: errorUtil.toString(message)
+    });
+  }
+  finite(message) {
+    return this._addCheck({
+      kind: "finite",
+      message: errorUtil.toString(message)
+    });
+  }
+  safe(message) {
+    return this._addCheck({
+      kind: "min",
+      inclusive: true,
+      value: Number.MIN_SAFE_INTEGER,
+      message: errorUtil.toString(message)
+    })._addCheck({
+      kind: "max",
+      inclusive: true,
+      value: Number.MAX_SAFE_INTEGER,
+      message: errorUtil.toString(message)
+    });
+  }
+  get minValue() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min;
+  }
+  get maxValue() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max;
+  }
+  get isInt() {
+    return !!this._def.checks.find((ch) => ch.kind === "int" || ch.kind === "multipleOf" && util.isInteger(ch.value));
+  }
+  get isFinite() {
+    let max = null;
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "finite" || ch.kind === "int" || ch.kind === "multipleOf") {
+        return true;
+      } else if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      } else if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return Number.isFinite(min) && Number.isFinite(max);
+  }
+};
+ZodNumber.create = (params) => {
+  return new ZodNumber({
+    checks: [],
+    typeName: ZodFirstPartyTypeKind.ZodNumber,
+    coerce: params?.coerce || false,
+    ...processCreateParams(params)
+  });
+};
+var ZodBigInt = class _ZodBigInt extends ZodType {
+  constructor() {
+    super(...arguments);
+    this.min = this.gte;
+    this.max = this.lte;
+  }
+  _parse(input) {
+    if (this._def.coerce) {
+      try {
+        input.data = BigInt(input.data);
+      } catch {
+        return this._getInvalidInput(input);
+      }
+    }
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.bigint) {
+      return this._getInvalidInput(input);
+    }
+    let ctx = void 0;
+    const status = new ParseStatus();
+    for (const check of this._def.checks) {
+      if (check.kind === "min") {
+        const tooSmall = check.inclusive ? input.data < check.value : input.data <= check.value;
+        if (tooSmall) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            type: "bigint",
+            minimum: check.value,
+            inclusive: check.inclusive,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "max") {
+        const tooBig = check.inclusive ? input.data > check.value : input.data >= check.value;
+        if (tooBig) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            type: "bigint",
+            maximum: check.value,
+            inclusive: check.inclusive,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "multipleOf") {
+        if (input.data % check.value !== BigInt(0)) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.not_multiple_of,
+            multipleOf: check.value,
+            message: check.message
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check);
+      }
+    }
+    return { status: status.value, value: input.data };
+  }
+  _getInvalidInput(input) {
+    const ctx = this._getOrReturnCtx(input);
+    addIssueToContext(ctx, {
+      code: ZodIssueCode.invalid_type,
+      expected: ZodParsedType.bigint,
+      received: ctx.parsedType
+    });
+    return INVALID;
+  }
+  gte(value, message) {
+    return this.setLimit("min", value, true, errorUtil.toString(message));
+  }
+  gt(value, message) {
+    return this.setLimit("min", value, false, errorUtil.toString(message));
+  }
+  lte(value, message) {
+    return this.setLimit("max", value, true, errorUtil.toString(message));
+  }
+  lt(value, message) {
+    return this.setLimit("max", value, false, errorUtil.toString(message));
+  }
+  setLimit(kind, value, inclusive, message) {
+    return new _ZodBigInt({
+      ...this._def,
+      checks: [
+        ...this._def.checks,
+        {
+          kind,
+          value,
+          inclusive,
+          message: errorUtil.toString(message)
+        }
+      ]
+    });
+  }
+  _addCheck(check) {
+    return new _ZodBigInt({
+      ...this._def,
+      checks: [...this._def.checks, check]
+    });
+  }
+  positive(message) {
+    return this._addCheck({
+      kind: "min",
+      value: BigInt(0),
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  negative(message) {
+    return this._addCheck({
+      kind: "max",
+      value: BigInt(0),
+      inclusive: false,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonpositive(message) {
+    return this._addCheck({
+      kind: "max",
+      value: BigInt(0),
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  nonnegative(message) {
+    return this._addCheck({
+      kind: "min",
+      value: BigInt(0),
+      inclusive: true,
+      message: errorUtil.toString(message)
+    });
+  }
+  multipleOf(value, message) {
+    return this._addCheck({
+      kind: "multipleOf",
+      value,
+      message: errorUtil.toString(message)
+    });
+  }
+  get minValue() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min;
+  }
+  get maxValue() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max;
+  }
+};
+ZodBigInt.create = (params) => {
+  return new ZodBigInt({
+    checks: [],
+    typeName: ZodFirstPartyTypeKind.ZodBigInt,
+    coerce: params?.coerce ?? false,
+    ...processCreateParams(params)
+  });
+};
+var ZodBoolean = class extends ZodType {
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = Boolean(input.data);
+    }
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.boolean) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.boolean,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodBoolean.create = (params) => {
+  return new ZodBoolean({
+    typeName: ZodFirstPartyTypeKind.ZodBoolean,
+    coerce: params?.coerce || false,
+    ...processCreateParams(params)
+  });
+};
+var ZodDate = class _ZodDate extends ZodType {
+  _parse(input) {
+    if (this._def.coerce) {
+      input.data = new Date(input.data);
+    }
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.date) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.date,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    if (Number.isNaN(input.data.getTime())) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_date
+      });
+      return INVALID;
+    }
+    const status = new ParseStatus();
+    let ctx = void 0;
+    for (const check of this._def.checks) {
+      if (check.kind === "min") {
+        if (input.data.getTime() < check.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_small,
+            message: check.message,
+            inclusive: true,
+            exact: false,
+            minimum: check.value,
+            type: "date"
+          });
+          status.dirty();
+        }
+      } else if (check.kind === "max") {
+        if (input.data.getTime() > check.value) {
+          ctx = this._getOrReturnCtx(input, ctx);
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.too_big,
+            message: check.message,
+            inclusive: true,
+            exact: false,
+            maximum: check.value,
+            type: "date"
+          });
+          status.dirty();
+        }
+      } else {
+        util.assertNever(check);
+      }
+    }
+    return {
+      status: status.value,
+      value: new Date(input.data.getTime())
+    };
+  }
+  _addCheck(check) {
+    return new _ZodDate({
+      ...this._def,
+      checks: [...this._def.checks, check]
+    });
+  }
+  min(minDate, message) {
+    return this._addCheck({
+      kind: "min",
+      value: minDate.getTime(),
+      message: errorUtil.toString(message)
+    });
+  }
+  max(maxDate, message) {
+    return this._addCheck({
+      kind: "max",
+      value: maxDate.getTime(),
+      message: errorUtil.toString(message)
+    });
+  }
+  get minDate() {
+    let min = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "min") {
+        if (min === null || ch.value > min)
+          min = ch.value;
+      }
+    }
+    return min != null ? new Date(min) : null;
+  }
+  get maxDate() {
+    let max = null;
+    for (const ch of this._def.checks) {
+      if (ch.kind === "max") {
+        if (max === null || ch.value < max)
+          max = ch.value;
+      }
+    }
+    return max != null ? new Date(max) : null;
+  }
+};
+ZodDate.create = (params) => {
+  return new ZodDate({
+    checks: [],
+    coerce: params?.coerce || false,
+    typeName: ZodFirstPartyTypeKind.ZodDate,
+    ...processCreateParams(params)
+  });
+};
+var ZodSymbol = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.symbol) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.symbol,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodSymbol.create = (params) => {
+  return new ZodSymbol({
+    typeName: ZodFirstPartyTypeKind.ZodSymbol,
+    ...processCreateParams(params)
+  });
+};
+var ZodUndefined = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.undefined) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.undefined,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodUndefined.create = (params) => {
+  return new ZodUndefined({
+    typeName: ZodFirstPartyTypeKind.ZodUndefined,
+    ...processCreateParams(params)
+  });
+};
+var ZodNull = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.null) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.null,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodNull.create = (params) => {
+  return new ZodNull({
+    typeName: ZodFirstPartyTypeKind.ZodNull,
+    ...processCreateParams(params)
+  });
+};
+var ZodAny = class extends ZodType {
+  constructor() {
+    super(...arguments);
+    this._any = true;
+  }
+  _parse(input) {
+    return OK(input.data);
+  }
+};
+ZodAny.create = (params) => {
+  return new ZodAny({
+    typeName: ZodFirstPartyTypeKind.ZodAny,
+    ...processCreateParams(params)
+  });
+};
+var ZodUnknown = class extends ZodType {
+  constructor() {
+    super(...arguments);
+    this._unknown = true;
+  }
+  _parse(input) {
+    return OK(input.data);
+  }
+};
+ZodUnknown.create = (params) => {
+  return new ZodUnknown({
+    typeName: ZodFirstPartyTypeKind.ZodUnknown,
+    ...processCreateParams(params)
+  });
+};
+var ZodNever = class extends ZodType {
+  _parse(input) {
+    const ctx = this._getOrReturnCtx(input);
+    addIssueToContext(ctx, {
+      code: ZodIssueCode.invalid_type,
+      expected: ZodParsedType.never,
+      received: ctx.parsedType
+    });
+    return INVALID;
+  }
+};
+ZodNever.create = (params) => {
+  return new ZodNever({
+    typeName: ZodFirstPartyTypeKind.ZodNever,
+    ...processCreateParams(params)
+  });
+};
+var ZodVoid = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.undefined) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.void,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+};
+ZodVoid.create = (params) => {
+  return new ZodVoid({
+    typeName: ZodFirstPartyTypeKind.ZodVoid,
+    ...processCreateParams(params)
+  });
+};
+var ZodArray = class _ZodArray extends ZodType {
+  _parse(input) {
+    const { ctx, status } = this._processInputParams(input);
+    const def = this._def;
+    if (ctx.parsedType !== ZodParsedType.array) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.array,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    if (def.exactLength !== null) {
+      const tooBig = ctx.data.length > def.exactLength.value;
+      const tooSmall = ctx.data.length < def.exactLength.value;
+      if (tooBig || tooSmall) {
+        addIssueToContext(ctx, {
+          code: tooBig ? ZodIssueCode.too_big : ZodIssueCode.too_small,
+          minimum: tooSmall ? def.exactLength.value : void 0,
+          maximum: tooBig ? def.exactLength.value : void 0,
+          type: "array",
+          inclusive: true,
+          exact: true,
+          message: def.exactLength.message
+        });
+        status.dirty();
+      }
+    }
+    if (def.minLength !== null) {
+      if (ctx.data.length < def.minLength.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_small,
+          minimum: def.minLength.value,
+          type: "array",
+          inclusive: true,
+          exact: false,
+          message: def.minLength.message
+        });
+        status.dirty();
+      }
+    }
+    if (def.maxLength !== null) {
+      if (ctx.data.length > def.maxLength.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_big,
+          maximum: def.maxLength.value,
+          type: "array",
+          inclusive: true,
+          exact: false,
+          message: def.maxLength.message
+        });
+        status.dirty();
+      }
+    }
+    if (ctx.common.async) {
+      return Promise.all([...ctx.data].map((item, i) => {
+        return def.type._parseAsync(new ParseInputLazyPath(ctx, item, ctx.path, i));
+      })).then((result2) => {
+        return ParseStatus.mergeArray(status, result2);
+      });
+    }
+    const result = [...ctx.data].map((item, i) => {
+      return def.type._parseSync(new ParseInputLazyPath(ctx, item, ctx.path, i));
+    });
+    return ParseStatus.mergeArray(status, result);
+  }
+  get element() {
+    return this._def.type;
+  }
+  min(minLength, message) {
+    return new _ZodArray({
+      ...this._def,
+      minLength: { value: minLength, message: errorUtil.toString(message) }
+    });
+  }
+  max(maxLength, message) {
+    return new _ZodArray({
+      ...this._def,
+      maxLength: { value: maxLength, message: errorUtil.toString(message) }
+    });
+  }
+  length(len, message) {
+    return new _ZodArray({
+      ...this._def,
+      exactLength: { value: len, message: errorUtil.toString(message) }
+    });
+  }
+  nonempty(message) {
+    return this.min(1, message);
+  }
+};
+ZodArray.create = (schema, params) => {
+  return new ZodArray({
+    type: schema,
+    minLength: null,
+    maxLength: null,
+    exactLength: null,
+    typeName: ZodFirstPartyTypeKind.ZodArray,
+    ...processCreateParams(params)
+  });
+};
+function deepPartialify(schema) {
+  if (schema instanceof ZodObject) {
+    const newShape = {};
+    for (const key in schema.shape) {
+      const fieldSchema = schema.shape[key];
+      newShape[key] = ZodOptional.create(deepPartialify(fieldSchema));
+    }
+    return new ZodObject({
+      ...schema._def,
+      shape: () => newShape
+    });
+  } else if (schema instanceof ZodArray) {
+    return new ZodArray({
+      ...schema._def,
+      type: deepPartialify(schema.element)
+    });
+  } else if (schema instanceof ZodOptional) {
+    return ZodOptional.create(deepPartialify(schema.unwrap()));
+  } else if (schema instanceof ZodNullable) {
+    return ZodNullable.create(deepPartialify(schema.unwrap()));
+  } else if (schema instanceof ZodTuple) {
+    return ZodTuple.create(schema.items.map((item) => deepPartialify(item)));
+  } else {
+    return schema;
+  }
+}
+var ZodObject = class _ZodObject extends ZodType {
+  constructor() {
+    super(...arguments);
+    this._cached = null;
+    this.nonstrict = this.passthrough;
+    this.augment = this.extend;
+  }
+  _getCached() {
+    if (this._cached !== null)
+      return this._cached;
+    const shape = this._def.shape();
+    const keys = util.objectKeys(shape);
+    this._cached = { shape, keys };
+    return this._cached;
+  }
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.object) {
+      const ctx2 = this._getOrReturnCtx(input);
+      addIssueToContext(ctx2, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.object,
+        received: ctx2.parsedType
+      });
+      return INVALID;
+    }
+    const { status, ctx } = this._processInputParams(input);
+    const { shape, keys: shapeKeys } = this._getCached();
+    const extraKeys = [];
+    if (!(this._def.catchall instanceof ZodNever && this._def.unknownKeys === "strip")) {
+      for (const key in ctx.data) {
+        if (!shapeKeys.includes(key)) {
+          extraKeys.push(key);
+        }
+      }
+    }
+    const pairs = [];
+    for (const key of shapeKeys) {
+      const keyValidator = shape[key];
+      const value = ctx.data[key];
+      pairs.push({
+        key: { status: "valid", value: key },
+        value: keyValidator._parse(new ParseInputLazyPath(ctx, value, ctx.path, key)),
+        alwaysSet: key in ctx.data
+      });
+    }
+    if (this._def.catchall instanceof ZodNever) {
+      const unknownKeys = this._def.unknownKeys;
+      if (unknownKeys === "passthrough") {
+        for (const key of extraKeys) {
+          pairs.push({
+            key: { status: "valid", value: key },
+            value: { status: "valid", value: ctx.data[key] }
+          });
+        }
+      } else if (unknownKeys === "strict") {
+        if (extraKeys.length > 0) {
+          addIssueToContext(ctx, {
+            code: ZodIssueCode.unrecognized_keys,
+            keys: extraKeys
+          });
+          status.dirty();
+        }
+      } else if (unknownKeys === "strip") {
+      } else {
+        throw new Error(`Internal ZodObject error: invalid unknownKeys value.`);
+      }
+    } else {
+      const catchall = this._def.catchall;
+      for (const key of extraKeys) {
+        const value = ctx.data[key];
+        pairs.push({
+          key: { status: "valid", value: key },
+          value: catchall._parse(
+            new ParseInputLazyPath(ctx, value, ctx.path, key)
+            //, ctx.child(key), value, getParsedType(value)
+          ),
+          alwaysSet: key in ctx.data
+        });
+      }
+    }
+    if (ctx.common.async) {
+      return Promise.resolve().then(async () => {
+        const syncPairs = [];
+        for (const pair of pairs) {
+          const key = await pair.key;
+          const value = await pair.value;
+          syncPairs.push({
+            key,
+            value,
+            alwaysSet: pair.alwaysSet
+          });
+        }
+        return syncPairs;
+      }).then((syncPairs) => {
+        return ParseStatus.mergeObjectSync(status, syncPairs);
+      });
+    } else {
+      return ParseStatus.mergeObjectSync(status, pairs);
+    }
+  }
+  get shape() {
+    return this._def.shape();
+  }
+  strict(message) {
+    errorUtil.errToObj;
+    return new _ZodObject({
+      ...this._def,
+      unknownKeys: "strict",
+      ...message !== void 0 ? {
+        errorMap: (issue, ctx) => {
+          const defaultError = this._def.errorMap?.(issue, ctx).message ?? ctx.defaultError;
+          if (issue.code === "unrecognized_keys")
+            return {
+              message: errorUtil.errToObj(message).message ?? defaultError
+            };
+          return {
+            message: defaultError
+          };
+        }
+      } : {}
+    });
+  }
+  strip() {
+    return new _ZodObject({
+      ...this._def,
+      unknownKeys: "strip"
+    });
+  }
+  passthrough() {
+    return new _ZodObject({
+      ...this._def,
+      unknownKeys: "passthrough"
+    });
+  }
+  // const AugmentFactory =
+  //   <Def extends ZodObjectDef>(def: Def) =>
+  //   <Augmentation extends ZodRawShape>(
+  //     augmentation: Augmentation
+  //   ): ZodObject<
+  //     extendShape<ReturnType<Def["shape"]>, Augmentation>,
+  //     Def["unknownKeys"],
+  //     Def["catchall"]
+  //   > => {
+  //     return new ZodObject({
+  //       ...def,
+  //       shape: () => ({
+  //         ...def.shape(),
+  //         ...augmentation,
+  //       }),
+  //     }) as any;
+  //   };
+  extend(augmentation) {
+    return new _ZodObject({
+      ...this._def,
+      shape: () => ({
+        ...this._def.shape(),
+        ...augmentation
+      })
+    });
+  }
+  /**
+   * Prior to zod@1.0.12 there was a bug in the
+   * inferred type of merged objects. Please
+   * upgrade if you are experiencing issues.
+   */
+  merge(merging) {
+    const merged = new _ZodObject({
+      unknownKeys: merging._def.unknownKeys,
+      catchall: merging._def.catchall,
+      shape: () => ({
+        ...this._def.shape(),
+        ...merging._def.shape()
+      }),
+      typeName: ZodFirstPartyTypeKind.ZodObject
+    });
+    return merged;
+  }
+  // merge<
+  //   Incoming extends AnyZodObject,
+  //   Augmentation extends Incoming["shape"],
+  //   NewOutput extends {
+  //     [k in keyof Augmentation | keyof Output]: k extends keyof Augmentation
+  //       ? Augmentation[k]["_output"]
+  //       : k extends keyof Output
+  //       ? Output[k]
+  //       : never;
+  //   },
+  //   NewInput extends {
+  //     [k in keyof Augmentation | keyof Input]: k extends keyof Augmentation
+  //       ? Augmentation[k]["_input"]
+  //       : k extends keyof Input
+  //       ? Input[k]
+  //       : never;
+  //   }
+  // >(
+  //   merging: Incoming
+  // ): ZodObject<
+  //   extendShape<T, ReturnType<Incoming["_def"]["shape"]>>,
+  //   Incoming["_def"]["unknownKeys"],
+  //   Incoming["_def"]["catchall"],
+  //   NewOutput,
+  //   NewInput
+  // > {
+  //   const merged: any = new ZodObject({
+  //     unknownKeys: merging._def.unknownKeys,
+  //     catchall: merging._def.catchall,
+  //     shape: () =>
+  //       objectUtil.mergeShapes(this._def.shape(), merging._def.shape()),
+  //     typeName: ZodFirstPartyTypeKind.ZodObject,
+  //   }) as any;
+  //   return merged;
+  // }
+  setKey(key, schema) {
+    return this.augment({ [key]: schema });
+  }
+  // merge<Incoming extends AnyZodObject>(
+  //   merging: Incoming
+  // ): //ZodObject<T & Incoming["_shape"], UnknownKeys, Catchall> = (merging) => {
+  // ZodObject<
+  //   extendShape<T, ReturnType<Incoming["_def"]["shape"]>>,
+  //   Incoming["_def"]["unknownKeys"],
+  //   Incoming["_def"]["catchall"]
+  // > {
+  //   // const mergedShape = objectUtil.mergeShapes(
+  //   //   this._def.shape(),
+  //   //   merging._def.shape()
+  //   // );
+  //   const merged: any = new ZodObject({
+  //     unknownKeys: merging._def.unknownKeys,
+  //     catchall: merging._def.catchall,
+  //     shape: () =>
+  //       objectUtil.mergeShapes(this._def.shape(), merging._def.shape()),
+  //     typeName: ZodFirstPartyTypeKind.ZodObject,
+  //   }) as any;
+  //   return merged;
+  // }
+  catchall(index) {
+    return new _ZodObject({
+      ...this._def,
+      catchall: index
+    });
+  }
+  pick(mask) {
+    const shape = {};
+    for (const key of util.objectKeys(mask)) {
+      if (mask[key] && this.shape[key]) {
+        shape[key] = this.shape[key];
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => shape
+    });
+  }
+  omit(mask) {
+    const shape = {};
+    for (const key of util.objectKeys(this.shape)) {
+      if (!mask[key]) {
+        shape[key] = this.shape[key];
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => shape
+    });
+  }
+  /**
+   * @deprecated
+   */
+  deepPartial() {
+    return deepPartialify(this);
+  }
+  partial(mask) {
+    const newShape = {};
+    for (const key of util.objectKeys(this.shape)) {
+      const fieldSchema = this.shape[key];
+      if (mask && !mask[key]) {
+        newShape[key] = fieldSchema;
+      } else {
+        newShape[key] = fieldSchema.optional();
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => newShape
+    });
+  }
+  required(mask) {
+    const newShape = {};
+    for (const key of util.objectKeys(this.shape)) {
+      if (mask && !mask[key]) {
+        newShape[key] = this.shape[key];
+      } else {
+        const fieldSchema = this.shape[key];
+        let newField = fieldSchema;
+        while (newField instanceof ZodOptional) {
+          newField = newField._def.innerType;
+        }
+        newShape[key] = newField;
+      }
+    }
+    return new _ZodObject({
+      ...this._def,
+      shape: () => newShape
+    });
+  }
+  keyof() {
+    return createZodEnum(util.objectKeys(this.shape));
+  }
+};
+ZodObject.create = (shape, params) => {
+  return new ZodObject({
+    shape: () => shape,
+    unknownKeys: "strip",
+    catchall: ZodNever.create(),
+    typeName: ZodFirstPartyTypeKind.ZodObject,
+    ...processCreateParams(params)
+  });
+};
+ZodObject.strictCreate = (shape, params) => {
+  return new ZodObject({
+    shape: () => shape,
+    unknownKeys: "strict",
+    catchall: ZodNever.create(),
+    typeName: ZodFirstPartyTypeKind.ZodObject,
+    ...processCreateParams(params)
+  });
+};
+ZodObject.lazycreate = (shape, params) => {
+  return new ZodObject({
+    shape,
+    unknownKeys: "strip",
+    catchall: ZodNever.create(),
+    typeName: ZodFirstPartyTypeKind.ZodObject,
+    ...processCreateParams(params)
+  });
+};
+var ZodUnion = class extends ZodType {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const options = this._def.options;
+    function handleResults(results) {
+      for (const result of results) {
+        if (result.result.status === "valid") {
+          return result.result;
+        }
+      }
+      for (const result of results) {
+        if (result.result.status === "dirty") {
+          ctx.common.issues.push(...result.ctx.common.issues);
+          return result.result;
+        }
+      }
+      const unionErrors = results.map((result) => new ZodError(result.ctx.common.issues));
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_union,
+        unionErrors
+      });
+      return INVALID;
+    }
+    if (ctx.common.async) {
+      return Promise.all(options.map(async (option) => {
+        const childCtx = {
+          ...ctx,
+          common: {
+            ...ctx.common,
+            issues: []
+          },
+          parent: null
+        };
+        return {
+          result: await option._parseAsync({
+            data: ctx.data,
+            path: ctx.path,
+            parent: childCtx
+          }),
+          ctx: childCtx
+        };
+      })).then(handleResults);
+    } else {
+      let dirty = void 0;
+      const issues = [];
+      for (const option of options) {
+        const childCtx = {
+          ...ctx,
+          common: {
+            ...ctx.common,
+            issues: []
+          },
+          parent: null
+        };
+        const result = option._parseSync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: childCtx
+        });
+        if (result.status === "valid") {
+          return result;
+        } else if (result.status === "dirty" && !dirty) {
+          dirty = { result, ctx: childCtx };
+        }
+        if (childCtx.common.issues.length) {
+          issues.push(childCtx.common.issues);
+        }
+      }
+      if (dirty) {
+        ctx.common.issues.push(...dirty.ctx.common.issues);
+        return dirty.result;
+      }
+      const unionErrors = issues.map((issues2) => new ZodError(issues2));
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_union,
+        unionErrors
+      });
+      return INVALID;
+    }
+  }
+  get options() {
+    return this._def.options;
+  }
+};
+ZodUnion.create = (types, params) => {
+  return new ZodUnion({
+    options: types,
+    typeName: ZodFirstPartyTypeKind.ZodUnion,
+    ...processCreateParams(params)
+  });
+};
+var getDiscriminator = (type) => {
+  if (type instanceof ZodLazy) {
+    return getDiscriminator(type.schema);
+  } else if (type instanceof ZodEffects) {
+    return getDiscriminator(type.innerType());
+  } else if (type instanceof ZodLiteral) {
+    return [type.value];
+  } else if (type instanceof ZodEnum) {
+    return type.options;
+  } else if (type instanceof ZodNativeEnum) {
+    return util.objectValues(type.enum);
+  } else if (type instanceof ZodDefault) {
+    return getDiscriminator(type._def.innerType);
+  } else if (type instanceof ZodUndefined) {
+    return [void 0];
+  } else if (type instanceof ZodNull) {
+    return [null];
+  } else if (type instanceof ZodOptional) {
+    return [void 0, ...getDiscriminator(type.unwrap())];
+  } else if (type instanceof ZodNullable) {
+    return [null, ...getDiscriminator(type.unwrap())];
+  } else if (type instanceof ZodBranded) {
+    return getDiscriminator(type.unwrap());
+  } else if (type instanceof ZodReadonly) {
+    return getDiscriminator(type.unwrap());
+  } else if (type instanceof ZodCatch) {
+    return getDiscriminator(type._def.innerType);
+  } else {
+    return [];
+  }
+};
+var ZodDiscriminatedUnion = class _ZodDiscriminatedUnion extends ZodType {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.object) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.object,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const discriminator = this.discriminator;
+    const discriminatorValue = ctx.data[discriminator];
+    const option = this.optionsMap.get(discriminatorValue);
+    if (!option) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_union_discriminator,
+        options: Array.from(this.optionsMap.keys()),
+        path: [discriminator]
+      });
+      return INVALID;
+    }
+    if (ctx.common.async) {
+      return option._parseAsync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      });
+    } else {
+      return option._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      });
+    }
+  }
+  get discriminator() {
+    return this._def.discriminator;
+  }
+  get options() {
+    return this._def.options;
+  }
+  get optionsMap() {
+    return this._def.optionsMap;
+  }
+  /**
+   * The constructor of the discriminated union schema. Its behaviour is very similar to that of the normal z.union() constructor.
+   * However, it only allows a union of objects, all of which need to share a discriminator property. This property must
+   * have a different value for each object in the union.
+   * @param discriminator the name of the discriminator property
+   * @param types an array of object schemas
+   * @param params
+   */
+  static create(discriminator, options, params) {
+    const optionsMap = /* @__PURE__ */ new Map();
+    for (const type of options) {
+      const discriminatorValues = getDiscriminator(type.shape[discriminator]);
+      if (!discriminatorValues.length) {
+        throw new Error(`A discriminator value for key \`${discriminator}\` could not be extracted from all schema options`);
+      }
+      for (const value of discriminatorValues) {
+        if (optionsMap.has(value)) {
+          throw new Error(`Discriminator property ${String(discriminator)} has duplicate value ${String(value)}`);
+        }
+        optionsMap.set(value, type);
+      }
+    }
+    return new _ZodDiscriminatedUnion({
+      typeName: ZodFirstPartyTypeKind.ZodDiscriminatedUnion,
+      discriminator,
+      options,
+      optionsMap,
+      ...processCreateParams(params)
+    });
+  }
+};
+function mergeValues(a, b) {
+  const aType = getParsedType(a);
+  const bType = getParsedType(b);
+  if (a === b) {
+    return { valid: true, data: a };
+  } else if (aType === ZodParsedType.object && bType === ZodParsedType.object) {
+    const bKeys = util.objectKeys(b);
+    const sharedKeys = util.objectKeys(a).filter((key) => bKeys.indexOf(key) !== -1);
+    const newObj = { ...a, ...b };
+    for (const key of sharedKeys) {
+      const sharedValue = mergeValues(a[key], b[key]);
+      if (!sharedValue.valid) {
+        return { valid: false };
+      }
+      newObj[key] = sharedValue.data;
+    }
+    return { valid: true, data: newObj };
+  } else if (aType === ZodParsedType.array && bType === ZodParsedType.array) {
+    if (a.length !== b.length) {
+      return { valid: false };
+    }
+    const newArray = [];
+    for (let index = 0; index < a.length; index++) {
+      const itemA = a[index];
+      const itemB = b[index];
+      const sharedValue = mergeValues(itemA, itemB);
+      if (!sharedValue.valid) {
+        return { valid: false };
+      }
+      newArray.push(sharedValue.data);
+    }
+    return { valid: true, data: newArray };
+  } else if (aType === ZodParsedType.date && bType === ZodParsedType.date && +a === +b) {
+    return { valid: true, data: a };
+  } else {
+    return { valid: false };
+  }
+}
+var ZodIntersection = class extends ZodType {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    const handleParsed = (parsedLeft, parsedRight) => {
+      if (isAborted(parsedLeft) || isAborted(parsedRight)) {
+        return INVALID;
+      }
+      const merged = mergeValues(parsedLeft.value, parsedRight.value);
+      if (!merged.valid) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.invalid_intersection_types
+        });
+        return INVALID;
+      }
+      if (isDirty(parsedLeft) || isDirty(parsedRight)) {
+        status.dirty();
+      }
+      return { status: status.value, value: merged.data };
+    };
+    if (ctx.common.async) {
+      return Promise.all([
+        this._def.left._parseAsync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        }),
+        this._def.right._parseAsync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        })
+      ]).then(([left, right]) => handleParsed(left, right));
+    } else {
+      return handleParsed(this._def.left._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      }), this._def.right._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      }));
+    }
+  }
+};
+ZodIntersection.create = (left, right, params) => {
+  return new ZodIntersection({
+    left,
+    right,
+    typeName: ZodFirstPartyTypeKind.ZodIntersection,
+    ...processCreateParams(params)
+  });
+};
+var ZodTuple = class _ZodTuple extends ZodType {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.array) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.array,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    if (ctx.data.length < this._def.items.length) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.too_small,
+        minimum: this._def.items.length,
+        inclusive: true,
+        exact: false,
+        type: "array"
+      });
+      return INVALID;
+    }
+    const rest = this._def.rest;
+    if (!rest && ctx.data.length > this._def.items.length) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.too_big,
+        maximum: this._def.items.length,
+        inclusive: true,
+        exact: false,
+        type: "array"
+      });
+      status.dirty();
+    }
+    const items = [...ctx.data].map((item, itemIndex) => {
+      const schema = this._def.items[itemIndex] || this._def.rest;
+      if (!schema)
+        return null;
+      return schema._parse(new ParseInputLazyPath(ctx, item, ctx.path, itemIndex));
+    }).filter((x) => !!x);
+    if (ctx.common.async) {
+      return Promise.all(items).then((results) => {
+        return ParseStatus.mergeArray(status, results);
+      });
+    } else {
+      return ParseStatus.mergeArray(status, items);
+    }
+  }
+  get items() {
+    return this._def.items;
+  }
+  rest(rest) {
+    return new _ZodTuple({
+      ...this._def,
+      rest
+    });
+  }
+};
+ZodTuple.create = (schemas, params) => {
+  if (!Array.isArray(schemas)) {
+    throw new Error("You must pass an array of schemas to z.tuple([ ... ])");
+  }
+  return new ZodTuple({
+    items: schemas,
+    typeName: ZodFirstPartyTypeKind.ZodTuple,
+    rest: null,
+    ...processCreateParams(params)
+  });
+};
+var ZodRecord = class _ZodRecord extends ZodType {
+  get keySchema() {
+    return this._def.keyType;
+  }
+  get valueSchema() {
+    return this._def.valueType;
+  }
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.object) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.object,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const pairs = [];
+    const keyType = this._def.keyType;
+    const valueType = this._def.valueType;
+    for (const key in ctx.data) {
+      pairs.push({
+        key: keyType._parse(new ParseInputLazyPath(ctx, key, ctx.path, key)),
+        value: valueType._parse(new ParseInputLazyPath(ctx, ctx.data[key], ctx.path, key)),
+        alwaysSet: key in ctx.data
+      });
+    }
+    if (ctx.common.async) {
+      return ParseStatus.mergeObjectAsync(status, pairs);
+    } else {
+      return ParseStatus.mergeObjectSync(status, pairs);
+    }
+  }
+  get element() {
+    return this._def.valueType;
+  }
+  static create(first, second, third) {
+    if (second instanceof ZodType) {
+      return new _ZodRecord({
+        keyType: first,
+        valueType: second,
+        typeName: ZodFirstPartyTypeKind.ZodRecord,
+        ...processCreateParams(third)
+      });
+    }
+    return new _ZodRecord({
+      keyType: ZodString.create(),
+      valueType: first,
+      typeName: ZodFirstPartyTypeKind.ZodRecord,
+      ...processCreateParams(second)
+    });
+  }
+};
+var ZodMap = class extends ZodType {
+  get keySchema() {
+    return this._def.keyType;
+  }
+  get valueSchema() {
+    return this._def.valueType;
+  }
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.map) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.map,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const keyType = this._def.keyType;
+    const valueType = this._def.valueType;
+    const pairs = [...ctx.data.entries()].map(([key, value], index) => {
+      return {
+        key: keyType._parse(new ParseInputLazyPath(ctx, key, ctx.path, [index, "key"])),
+        value: valueType._parse(new ParseInputLazyPath(ctx, value, ctx.path, [index, "value"]))
+      };
+    });
+    if (ctx.common.async) {
+      const finalMap = /* @__PURE__ */ new Map();
+      return Promise.resolve().then(async () => {
+        for (const pair of pairs) {
+          const key = await pair.key;
+          const value = await pair.value;
+          if (key.status === "aborted" || value.status === "aborted") {
+            return INVALID;
+          }
+          if (key.status === "dirty" || value.status === "dirty") {
+            status.dirty();
+          }
+          finalMap.set(key.value, value.value);
+        }
+        return { status: status.value, value: finalMap };
+      });
+    } else {
+      const finalMap = /* @__PURE__ */ new Map();
+      for (const pair of pairs) {
+        const key = pair.key;
+        const value = pair.value;
+        if (key.status === "aborted" || value.status === "aborted") {
+          return INVALID;
+        }
+        if (key.status === "dirty" || value.status === "dirty") {
+          status.dirty();
+        }
+        finalMap.set(key.value, value.value);
+      }
+      return { status: status.value, value: finalMap };
+    }
+  }
+};
+ZodMap.create = (keyType, valueType, params) => {
+  return new ZodMap({
+    valueType,
+    keyType,
+    typeName: ZodFirstPartyTypeKind.ZodMap,
+    ...processCreateParams(params)
+  });
+};
+var ZodSet = class _ZodSet extends ZodType {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.set) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.set,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const def = this._def;
+    if (def.minSize !== null) {
+      if (ctx.data.size < def.minSize.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_small,
+          minimum: def.minSize.value,
+          type: "set",
+          inclusive: true,
+          exact: false,
+          message: def.minSize.message
+        });
+        status.dirty();
+      }
+    }
+    if (def.maxSize !== null) {
+      if (ctx.data.size > def.maxSize.value) {
+        addIssueToContext(ctx, {
+          code: ZodIssueCode.too_big,
+          maximum: def.maxSize.value,
+          type: "set",
+          inclusive: true,
+          exact: false,
+          message: def.maxSize.message
+        });
+        status.dirty();
+      }
+    }
+    const valueType = this._def.valueType;
+    function finalizeSet(elements2) {
+      const parsedSet = /* @__PURE__ */ new Set();
+      for (const element of elements2) {
+        if (element.status === "aborted")
+          return INVALID;
+        if (element.status === "dirty")
+          status.dirty();
+        parsedSet.add(element.value);
+      }
+      return { status: status.value, value: parsedSet };
+    }
+    const elements = [...ctx.data.values()].map((item, i) => valueType._parse(new ParseInputLazyPath(ctx, item, ctx.path, i)));
+    if (ctx.common.async) {
+      return Promise.all(elements).then((elements2) => finalizeSet(elements2));
+    } else {
+      return finalizeSet(elements);
+    }
+  }
+  min(minSize, message) {
+    return new _ZodSet({
+      ...this._def,
+      minSize: { value: minSize, message: errorUtil.toString(message) }
+    });
+  }
+  max(maxSize, message) {
+    return new _ZodSet({
+      ...this._def,
+      maxSize: { value: maxSize, message: errorUtil.toString(message) }
+    });
+  }
+  size(size, message) {
+    return this.min(size, message).max(size, message);
+  }
+  nonempty(message) {
+    return this.min(1, message);
+  }
+};
+ZodSet.create = (valueType, params) => {
+  return new ZodSet({
+    valueType,
+    minSize: null,
+    maxSize: null,
+    typeName: ZodFirstPartyTypeKind.ZodSet,
+    ...processCreateParams(params)
+  });
+};
+var ZodFunction = class _ZodFunction extends ZodType {
+  constructor() {
+    super(...arguments);
+    this.validate = this.implement;
+  }
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.function) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.function,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    function makeArgsIssue(args, error) {
+      return makeIssue({
+        data: args,
+        path: ctx.path,
+        errorMaps: [ctx.common.contextualErrorMap, ctx.schemaErrorMap, getErrorMap(), en_default].filter((x) => !!x),
+        issueData: {
+          code: ZodIssueCode.invalid_arguments,
+          argumentsError: error
+        }
+      });
+    }
+    function makeReturnsIssue(returns, error) {
+      return makeIssue({
+        data: returns,
+        path: ctx.path,
+        errorMaps: [ctx.common.contextualErrorMap, ctx.schemaErrorMap, getErrorMap(), en_default].filter((x) => !!x),
+        issueData: {
+          code: ZodIssueCode.invalid_return_type,
+          returnTypeError: error
+        }
+      });
+    }
+    const params = { errorMap: ctx.common.contextualErrorMap };
+    const fn = ctx.data;
+    if (this._def.returns instanceof ZodPromise) {
+      const me = this;
+      return OK(async function(...args) {
+        const error = new ZodError([]);
+        const parsedArgs = await me._def.args.parseAsync(args, params).catch((e) => {
+          error.addIssue(makeArgsIssue(args, e));
+          throw error;
+        });
+        const result = await Reflect.apply(fn, this, parsedArgs);
+        const parsedReturns = await me._def.returns._def.type.parseAsync(result, params).catch((e) => {
+          error.addIssue(makeReturnsIssue(result, e));
+          throw error;
+        });
+        return parsedReturns;
+      });
+    } else {
+      const me = this;
+      return OK(function(...args) {
+        const parsedArgs = me._def.args.safeParse(args, params);
+        if (!parsedArgs.success) {
+          throw new ZodError([makeArgsIssue(args, parsedArgs.error)]);
+        }
+        const result = Reflect.apply(fn, this, parsedArgs.data);
+        const parsedReturns = me._def.returns.safeParse(result, params);
+        if (!parsedReturns.success) {
+          throw new ZodError([makeReturnsIssue(result, parsedReturns.error)]);
+        }
+        return parsedReturns.data;
+      });
+    }
+  }
+  parameters() {
+    return this._def.args;
+  }
+  returnType() {
+    return this._def.returns;
+  }
+  args(...items) {
+    return new _ZodFunction({
+      ...this._def,
+      args: ZodTuple.create(items).rest(ZodUnknown.create())
+    });
+  }
+  returns(returnType) {
+    return new _ZodFunction({
+      ...this._def,
+      returns: returnType
+    });
+  }
+  implement(func) {
+    const validatedFunc = this.parse(func);
+    return validatedFunc;
+  }
+  strictImplement(func) {
+    const validatedFunc = this.parse(func);
+    return validatedFunc;
+  }
+  static create(args, returns, params) {
+    return new _ZodFunction({
+      args: args ? args : ZodTuple.create([]).rest(ZodUnknown.create()),
+      returns: returns || ZodUnknown.create(),
+      typeName: ZodFirstPartyTypeKind.ZodFunction,
+      ...processCreateParams(params)
+    });
+  }
+};
+var ZodLazy = class extends ZodType {
+  get schema() {
+    return this._def.getter();
+  }
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const lazySchema = this._def.getter();
+    return lazySchema._parse({ data: ctx.data, path: ctx.path, parent: ctx });
+  }
+};
+ZodLazy.create = (getter, params) => {
+  return new ZodLazy({
+    getter,
+    typeName: ZodFirstPartyTypeKind.ZodLazy,
+    ...processCreateParams(params)
+  });
+};
+var ZodLiteral = class extends ZodType {
+  _parse(input) {
+    if (input.data !== this._def.value) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        received: ctx.data,
+        code: ZodIssueCode.invalid_literal,
+        expected: this._def.value
+      });
+      return INVALID;
+    }
+    return { status: "valid", value: input.data };
+  }
+  get value() {
+    return this._def.value;
+  }
+};
+ZodLiteral.create = (value, params) => {
+  return new ZodLiteral({
+    value,
+    typeName: ZodFirstPartyTypeKind.ZodLiteral,
+    ...processCreateParams(params)
+  });
+};
+function createZodEnum(values, params) {
+  return new ZodEnum({
+    values,
+    typeName: ZodFirstPartyTypeKind.ZodEnum,
+    ...processCreateParams(params)
+  });
+}
+var ZodEnum = class _ZodEnum extends ZodType {
+  _parse(input) {
+    if (typeof input.data !== "string") {
+      const ctx = this._getOrReturnCtx(input);
+      const expectedValues = this._def.values;
+      addIssueToContext(ctx, {
+        expected: util.joinValues(expectedValues),
+        received: ctx.parsedType,
+        code: ZodIssueCode.invalid_type
+      });
+      return INVALID;
+    }
+    if (!this._cache) {
+      this._cache = new Set(this._def.values);
+    }
+    if (!this._cache.has(input.data)) {
+      const ctx = this._getOrReturnCtx(input);
+      const expectedValues = this._def.values;
+      addIssueToContext(ctx, {
+        received: ctx.data,
+        code: ZodIssueCode.invalid_enum_value,
+        options: expectedValues
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+  get options() {
+    return this._def.values;
+  }
+  get enum() {
+    const enumValues = {};
+    for (const val of this._def.values) {
+      enumValues[val] = val;
+    }
+    return enumValues;
+  }
+  get Values() {
+    const enumValues = {};
+    for (const val of this._def.values) {
+      enumValues[val] = val;
+    }
+    return enumValues;
+  }
+  get Enum() {
+    const enumValues = {};
+    for (const val of this._def.values) {
+      enumValues[val] = val;
+    }
+    return enumValues;
+  }
+  extract(values, newDef = this._def) {
+    return _ZodEnum.create(values, {
+      ...this._def,
+      ...newDef
+    });
+  }
+  exclude(values, newDef = this._def) {
+    return _ZodEnum.create(this.options.filter((opt) => !values.includes(opt)), {
+      ...this._def,
+      ...newDef
+    });
+  }
+};
+ZodEnum.create = createZodEnum;
+var ZodNativeEnum = class extends ZodType {
+  _parse(input) {
+    const nativeEnumValues = util.getValidEnumValues(this._def.values);
+    const ctx = this._getOrReturnCtx(input);
+    if (ctx.parsedType !== ZodParsedType.string && ctx.parsedType !== ZodParsedType.number) {
+      const expectedValues = util.objectValues(nativeEnumValues);
+      addIssueToContext(ctx, {
+        expected: util.joinValues(expectedValues),
+        received: ctx.parsedType,
+        code: ZodIssueCode.invalid_type
+      });
+      return INVALID;
+    }
+    if (!this._cache) {
+      this._cache = new Set(util.getValidEnumValues(this._def.values));
+    }
+    if (!this._cache.has(input.data)) {
+      const expectedValues = util.objectValues(nativeEnumValues);
+      addIssueToContext(ctx, {
+        received: ctx.data,
+        code: ZodIssueCode.invalid_enum_value,
+        options: expectedValues
+      });
+      return INVALID;
+    }
+    return OK(input.data);
+  }
+  get enum() {
+    return this._def.values;
+  }
+};
+ZodNativeEnum.create = (values, params) => {
+  return new ZodNativeEnum({
+    values,
+    typeName: ZodFirstPartyTypeKind.ZodNativeEnum,
+    ...processCreateParams(params)
+  });
+};
+var ZodPromise = class extends ZodType {
+  unwrap() {
+    return this._def.type;
+  }
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    if (ctx.parsedType !== ZodParsedType.promise && ctx.common.async === false) {
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.promise,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    const promisified = ctx.parsedType === ZodParsedType.promise ? ctx.data : Promise.resolve(ctx.data);
+    return OK(promisified.then((data) => {
+      return this._def.type.parseAsync(data, {
+        path: ctx.path,
+        errorMap: ctx.common.contextualErrorMap
+      });
+    }));
+  }
+};
+ZodPromise.create = (schema, params) => {
+  return new ZodPromise({
+    type: schema,
+    typeName: ZodFirstPartyTypeKind.ZodPromise,
+    ...processCreateParams(params)
+  });
+};
+var ZodEffects = class extends ZodType {
+  innerType() {
+    return this._def.schema;
+  }
+  sourceType() {
+    return this._def.schema._def.typeName === ZodFirstPartyTypeKind.ZodEffects ? this._def.schema.sourceType() : this._def.schema;
+  }
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    const effect = this._def.effect || null;
+    const checkCtx = {
+      addIssue: (arg) => {
+        addIssueToContext(ctx, arg);
+        if (arg.fatal) {
+          status.abort();
+        } else {
+          status.dirty();
+        }
+      },
+      get path() {
+        return ctx.path;
+      }
+    };
+    checkCtx.addIssue = checkCtx.addIssue.bind(checkCtx);
+    if (effect.type === "preprocess") {
+      const processed = effect.transform(ctx.data, checkCtx);
+      if (ctx.common.async) {
+        return Promise.resolve(processed).then(async (processed2) => {
+          if (status.value === "aborted")
+            return INVALID;
+          const result = await this._def.schema._parseAsync({
+            data: processed2,
+            path: ctx.path,
+            parent: ctx
+          });
+          if (result.status === "aborted")
+            return INVALID;
+          if (result.status === "dirty")
+            return DIRTY(result.value);
+          if (status.value === "dirty")
+            return DIRTY(result.value);
+          return result;
+        });
+      } else {
+        if (status.value === "aborted")
+          return INVALID;
+        const result = this._def.schema._parseSync({
+          data: processed,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (result.status === "aborted")
+          return INVALID;
+        if (result.status === "dirty")
+          return DIRTY(result.value);
+        if (status.value === "dirty")
+          return DIRTY(result.value);
+        return result;
+      }
+    }
+    if (effect.type === "refinement") {
+      const executeRefinement = (acc) => {
+        const result = effect.refinement(acc, checkCtx);
+        if (ctx.common.async) {
+          return Promise.resolve(result);
+        }
+        if (result instanceof Promise) {
+          throw new Error("Async refinement encountered during synchronous parse operation. Use .parseAsync instead.");
+        }
+        return acc;
+      };
+      if (ctx.common.async === false) {
+        const inner = this._def.schema._parseSync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (inner.status === "aborted")
+          return INVALID;
+        if (inner.status === "dirty")
+          status.dirty();
+        executeRefinement(inner.value);
+        return { status: status.value, value: inner.value };
+      } else {
+        return this._def.schema._parseAsync({ data: ctx.data, path: ctx.path, parent: ctx }).then((inner) => {
+          if (inner.status === "aborted")
+            return INVALID;
+          if (inner.status === "dirty")
+            status.dirty();
+          return executeRefinement(inner.value).then(() => {
+            return { status: status.value, value: inner.value };
+          });
+        });
+      }
+    }
+    if (effect.type === "transform") {
+      if (ctx.common.async === false) {
+        const base = this._def.schema._parseSync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (!isValid(base))
+          return INVALID;
+        const result = effect.transform(base.value, checkCtx);
+        if (result instanceof Promise) {
+          throw new Error(`Asynchronous transform encountered during synchronous parse operation. Use .parseAsync instead.`);
+        }
+        return { status: status.value, value: result };
+      } else {
+        return this._def.schema._parseAsync({ data: ctx.data, path: ctx.path, parent: ctx }).then((base) => {
+          if (!isValid(base))
+            return INVALID;
+          return Promise.resolve(effect.transform(base.value, checkCtx)).then((result) => ({
+            status: status.value,
+            value: result
+          }));
+        });
+      }
+    }
+    util.assertNever(effect);
+  }
+};
+ZodEffects.create = (schema, effect, params) => {
+  return new ZodEffects({
+    schema,
+    typeName: ZodFirstPartyTypeKind.ZodEffects,
+    effect,
+    ...processCreateParams(params)
+  });
+};
+ZodEffects.createWithPreprocess = (preprocess, schema, params) => {
+  return new ZodEffects({
+    schema,
+    effect: { type: "preprocess", transform: preprocess },
+    typeName: ZodFirstPartyTypeKind.ZodEffects,
+    ...processCreateParams(params)
+  });
+};
+var ZodOptional = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType === ZodParsedType.undefined) {
+      return OK(void 0);
+    }
+    return this._def.innerType._parse(input);
+  }
+  unwrap() {
+    return this._def.innerType;
+  }
+};
+ZodOptional.create = (type, params) => {
+  return new ZodOptional({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodOptional,
+    ...processCreateParams(params)
+  });
+};
+var ZodNullable = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType === ZodParsedType.null) {
+      return OK(null);
+    }
+    return this._def.innerType._parse(input);
+  }
+  unwrap() {
+    return this._def.innerType;
+  }
+};
+ZodNullable.create = (type, params) => {
+  return new ZodNullable({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodNullable,
+    ...processCreateParams(params)
+  });
+};
+var ZodDefault = class extends ZodType {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    let data = ctx.data;
+    if (ctx.parsedType === ZodParsedType.undefined) {
+      data = this._def.defaultValue();
+    }
+    return this._def.innerType._parse({
+      data,
+      path: ctx.path,
+      parent: ctx
+    });
+  }
+  removeDefault() {
+    return this._def.innerType;
+  }
+};
+ZodDefault.create = (type, params) => {
+  return new ZodDefault({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodDefault,
+    defaultValue: typeof params.default === "function" ? params.default : () => params.default,
+    ...processCreateParams(params)
+  });
+};
+var ZodCatch = class extends ZodType {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const newCtx = {
+      ...ctx,
+      common: {
+        ...ctx.common,
+        issues: []
+      }
+    };
+    const result = this._def.innerType._parse({
+      data: newCtx.data,
+      path: newCtx.path,
+      parent: {
+        ...newCtx
+      }
+    });
+    if (isAsync(result)) {
+      return result.then((result2) => {
+        return {
+          status: "valid",
+          value: result2.status === "valid" ? result2.value : this._def.catchValue({
+            get error() {
+              return new ZodError(newCtx.common.issues);
+            },
+            input: newCtx.data
+          })
+        };
+      });
+    } else {
+      return {
+        status: "valid",
+        value: result.status === "valid" ? result.value : this._def.catchValue({
+          get error() {
+            return new ZodError(newCtx.common.issues);
+          },
+          input: newCtx.data
+        })
+      };
+    }
+  }
+  removeCatch() {
+    return this._def.innerType;
+  }
+};
+ZodCatch.create = (type, params) => {
+  return new ZodCatch({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodCatch,
+    catchValue: typeof params.catch === "function" ? params.catch : () => params.catch,
+    ...processCreateParams(params)
+  });
+};
+var ZodNaN = class extends ZodType {
+  _parse(input) {
+    const parsedType = this._getType(input);
+    if (parsedType !== ZodParsedType.nan) {
+      const ctx = this._getOrReturnCtx(input);
+      addIssueToContext(ctx, {
+        code: ZodIssueCode.invalid_type,
+        expected: ZodParsedType.nan,
+        received: ctx.parsedType
+      });
+      return INVALID;
+    }
+    return { status: "valid", value: input.data };
+  }
+};
+ZodNaN.create = (params) => {
+  return new ZodNaN({
+    typeName: ZodFirstPartyTypeKind.ZodNaN,
+    ...processCreateParams(params)
+  });
+};
+var BRAND = /* @__PURE__ */ Symbol("zod_brand");
+var ZodBranded = class extends ZodType {
+  _parse(input) {
+    const { ctx } = this._processInputParams(input);
+    const data = ctx.data;
+    return this._def.type._parse({
+      data,
+      path: ctx.path,
+      parent: ctx
+    });
+  }
+  unwrap() {
+    return this._def.type;
+  }
+};
+var ZodPipeline = class _ZodPipeline extends ZodType {
+  _parse(input) {
+    const { status, ctx } = this._processInputParams(input);
+    if (ctx.common.async) {
+      const handleAsync = async () => {
+        const inResult = await this._def.in._parseAsync({
+          data: ctx.data,
+          path: ctx.path,
+          parent: ctx
+        });
+        if (inResult.status === "aborted")
+          return INVALID;
+        if (inResult.status === "dirty") {
+          status.dirty();
+          return DIRTY(inResult.value);
+        } else {
+          return this._def.out._parseAsync({
+            data: inResult.value,
+            path: ctx.path,
+            parent: ctx
+          });
+        }
+      };
+      return handleAsync();
+    } else {
+      const inResult = this._def.in._parseSync({
+        data: ctx.data,
+        path: ctx.path,
+        parent: ctx
+      });
+      if (inResult.status === "aborted")
+        return INVALID;
+      if (inResult.status === "dirty") {
+        status.dirty();
+        return {
+          status: "dirty",
+          value: inResult.value
+        };
+      } else {
+        return this._def.out._parseSync({
+          data: inResult.value,
+          path: ctx.path,
+          parent: ctx
+        });
+      }
+    }
+  }
+  static create(a, b) {
+    return new _ZodPipeline({
+      in: a,
+      out: b,
+      typeName: ZodFirstPartyTypeKind.ZodPipeline
+    });
+  }
+};
+var ZodReadonly = class extends ZodType {
+  _parse(input) {
+    const result = this._def.innerType._parse(input);
+    const freeze2 = (data) => {
+      if (isValid(data)) {
+        data.value = Object.freeze(data.value);
+      }
+      return data;
+    };
+    return isAsync(result) ? result.then((data) => freeze2(data)) : freeze2(result);
+  }
+  unwrap() {
+    return this._def.innerType;
+  }
+};
+ZodReadonly.create = (type, params) => {
+  return new ZodReadonly({
+    innerType: type,
+    typeName: ZodFirstPartyTypeKind.ZodReadonly,
+    ...processCreateParams(params)
+  });
+};
+function cleanParams(params, data) {
+  const p = typeof params === "function" ? params(data) : typeof params === "string" ? { message: params } : params;
+  const p2 = typeof p === "string" ? { message: p } : p;
+  return p2;
+}
+function custom(check, _params = {}, fatal) {
+  if (check)
+    return ZodAny.create().superRefine((data, ctx) => {
+      const r = check(data);
+      if (r instanceof Promise) {
+        return r.then((r2) => {
+          if (!r2) {
+            const params = cleanParams(_params, data);
+            const _fatal = params.fatal ?? fatal ?? true;
+            ctx.addIssue({ code: "custom", ...params, fatal: _fatal });
+          }
+        });
+      }
+      if (!r) {
+        const params = cleanParams(_params, data);
+        const _fatal = params.fatal ?? fatal ?? true;
+        ctx.addIssue({ code: "custom", ...params, fatal: _fatal });
+      }
+      return;
+    });
+  return ZodAny.create();
+}
+var late = {
+  object: ZodObject.lazycreate
+};
+var ZodFirstPartyTypeKind;
+(function(ZodFirstPartyTypeKind2) {
+  ZodFirstPartyTypeKind2["ZodString"] = "ZodString";
+  ZodFirstPartyTypeKind2["ZodNumber"] = "ZodNumber";
+  ZodFirstPartyTypeKind2["ZodNaN"] = "ZodNaN";
+  ZodFirstPartyTypeKind2["ZodBigInt"] = "ZodBigInt";
+  ZodFirstPartyTypeKind2["ZodBoolean"] = "ZodBoolean";
+  ZodFirstPartyTypeKind2["ZodDate"] = "ZodDate";
+  ZodFirstPartyTypeKind2["ZodSymbol"] = "ZodSymbol";
+  ZodFirstPartyTypeKind2["ZodUndefined"] = "ZodUndefined";
+  ZodFirstPartyTypeKind2["ZodNull"] = "ZodNull";
+  ZodFirstPartyTypeKind2["ZodAny"] = "ZodAny";
+  ZodFirstPartyTypeKind2["ZodUnknown"] = "ZodUnknown";
+  ZodFirstPartyTypeKind2["ZodNever"] = "ZodNever";
+  ZodFirstPartyTypeKind2["ZodVoid"] = "ZodVoid";
+  ZodFirstPartyTypeKind2["ZodArray"] = "ZodArray";
+  ZodFirstPartyTypeKind2["ZodObject"] = "ZodObject";
+  ZodFirstPartyTypeKind2["ZodUnion"] = "ZodUnion";
+  ZodFirstPartyTypeKind2["ZodDiscriminatedUnion"] = "ZodDiscriminatedUnion";
+  ZodFirstPartyTypeKind2["ZodIntersection"] = "ZodIntersection";
+  ZodFirstPartyTypeKind2["ZodTuple"] = "ZodTuple";
+  ZodFirstPartyTypeKind2["ZodRecord"] = "ZodRecord";
+  ZodFirstPartyTypeKind2["ZodMap"] = "ZodMap";
+  ZodFirstPartyTypeKind2["ZodSet"] = "ZodSet";
+  ZodFirstPartyTypeKind2["ZodFunction"] = "ZodFunction";
+  ZodFirstPartyTypeKind2["ZodLazy"] = "ZodLazy";
+  ZodFirstPartyTypeKind2["ZodLiteral"] = "ZodLiteral";
+  ZodFirstPartyTypeKind2["ZodEnum"] = "ZodEnum";
+  ZodFirstPartyTypeKind2["ZodEffects"] = "ZodEffects";
+  ZodFirstPartyTypeKind2["ZodNativeEnum"] = "ZodNativeEnum";
+  ZodFirstPartyTypeKind2["ZodOptional"] = "ZodOptional";
+  ZodFirstPartyTypeKind2["ZodNullable"] = "ZodNullable";
+  ZodFirstPartyTypeKind2["ZodDefault"] = "ZodDefault";
+  ZodFirstPartyTypeKind2["ZodCatch"] = "ZodCatch";
+  ZodFirstPartyTypeKind2["ZodPromise"] = "ZodPromise";
+  ZodFirstPartyTypeKind2["ZodBranded"] = "ZodBranded";
+  ZodFirstPartyTypeKind2["ZodPipeline"] = "ZodPipeline";
+  ZodFirstPartyTypeKind2["ZodReadonly"] = "ZodReadonly";
+})(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
+var instanceOfType = (cls, params = {
+  message: `Input not instance of ${cls.name}`
+}) => custom((data) => data instanceof cls, params);
+var stringType = ZodString.create;
+var numberType = ZodNumber.create;
+var nanType = ZodNaN.create;
+var bigIntType = ZodBigInt.create;
+var booleanType = ZodBoolean.create;
+var dateType = ZodDate.create;
+var symbolType = ZodSymbol.create;
+var undefinedType = ZodUndefined.create;
+var nullType = ZodNull.create;
+var anyType = ZodAny.create;
+var unknownType = ZodUnknown.create;
+var neverType = ZodNever.create;
+var voidType = ZodVoid.create;
+var arrayType = ZodArray.create;
+var objectType = ZodObject.create;
+var strictObjectType = ZodObject.strictCreate;
+var unionType = ZodUnion.create;
+var discriminatedUnionType = ZodDiscriminatedUnion.create;
+var intersectionType = ZodIntersection.create;
+var tupleType = ZodTuple.create;
+var recordType = ZodRecord.create;
+var mapType = ZodMap.create;
+var setType = ZodSet.create;
+var functionType = ZodFunction.create;
+var lazyType = ZodLazy.create;
+var literalType = ZodLiteral.create;
+var enumType = ZodEnum.create;
+var nativeEnumType = ZodNativeEnum.create;
+var promiseType = ZodPromise.create;
+var effectsType = ZodEffects.create;
+var optionalType = ZodOptional.create;
+var nullableType = ZodNullable.create;
+var preprocessType = ZodEffects.createWithPreprocess;
+var pipelineType = ZodPipeline.create;
+var ostring = () => stringType().optional();
+var onumber = () => numberType().optional();
+var oboolean = () => booleanType().optional();
+var coerce = {
+  string: ((arg) => ZodString.create({ ...arg, coerce: true })),
+  number: ((arg) => ZodNumber.create({ ...arg, coerce: true })),
+  boolean: ((arg) => ZodBoolean.create({
+    ...arg,
+    coerce: true
+  })),
+  bigint: ((arg) => ZodBigInt.create({ ...arg, coerce: true })),
+  date: ((arg) => ZodDate.create({ ...arg, coerce: true }))
+};
+var NEVER = INVALID;
+
+// ../packages/graph-ir/dist/schema.js
+var GRAPH_IR_SCHEMA_VERSION = "1.0.0";
+var ArchLaneSchema = external_exports.enum(["ui", "api", "domain", "data", "external"]);
+var NodeKindSchema = external_exports.enum([
+  "app",
+  "domain",
+  "route",
+  "api_route",
+  "server_action",
+  "component",
+  "service",
+  "utility",
+  "db_table",
+  "external_sdk",
+  "file"
+]);
+var EdgeKindSchema = external_exports.enum([
+  "import",
+  "route_call",
+  "server_action_call",
+  "db_query",
+  "fk_relation",
+  "sdk_call"
+]);
+var EdgeConfidenceSchema = external_exports.enum(["deterministic", "inferred"]);
+var HttpMethodSchema = external_exports.enum([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS"
+]);
+var DirectiveSchema = external_exports.enum(["use_client", "use_server"]);
+var GraphNodeSchema = external_exports.object({
+  id: external_exports.string().min(1),
+  label: external_exports.string().min(1),
+  kind: NodeKindSchema,
+  lane: ArchLaneSchema,
+  filePath: external_exports.string().min(1).optional(),
+  domainId: external_exports.string().min(1).optional(),
+  appId: external_exports.string().min(1).optional(),
+  exportedSymbols: external_exports.array(external_exports.string().min(1)),
+  loc: external_exports.number().int().nonnegative().optional(),
+  directive: DirectiveSchema.optional(),
+  httpMethods: external_exports.array(HttpMethodSchema).optional(),
+  isUtility: external_exports.boolean().optional(),
+  summary: external_exports.string().max(400).optional(),
+  blobSha: external_exports.string().min(7).max(64).optional()
+}).strict();
+var GraphEdgeSchema = external_exports.object({
+  id: external_exports.string().min(1),
+  source: external_exports.string().min(1),
+  target: external_exports.string().min(1),
+  kind: EdgeKindSchema,
+  confidence: EdgeConfidenceSchema,
+  symbols: external_exports.array(external_exports.string().min(1)),
+  line: external_exports.number().int().positive().optional()
+}).strict();
+var GraphDomainSchema = external_exports.object({
+  id: external_exports.string().min(1),
+  label: external_exports.string().min(1),
+  appId: external_exports.string().min(1).optional(),
+  lane: ArchLaneSchema,
+  summary: external_exports.string().max(400).optional(),
+  nodeCount: external_exports.number().int().nonnegative()
+}).strict();
+var RepoMetaSchema = external_exports.object({
+  owner: external_exports.string().min(1),
+  name: external_exports.string().min(1),
+  commitSha: external_exports.string().min(7).max(64),
+  defaultBranch: external_exports.string().min(1).optional(),
+  ref: external_exports.string().min(1).optional()
+}).strict();
+var GraphStatsSchema = external_exports.object({
+  totalFiles: external_exports.number().int().nonnegative(),
+  totalNodes: external_exports.number().int().nonnegative(),
+  totalEdges: external_exports.number().int().nonnegative(),
+  truncated: external_exports.boolean()
+}).strict();
+var GraphIRSchema = external_exports.object({
+  schemaVersion: external_exports.literal(GRAPH_IR_SCHEMA_VERSION),
+  repo: RepoMetaSchema,
+  generatedAt: external_exports.string().datetime(),
+  analyzerVersion: external_exports.string().min(1),
+  redacted: external_exports.boolean(),
+  stats: GraphStatsSchema,
+  domains: external_exports.array(GraphDomainSchema),
+  nodes: external_exports.array(GraphNodeSchema),
+  edges: external_exports.array(GraphEdgeSchema)
+}).strict();
+
+// ../packages/graph-ir/dist/utility-scorer.js
+var PROTECTED_KINDS = /* @__PURE__ */ new Set([
+  "app",
+  "domain",
+  "route",
+  "api_route",
+  "server_action",
+  "db_table",
+  "external_sdk"
+]);
+var UTILITY_PATH_PATTERNS = [
+  /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
+  /(^|\/)components\/ui\//i,
+  /(^|\/)ui\/primitives?\//i
+];
+function matchesUtilityHeuristic(node) {
+  if (node.kind === "utility" || node.isUtility === true) {
+    return true;
+  }
+  const candidate = node.filePath ?? node.label;
+  return UTILITY_PATH_PATTERNS.some((regex) => regex.test(candidate));
+}
+function scoreUtilities(ir, options = {}) {
+  const minInDegree = options.minInDegree ?? 8;
+  const fanInRatio = options.fanInRatio ?? 0.05;
+  const inDegreeByNodeId = {};
+  for (const node of ir.nodes) {
+    inDegreeByNodeId[node.id] = 0;
+  }
+  for (const edge of ir.edges) {
+    inDegreeByNodeId[edge.target] = (inDegreeByNodeId[edge.target] ?? 0) + 1;
+  }
+  const codeNodeCount = ir.nodes.filter((n) => n.kind !== "db_table" && n.kind !== "external_sdk" && n.kind !== "domain" && n.kind !== "app").length;
+  const dynamicThreshold = Math.max(minInDegree, Math.ceil(codeNodeCount * fanInRatio));
+  const utilityNodeIds = /* @__PURE__ */ new Set();
+  const utilityDock = [];
+  for (const node of ir.nodes) {
+    if (PROTECTED_KINDS.has(node.kind)) {
+      continue;
+    }
+    const inDegree = inDegreeByNodeId[node.id] ?? 0;
+    const explicitlyMarked = node.isUtility === true || node.kind === "utility";
+    const isGravitySink = inDegree >= dynamicThreshold && matchesUtilityHeuristic(node);
+    if (explicitlyMarked || isGravitySink) {
+      utilityNodeIds.add(node.id);
+      utilityDock.push(node);
+    }
+  }
+  utilityDock.sort((a, b) => {
+    const degDiff = (inDegreeByNodeId[b.id] ?? 0) - (inDegreeByNodeId[a.id] ?? 0);
+    if (degDiff !== 0)
+      return degDiff;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return {
+    utilityNodeIds,
+    utilityDock,
+    inDegreeByNodeId
+  };
+}
+function applyUtilityScoring(ir, options = {}) {
+  const { utilityNodeIds } = scoreUtilities(ir, options);
+  return {
+    ...ir,
+    nodes: ir.nodes.map((node) => {
+      if (utilityNodeIds.has(node.id)) {
+        return { ...node, isUtility: true };
+      }
+      return { ...node };
+    })
+  };
+}
+
+// ../packages/graph-ir/dist/validate.js
+var FORBIDDEN_EGRESS_KEYS = /* @__PURE__ */ new Set([
+  "sourcecode",
+  "source_code",
+  "rawsource",
+  "raw_source",
+  "rawbody",
+  "raw_body",
+  "filecontent",
+  "file_content",
+  "content",
+  "envvalue",
+  "env_value",
+  "secret",
+  "secrets",
+  "apikey",
+  "api_key",
+  "privatekey",
+  "private_key",
+  "token",
+  "password"
+]);
+var SECRET_VALUE_PATTERNS = [
+  { name: "Stripe live key", regex: /\bsk_live_[A-Za-z0-9]{16,}\b/ },
+  { name: "Stripe restricted key", regex: /\brk_live_[A-Za-z0-9]{16,}\b/ },
+  { name: "GitHub PAT", regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
+  { name: "GitHub fine-grained PAT", regex: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
+  { name: "Google API key", regex: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: "AWS access key", regex: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: "PEM private key", regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ }
+];
+var GraphIRValidationError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GraphIRValidationError";
+  }
+};
+function assertZeroSourceCodeEgress(payload, path8 = "$") {
+  if (payload === null || payload === void 0) {
+    return;
+  }
+  if (typeof payload === "string") {
+    for (const pattern of SECRET_VALUE_PATTERNS) {
+      if (pattern.regex.test(payload)) {
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path8}: detected secret pattern (${pattern.name})`);
+      }
+    }
+    return;
+  }
+  if (Array.isArray(payload)) {
+    for (let i = 0; i < payload.length; i++) {
+      assertZeroSourceCodeEgress(payload[i], `${path8}[${i}]`);
+    }
+    return;
+  }
+  if (typeof payload === "object") {
+    for (const [key, value] of Object.entries(payload)) {
+      if (FORBIDDEN_EGRESS_KEYS.has(key.toLowerCase())) {
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path8}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
+      }
+      assertZeroSourceCodeEgress(value, `${path8}.${key}`);
+    }
+  }
+}
+function parseGraphIR(input) {
+  assertZeroSourceCodeEgress(input);
+  const parsed = GraphIRSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new GraphIRValidationError(`Invalid GraphIR v1 payload: ${parsed.error.message}`);
+  }
+  const ir = parsed.data;
+  const nodeIds = /* @__PURE__ */ new Set();
+  for (const node of ir.nodes) {
+    if (nodeIds.has(node.id)) {
+      throw new GraphIRValidationError(`Duplicate node ID "${node.id}"`);
+    }
+    nodeIds.add(node.id);
+  }
+  const edgeIds = /* @__PURE__ */ new Set();
+  for (const edge of ir.edges) {
+    if (edgeIds.has(edge.id)) {
+      throw new GraphIRValidationError(`Duplicate edge ID "${edge.id}"`);
+    }
+    edgeIds.add(edge.id);
+    if (!nodeIds.has(edge.source)) {
+      throw new GraphIRValidationError(`Dangling edge "${edge.id}": missing source node "${edge.source}"`);
+    }
+    if (!nodeIds.has(edge.target)) {
+      throw new GraphIRValidationError(`Dangling edge "${edge.id}": missing target node "${edge.target}"`);
+    }
+  }
+  return ir;
+}
+function compareLex3(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function canonicalizeGraphIR(ir) {
+  const domains = [...ir.domains].sort((a, b) => compareLex3(a.id, b.id));
+  const nodes = [...ir.nodes].map((node) => ({
+    ...node,
+    exportedSymbols: [...new Set(node.exportedSymbols)].sort(compareLex3),
+    ...node.httpMethods ? { httpMethods: [...new Set(node.httpMethods)].sort(compareLex3) } : {}
+  })).sort((a, b) => compareLex3(a.id, b.id));
+  const edges = [...ir.edges].map((edge) => ({
+    ...edge,
+    symbols: [...new Set(edge.symbols)].sort(compareLex3)
+  })).sort((a, b) => compareLex3(a.id, b.id));
+  return {
+    ...ir,
+    domains,
+    nodes,
+    edges
+  };
+}
+
+// ../packages/analyzer/dist/analyze.js
+import { readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
+import path5 from "node:path";
+
+// ../packages/analyzer/dist/barrel-resolver.js
+var BarrelSymbolResolver = class {
+  index = /* @__PURE__ */ new Map();
+  constructor(modules, resolver) {
+    for (const [filePath, mod] of modules) {
+      const definedExports = new Set(mod.definedExports);
+      const reExports = /* @__PURE__ */ new Map();
+      const starExports = [];
+      for (const re of mod.reExports) {
+        const resolved = resolver.resolve(filePath, re.specifier);
+        if (resolved.kind === "internal") {
+          reExports.set(re.exportedName, {
+            exportedName: re.exportedName,
+            importedName: re.importedName,
+            targetFile: resolved.filePath,
+            isType: re.isType,
+            line: re.line
+          });
+        }
+      }
+      for (const star of mod.starExports) {
+        const resolved = resolver.resolve(filePath, star.specifier);
+        if (resolved.kind === "internal") {
+          starExports.push({
+            targetFile: resolved.filePath,
+            ...star.namespaceAlias ? { namespaceAlias: star.namespaceAlias } : {},
+            isType: star.isType,
+            line: star.line
+          });
+        }
+      }
+      const isPureBarrel = !mod.hasLocalDeclarations && definedExports.size === 0 && (reExports.size > 0 || starExports.length > 0);
+      this.index.set(filePath, {
+        filePath,
+        definedExports,
+        reExports,
+        starExports,
+        isPureBarrel
+      });
+    }
+  }
+  isPureBarrel(filePath) {
+    return this.index.get(filePath)?.isPureBarrel ?? false;
+  }
+  getEntry(filePath) {
+    return this.index.get(filePath);
+  }
+  /**
+   * Pass 2: deterministically trace an imported symbol through any chain of
+   * named re-exports (`export { a as b } from './x'`) and star re-exports
+   * (`export * from './y'`) to its true defining module.
+   */
+  resolveSymbolOrigin(targetFile, symbolName, visited = /* @__PURE__ */ new Set(), depth = 0) {
+    const visitKey = `${targetFile}::${symbolName}`;
+    if (visited.has(visitKey) || depth > 25) {
+      return {
+        filePath: targetFile,
+        symbolName,
+        resolvedThroughBarrel: depth > 0
+      };
+    }
+    const entry = this.index.get(targetFile);
+    if (!entry) {
+      return {
+        filePath: targetFile,
+        symbolName,
+        resolvedThroughBarrel: depth > 0
+      };
+    }
+    if (entry.definedExports.has(symbolName)) {
+      return {
+        filePath: targetFile,
+        symbolName,
+        resolvedThroughBarrel: depth > 0
+      };
+    }
+    visited.add(visitKey);
+    const namedReExport = entry.reExports.get(symbolName);
+    if (namedReExport) {
+      return this.resolveSymbolOrigin(namedReExport.targetFile, namedReExport.importedName, visited, depth + 1);
+    }
+    for (const star of entry.starExports) {
+      if (star.namespaceAlias && star.namespaceAlias === symbolName) {
+        return {
+          filePath: star.targetFile,
+          symbolName,
+          resolvedThroughBarrel: true
+        };
+      }
+    }
+    if (symbolName !== "default") {
+      for (const star of entry.starExports) {
+        if (star.namespaceAlias)
+          continue;
+        if (this.definesOrReExportsSymbol(star.targetFile, symbolName, new Set(visited), depth)) {
+          return this.resolveSymbolOrigin(star.targetFile, symbolName, visited, depth + 1);
+        }
+      }
+    }
+    return {
+      filePath: targetFile,
+      symbolName,
+      resolvedThroughBarrel: depth > 0
+    };
+  }
+  definesOrReExportsSymbol(filePath, symbolName, visited, depth) {
+    const key = `${filePath}::${symbolName}`;
+    if (visited.has(key) || depth > 25)
+      return false;
+    visited.add(key);
+    const entry = this.index.get(filePath);
+    if (!entry)
+      return false;
+    if (entry.definedExports.has(symbolName))
+      return true;
+    const named = entry.reExports.get(symbolName);
+    if (named) {
+      return this.definesOrReExportsSymbol(named.targetFile, named.importedName, visited, depth + 1);
+    }
+    for (const star of entry.starExports) {
+      if (star.namespaceAlias) {
+        if (star.namespaceAlias === symbolName)
+          return true;
+        continue;
+      }
+      if (this.definesOrReExportsSymbol(star.targetFile, symbolName, visited, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+// ../packages/analyzer/dist/classifier.js
+import path from "node:path";
+var UTILITY_PATH_PATTERNS2 = [
+  /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
+  /(^|\/)components\/ui\//i,
+  /(^|\/)ui\/primitives?\//i
+];
+var UI_UTILITY_PATTERNS = [
+  /(^|\/)components\/ui\//i,
+  /(^|\/)ui\/primitives?\//i
+];
+var NEXT_APP_PAGE_RE = /(^|\/)app\/(?:.*\/)?page\.(?:t|j)sx?$/i;
+var NEXT_APP_ROUTE_RE = /(^|\/)app\/(?:.*\/)?route\.(?:t|j)sx?$/i;
+var NEXT_APP_LAYOUT_RE = /(^|\/)app\/(?:.*\/)?(?:layout|loading|error|not-found|template)\.(?:t|j)sx?$/i;
+var NEXT_PAGES_API_RE = /(^|\/)pages\/api\/.*\.(?:t|j)sx?$/i;
+var NEXT_PAGES_ROUTE_RE = /(^|\/)pages\/(?!api\/|_app\.|_document\.|_error\.).*\.(?:t|j)sx?$/i;
+var MIDDLEWARE_RE = /(^|\/)(?:middleware|proxy)\.(?:t|j)s$/i;
+var DATA_PATH_RE = /(^|\/)(?:db|database|prisma|drizzle)\//i;
+var PRISMA_FILE_RE = /(^|\/)prisma\.(?:t|j)s$/i;
+var SERVICE_PATH_RE = /(^|\/)(?:services?|lib|server|domain|core|api)\//i;
+var COMPONENT_PATH_RE = /(^|\/)components\//i;
+function slugify(raw) {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return cleaned || "core";
+}
+function formatDomainLabel(slug) {
+  return slug.split(/[-_]+/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+function stripExtension(fileName) {
+  return fileName.replace(/\.(?:[cm]?[tj]sx?)$/i, "");
+}
+function deriveAppAndInnerPath(filePath) {
+  const parts = filePath.split("/");
+  if ((parts[0] === "apps" || parts[0] === "packages") && parts[1]) {
+    const pkgSlug = slugify(parts[1]);
+    const rest = parts.slice(2).join("/");
+    return {
+      appId: `app:${pkgSlug}`,
+      monorepoPackage: parts[0] === "packages" ? pkgSlug : null,
+      innerPath: rest.replace(/^src\//, "")
+    };
+  }
+  return {
+    appId: "app:main",
+    monorepoPackage: null,
+    innerPath: filePath.replace(/^src\//, "")
+  };
+}
+function extractApiRoutePattern(filePath) {
+  const appMatch = filePath.match(/(?:^|\/)app\/(.*)\/route\.(?:t|j)sx?$/i);
+  if (appMatch?.[1]) {
+    const segments = appMatch[1].split("/").filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
+    return `/${segments.join("/")}`;
+  }
+  const pagesMatch = filePath.match(/(?:^|\/)pages\/(api\/.+)\.(?:t|j)sx?$/i);
+  if (pagesMatch?.[1]) {
+    const cleaned = pagesMatch[1].replace(/\/index$/i, "");
+    return `/${cleaned}`;
+  }
+  return void 0;
+}
+function matchApiRouteUrl(fetchPath, routePattern) {
+  const normFetch = fetchPath.replace(/\/+$/, "") || "/";
+  const normPattern = routePattern.replace(/\/+$/, "") || "/";
+  if (normFetch === normPattern) {
+    return true;
+  }
+  const fetchSegs = normFetch.split("/").filter(Boolean);
+  const patternSegs = normPattern.split("/").filter(Boolean);
+  let fi = 0;
+  let pi = 0;
+  while (pi < patternSegs.length) {
+    const pSeg = patternSegs[pi] ?? "";
+    if (pSeg.startsWith("[[...") && pSeg.endsWith("]]")) {
+      return true;
+    }
+    if (pSeg.startsWith("[...") && pSeg.endsWith("]")) {
+      return fi < fetchSegs.length;
+    }
+    const fSeg = fetchSegs[fi];
+    if (fSeg === void 0) {
+      return false;
+    }
+    if (pSeg.startsWith("[") && pSeg.endsWith("]")) {
+      fi += 1;
+      pi += 1;
+      continue;
+    }
+    if (fSeg === pSeg) {
+      fi += 1;
+      pi += 1;
+      continue;
+    }
+    return false;
+  }
+  return fi === fetchSegs.length;
+}
+function deriveDomainSlug(innerPath, monorepoPackage, isUtility) {
+  const parts = innerPath.split("/").filter(Boolean);
+  const first = parts[0] ?? "";
+  if (monorepoPackage && first !== "app" && first !== "pages" && first !== "features" && first !== "modules") {
+    return monorepoPackage;
+  }
+  if (first === "app") {
+    const rest = parts.slice(1).filter((s) => !(s.startsWith("(") && s.endsWith(")")));
+    if (rest[0] === "api") {
+      const seg2 = rest[1];
+      if (seg2 && !/^route\.(t|j)sx?$/i.test(seg2)) {
+        return slugify(seg2.replace(/^\[+|\]+$/g, ""));
+      }
+      return "api";
+    }
+    if (rest[0] === "actions" && rest[1]) {
+      return slugify(stripExtension(rest[1]));
+    }
+    const seg = rest[0];
+    if (seg && !/^(page|layout|route|loading|error|template)\.(t|j)sx?$/i.test(seg)) {
+      return slugify(seg.replace(/^\[+|\]+$/g, ""));
+    }
+    return "core";
+  }
+  if (first === "pages") {
+    if (parts[1] === "api" && parts[2]) {
+      return slugify(stripExtension(parts[2]));
+    }
+    if (parts[1]) {
+      return slugify(stripExtension(parts[1]));
+    }
+    return "core";
+  }
+  if ((first === "features" || first === "modules" || first === "domains") && parts[1]) {
+    return slugify(stripExtension(parts[1]));
+  }
+  if (first === "components") {
+    if (parts[1] === "ui")
+      return "shared";
+    if (parts.length >= 3 && parts[1]) {
+      return slugify(parts[1]);
+    }
+    return "ui";
+  }
+  if (first === "db" || first === "database" || first === "prisma" || first === "drizzle") {
+    return "data";
+  }
+  if (first === "lib" || first === "services" || first === "server") {
+    if (isUtility)
+      return "shared";
+    if (parts[1]) {
+      const stem = stripExtension(parts[1]);
+      if (stem === "index")
+        return "shared";
+      if (stem === "prisma" || stem === "db" || stem === "database")
+        return "data";
+      return slugify(stem);
+    }
+    return "core";
+  }
+  if (isUtility) {
+    return "shared";
+  }
+  if (parts.length >= 2 && first) {
+    return slugify(first);
+  }
+  return "core";
+}
+function buildNodeLabel(filePath, kind) {
+  const parts = filePath.split("/");
+  const base = parts[parts.length - 1] ?? filePath;
+  if (kind === "route" || kind === "api_route") {
+    const appIdx = parts.lastIndexOf("app");
+    if (appIdx !== -1 && appIdx < parts.length - 1) {
+      return parts.slice(appIdx + 1).join("/");
+    }
+    const pagesIdx = parts.lastIndexOf("pages");
+    if (pagesIdx !== -1 && pagesIdx < parts.length - 1) {
+      return parts.slice(pagesIdx + 1).join("/");
+    }
+  }
+  if (/^index\.(?:[cm]?[tj]sx?)$/i.test(base) && parts.length >= 2) {
+    const parent = parts[parts.length - 2];
+    if (parent === "src" && parts.length >= 3) {
+      return `${parts[parts.length - 3]}/src/${base}`;
+    }
+    return `${parent}/${base}`;
+  }
+  return base;
+}
+function classifyCodeFile(mod, isPureBarrel) {
+  const { filePath } = mod;
+  const { appId, monorepoPackage, innerPath } = deriveAppAndInnerPath(filePath);
+  let kind;
+  let lane;
+  let isUtility = false;
+  let apiRoutePattern;
+  if (NEXT_APP_ROUTE_RE.test(filePath) || NEXT_PAGES_API_RE.test(filePath)) {
+    kind = "api_route";
+    lane = "api";
+    apiRoutePattern = extractApiRoutePattern(filePath);
+  } else if (NEXT_APP_PAGE_RE.test(filePath) || NEXT_PAGES_ROUTE_RE.test(filePath)) {
+    kind = "route";
+    lane = "ui";
+  } else if (mod.directive === "use_server" || mod.hasFunctionLevelUseServer) {
+    kind = "server_action";
+    lane = "api";
+  } else if (isPureBarrel) {
+    kind = "utility";
+    lane = "domain";
+    isUtility = true;
+  } else if (UTILITY_PATH_PATTERNS2.some((re) => re.test(filePath))) {
+    kind = "utility";
+    lane = UI_UTILITY_PATTERNS.some((re) => re.test(filePath)) ? "ui" : "domain";
+    isUtility = true;
+  } else if (mod.directive === "use_client" || mod.hasJsx || COMPONENT_PATH_RE.test(filePath) || NEXT_APP_LAYOUT_RE.test(filePath) || path.extname(filePath) === ".tsx" || path.extname(filePath) === ".jsx") {
+    kind = "component";
+    lane = "ui";
+  } else if (mod.drizzleTables.length > 0 || DATA_PATH_RE.test(filePath) || PRISMA_FILE_RE.test(filePath)) {
+    kind = "service";
+    lane = "data";
+  } else if (MIDDLEWARE_RE.test(filePath)) {
+    kind = "service";
+    lane = "api";
+  } else if (SERVICE_PATH_RE.test(filePath) || mod.definedExports.length > 0) {
+    kind = "service";
+    lane = "domain";
+  } else {
+    kind = "file";
+    lane = "domain";
+  }
+  const domainSlug = deriveDomainSlug(innerPath, monorepoPackage, isUtility);
+  return {
+    kind,
+    lane,
+    label: buildNodeLabel(filePath, kind),
+    appId,
+    domainId: `domain:${domainSlug}`,
+    ...isUtility ? { isUtility: true } : {},
+    ...apiRoutePattern ? { apiRoutePattern } : {}
+  };
+}
+var LANE_TIEBREAK = {
+  api: 4,
+  domain: 3,
+  ui: 2,
+  data: 1,
+  external: 0
+};
+function buildDomains(nodes) {
+  const byDomain = /* @__PURE__ */ new Map();
+  for (const node of nodes) {
+    if (node.kind === "db_table" || node.kind === "external_sdk" || !node.domainId) {
+      continue;
+    }
+    const bucket = byDomain.get(node.domainId) ?? {
+      appId: node.appId,
+      laneCounts: /* @__PURE__ */ new Map(),
+      nodeCount: 0
+    };
+    bucket.nodeCount += 1;
+    bucket.laneCounts.set(node.lane, (bucket.laneCounts.get(node.lane) ?? 0) + 1);
+    if (!bucket.appId && node.appId) {
+      bucket.appId = node.appId;
+    }
+    byDomain.set(node.domainId, bucket);
+  }
+  const domains = [];
+  for (const [domainId, info] of byDomain) {
+    let bestLane = "domain";
+    let bestCount = -1;
+    for (const [lane, count] of info.laneCounts) {
+      if (count > bestCount || count === bestCount && LANE_TIEBREAK[lane] > LANE_TIEBREAK[bestLane]) {
+        bestLane = lane;
+        bestCount = count;
+      }
+    }
+    const slug = domainId.replace(/^domain:/, "");
+    domains.push({
+      id: domainId,
+      label: formatDomainLabel(slug),
+      ...info.appId ? { appId: info.appId } : {},
+      lane: bestLane,
+      nodeCount: info.nodeCount
+    });
+  }
+  return domains;
+}
+
+// ../packages/analyzer/dist/prisma-extractor.js
+function toCamelCase(modelName) {
+  const first = modelName.charAt(0);
+  return first ? first.toLowerCase() + modelName.slice(1) : modelName;
+}
+function normalizeTableId(tableName) {
+  return `table:${tableName.trim().toLowerCase()}`;
+}
+function stripPrismaCommentsPreservingLines(source) {
+  let out = "";
+  let i = 0;
+  let inString = null;
+  while (i < source.length) {
+    const ch = source[i] ?? "";
+    const next = source[i + 1] ?? "";
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < source.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === inString) {
+        inString = null;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") {
+          out += "\n";
+        }
+        i += 1;
+      }
+      i = Math.min(source.length, i + 2);
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+function countLinesUpTo(text, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i += 1) {
+    if (text[i] === "\n") {
+      line += 1;
+    }
+  }
+  return line;
+}
+function findMatchingBrace(text, openBraceIndex) {
+  let depth = 0;
+  let inString = null;
+  for (let i = openBraceIndex; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    if (inString) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === inString) {
+        inString = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+var BLOCK_HEADER_RE = /\b(?:model|view)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
+var BLOCK_MAP_RE = /@@map\(\s*(?:name\s*:\s*)?["']([^"']+)["']\s*\)/;
+var FIELD_LINE_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\[\]|\?)?(?:\s+(.*))?$/;
+var RELATION_WITH_FIELDS_RE = /@relation\s*\([^)]*\bfields\s*:/;
+function parsePrismaModels(sourceText) {
+  const cleaned = stripPrismaCommentsPreservingLines(sourceText);
+  const models = [];
+  BLOCK_HEADER_RE.lastIndex = 0;
+  let match = BLOCK_HEADER_RE.exec(cleaned);
+  while (match !== null) {
+    const modelName = match[1];
+    const openBraceIdx = match.index + match[0].length - 1;
+    const closeBraceIdx = findMatchingBrace(cleaned, openBraceIdx);
+    if (!modelName || closeBraceIdx === -1) {
+      break;
+    }
+    const bodyStartLine = countLinesUpTo(cleaned, openBraceIdx + 1);
+    const body = cleaned.slice(openBraceIdx + 1, closeBraceIdx);
+    const mapMatch = BLOCK_MAP_RE.exec(body);
+    const mappedTableName = mapMatch?.[1]?.trim() || null;
+    const fields = [];
+    const lines = body.split("\n");
+    for (let offset = 0; offset < lines.length; offset += 1) {
+      const trimmed = (lines[offset] ?? "").trim();
+      if (!trimmed || trimmed.startsWith("@@")) {
+        continue;
+      }
+      const fieldMatch = FIELD_LINE_RE.exec(trimmed);
+      if (!fieldMatch?.[1] || !fieldMatch[2]) {
+        continue;
+      }
+      const rest = fieldMatch[3] ?? "";
+      fields.push({
+        name: fieldMatch[1],
+        baseType: fieldMatch[2],
+        hasOwningRelation: RELATION_WITH_FIELDS_RE.test(rest),
+        line: bodyStartLine + offset
+      });
+    }
+    models.push({ name: modelName, mappedTableName, fields });
+    BLOCK_HEADER_RE.lastIndex = closeBraceIdx + 1;
+    match = BLOCK_HEADER_RE.exec(cleaned);
+  }
+  return models;
+}
+function extractPrismaSchema(filePath, sourceText) {
+  const tables = [];
+  const foreignKeys = [];
+  const delegateToTableId = /* @__PURE__ */ new Map();
+  const modelNameToTableId = /* @__PURE__ */ new Map();
+  const models = parsePrismaModels(sourceText);
+  for (const model of models) {
+    const tableName = model.mappedTableName ?? model.name;
+    const tableId = normalizeTableId(tableName);
+    modelNameToTableId.set(model.name, tableId);
+    delegateToTableId.set(toCamelCase(model.name), tableId);
+    delegateToTableId.set(model.name.toLowerCase(), tableId);
+    tables.push({
+      id: tableId,
+      name: tableName,
+      source: "prisma",
+      filePath,
+      modelName: model.name
+    });
+  }
+  for (const model of models) {
+    const sourceTableId = modelNameToTableId.get(model.name);
+    if (!sourceTableId)
+      continue;
+    for (const field of model.fields) {
+      if (!field.hasOwningRelation)
+        continue;
+      const targetTableId = modelNameToTableId.get(field.baseType);
+      if (!targetTableId || targetTableId === sourceTableId)
+        continue;
+      foreignKeys.push({
+        sourceTableId,
+        targetTableId,
+        symbol: field.name,
+        line: field.line
+      });
+    }
+  }
+  return { tables, foreignKeys, delegateToTableId };
+}
+
+// ../packages/analyzer/dist/drizzle-extractor.js
+function extractDrizzleSchemas(modules, resolver, barrelResolver) {
+  const tables = [];
+  const foreignKeys = [];
+  const symbolToTableId = /* @__PURE__ */ new Map();
+  const localVarMapByFile = /* @__PURE__ */ new Map();
+  for (const [filePath, mod] of modules) {
+    if (mod.drizzleTables.length === 0)
+      continue;
+    const localVars = /* @__PURE__ */ new Map();
+    for (const def of mod.drizzleTables) {
+      const tableId = normalizeTableId(def.tableName);
+      localVars.set(def.varName, tableId);
+      if (def.exported) {
+        symbolToTableId.set(`${filePath}::${def.varName}`, tableId);
+      }
+      tables.push({
+        id: tableId,
+        name: def.tableName,
+        source: "drizzle",
+        filePath,
+        varName: def.varName
+      });
+    }
+    localVarMapByFile.set(filePath, localVars);
+  }
+  for (const [filePath, mod] of modules) {
+    if (mod.drizzleTables.length === 0)
+      continue;
+    const localVars = localVarMapByFile.get(filePath) ?? /* @__PURE__ */ new Map();
+    const importedVarToTableId = /* @__PURE__ */ new Map();
+    for (const imp of mod.imports) {
+      if (imp.isTypeOnly)
+        continue;
+      const resolved = resolver.resolve(filePath, imp.specifier);
+      if (resolved.kind !== "internal")
+        continue;
+      for (const binding of imp.bindings) {
+        if (binding.isType)
+          continue;
+        const origin = barrelResolver.resolveSymbolOrigin(resolved.filePath, binding.importedName);
+        const targetTableId = symbolToTableId.get(`${origin.filePath}::${origin.symbolName}`);
+        if (targetTableId) {
+          importedVarToTableId.set(binding.localName, targetTableId);
+        }
+      }
+    }
+    for (const def of mod.drizzleTables) {
+      const sourceTableId = normalizeTableId(def.tableName);
+      for (const ref of def.references) {
+        const targetTableId = localVars.get(ref.targetVarName) ?? importedVarToTableId.get(ref.targetVarName);
+        if (!targetTableId || targetTableId === sourceTableId)
+          continue;
+        foreignKeys.push({
+          sourceTableId,
+          targetTableId,
+          symbol: ref.columnName,
+          line: ref.line
+        });
+      }
+    }
+  }
+  return { tables, foreignKeys, symbolToTableId };
+}
+
+// native-bindings.mjs
+import { fileURLToPath } from "node:url";
+function loadBinding(name) {
+  const abi = { linux: "-gnu", win32: "-msvc", darwin: "" }[process.platform];
+  if (abi === void 0 || !["x64", "arm64"].includes(process.arch)) {
+    throw new Error(`GitTopo does not include a parser for ${process.platform} ${process.arch}.`);
+  }
+  const file = `${name}.${process.platform}-${process.arch}${abi}.node`;
+  const binding = { exports: {} };
+  process.dlopen(binding, fileURLToPath(new URL(file, import.meta.url)));
+  return binding.exports;
+}
+var { parse, parseSync } = loadBinding("parser");
+var { ResolverFactory } = loadBinding("resolver");
+
+// ../node_modules/.pnpm/oxc-parser@0.161.0/node_modules/oxc-parser/src-js/wrap.js
+function wrap(result) {
+  const { module, comments, errors } = result;
+  let programJson = result.program, program;
+  return {
+    get program() {
+      if (!program) {
+        program = jsonParseAst(programJson);
+        programJson = null;
+      }
+      return program;
+    },
+    module,
+    comments,
+    errors
+  };
+}
+function jsonParseAst(programJson) {
+  const { node: program, fixes } = JSON.parse(programJson);
+  for (const fixPath of fixes) {
+    applyFix(program, fixPath);
+  }
+  return program;
+}
+function applyFix(program, fixPath) {
+  let node = program;
+  for (const key of fixPath) {
+    node = node[key];
+  }
+  if (node.bigint) {
+    node.value = BigInt(node.bigint);
+  } else {
+    try {
+      node.value = RegExp(node.regex.pattern, node.regex.flags);
+    } catch {
+    }
+  }
+}
+
+// ../node_modules/.pnpm/oxc-parser@0.161.0/node_modules/oxc-parser/src-js/generated/visit/keys.js
+var { freeze } = Object;
+var $EMPTY = freeze([]);
+var DECORATORS__KEY__TYPE_ANNOTATION__VALUE = freeze([
+  "decorators",
+  "key",
+  "typeAnnotation",
+  "value"
+]);
+var LEFT__RIGHT = freeze(["left", "right"]);
+var ARGUMENT = freeze(["argument"]);
+var BODY = freeze(["body"]);
+var LABEL = freeze(["label"]);
+var CALLEE__TYPE_ARGUMENTS__ARGUMENTS = freeze(["callee", "typeArguments", "arguments"]);
+var EXPRESSION = freeze(["expression"]);
+var DECORATORS__ID__TYPE_PARAMETERS__SUPER_CLASS__SUPER_TYPE_ARGUMENTS__IMPLEMENTS__BODY = freeze([
+  "decorators",
+  "id",
+  "typeParameters",
+  "superClass",
+  "superTypeArguments",
+  "implements",
+  "body"
+]);
+var TEST__CONSEQUENT__ALTERNATE = freeze(["test", "consequent", "alternate"]);
+var LEFT__RIGHT__BODY = freeze(["left", "right", "body"]);
+var ID__TYPE_PARAMETERS__PARAMS__RETURN_TYPE__BODY = freeze([
+  "id",
+  "typeParameters",
+  "params",
+  "returnType",
+  "body"
+]);
+var KEY__VALUE = freeze(["key", "value"]);
+var LOCAL = freeze(["local"]);
+var OBJECT__PROPERTY = freeze(["object", "property"]);
+var DECORATORS__KEY__TYPE_ANNOTATION = freeze(["decorators", "key", "typeAnnotation"]);
+var EXPRESSION__TYPE_ANNOTATION = freeze(["expression", "typeAnnotation"]);
+var TYPE_PARAMETERS__PARAMS__RETURN_TYPE = freeze(["typeParameters", "params", "returnType"]);
+var EXPRESSION__TYPE_ARGUMENTS = freeze(["expression", "typeArguments"]);
+var MEMBERS = freeze(["members"]);
+var ID__BODY = freeze(["id", "body"]);
+var TYPES = freeze(["types"]);
+var TYPE_ANNOTATION = freeze(["typeAnnotation"]);
+var PARAMS = freeze(["params"]);
+var keys_default = freeze({
+  // Leaf nodes
+  DebuggerStatement: $EMPTY,
+  EmptyStatement: $EMPTY,
+  Literal: $EMPTY,
+  PrivateIdentifier: $EMPTY,
+  Super: $EMPTY,
+  TemplateElement: $EMPTY,
+  ThisExpression: $EMPTY,
+  JSXClosingFragment: $EMPTY,
+  JSXEmptyExpression: $EMPTY,
+  JSXIdentifier: $EMPTY,
+  JSXOpeningFragment: $EMPTY,
+  JSXText: $EMPTY,
+  TSAnyKeyword: $EMPTY,
+  TSBigIntKeyword: $EMPTY,
+  TSBooleanKeyword: $EMPTY,
+  TSIntrinsicKeyword: $EMPTY,
+  TSJSDocUnknownType: $EMPTY,
+  TSNeverKeyword: $EMPTY,
+  TSNullKeyword: $EMPTY,
+  TSNumberKeyword: $EMPTY,
+  TSObjectKeyword: $EMPTY,
+  TSStringKeyword: $EMPTY,
+  TSSymbolKeyword: $EMPTY,
+  TSThisType: $EMPTY,
+  TSUndefinedKeyword: $EMPTY,
+  TSUnknownKeyword: $EMPTY,
+  TSVoidKeyword: $EMPTY,
+  // Non-leaf nodes
+  AccessorProperty: DECORATORS__KEY__TYPE_ANNOTATION__VALUE,
+  ArrayExpression: freeze(["elements"]),
+  ArrayPattern: freeze(["decorators", "elements", "typeAnnotation"]),
+  ArrowFunctionExpression: freeze(["typeParameters", "params", "returnType", "body"]),
+  AssignmentExpression: LEFT__RIGHT,
+  AssignmentPattern: freeze(["decorators", "left", "right", "typeAnnotation"]),
+  AwaitExpression: ARGUMENT,
+  BinaryExpression: LEFT__RIGHT,
+  BlockStatement: BODY,
+  BreakStatement: LABEL,
+  CallExpression: CALLEE__TYPE_ARGUMENTS__ARGUMENTS,
+  CatchClause: freeze(["param", "body"]),
+  ChainExpression: EXPRESSION,
+  ClassBody: BODY,
+  ClassDeclaration: DECORATORS__ID__TYPE_PARAMETERS__SUPER_CLASS__SUPER_TYPE_ARGUMENTS__IMPLEMENTS__BODY,
+  ClassExpression: DECORATORS__ID__TYPE_PARAMETERS__SUPER_CLASS__SUPER_TYPE_ARGUMENTS__IMPLEMENTS__BODY,
+  ConditionalExpression: TEST__CONSEQUENT__ALTERNATE,
+  ContinueStatement: LABEL,
+  Decorator: EXPRESSION,
+  DoWhileStatement: freeze(["body", "test"]),
+  ExportAllDeclaration: freeze(["exported", "source", "attributes"]),
+  ExportDefaultDeclaration: freeze(["declaration"]),
+  ExportNamedDeclaration: freeze(["declaration", "specifiers", "source", "attributes"]),
+  ExportSpecifier: freeze(["local", "exported"]),
+  ExpressionStatement: EXPRESSION,
+  ForInStatement: LEFT__RIGHT__BODY,
+  ForOfStatement: LEFT__RIGHT__BODY,
+  ForStatement: freeze(["init", "test", "update", "body"]),
+  FunctionDeclaration: ID__TYPE_PARAMETERS__PARAMS__RETURN_TYPE__BODY,
+  FunctionExpression: ID__TYPE_PARAMETERS__PARAMS__RETURN_TYPE__BODY,
+  Identifier: freeze(["decorators", "typeAnnotation"]),
+  IfStatement: TEST__CONSEQUENT__ALTERNATE,
+  ImportAttribute: KEY__VALUE,
+  ImportDeclaration: freeze(["specifiers", "source", "attributes"]),
+  ImportDefaultSpecifier: LOCAL,
+  ImportExpression: freeze(["source", "options"]),
+  ImportNamespaceSpecifier: LOCAL,
+  ImportSpecifier: freeze(["imported", "local"]),
+  LabeledStatement: freeze(["label", "body"]),
+  LogicalExpression: LEFT__RIGHT,
+  MemberExpression: OBJECT__PROPERTY,
+  MetaProperty: freeze(["meta", "property"]),
+  MethodDefinition: freeze(["decorators", "key", "value"]),
+  NewExpression: CALLEE__TYPE_ARGUMENTS__ARGUMENTS,
+  ObjectExpression: freeze(["properties"]),
+  ObjectPattern: freeze(["decorators", "properties", "typeAnnotation"]),
+  ParenthesizedExpression: EXPRESSION,
+  Program: BODY,
+  Property: KEY__VALUE,
+  PropertyDefinition: DECORATORS__KEY__TYPE_ANNOTATION__VALUE,
+  RestElement: freeze(["decorators", "argument", "typeAnnotation"]),
+  ReturnStatement: ARGUMENT,
+  SequenceExpression: freeze(["expressions"]),
+  SpreadElement: ARGUMENT,
+  StaticBlock: BODY,
+  SwitchCase: freeze(["test", "consequent"]),
+  SwitchStatement: freeze(["discriminant", "cases"]),
+  TaggedTemplateExpression: freeze(["tag", "typeArguments", "quasi"]),
+  TemplateLiteral: freeze(["quasis", "expressions"]),
+  ThrowStatement: ARGUMENT,
+  TryStatement: freeze(["block", "handler", "finalizer"]),
+  UnaryExpression: ARGUMENT,
+  UpdateExpression: ARGUMENT,
+  V8IntrinsicExpression: freeze(["name", "arguments"]),
+  VariableDeclaration: freeze(["declarations"]),
+  VariableDeclarator: freeze(["id", "init"]),
+  WhileStatement: freeze(["test", "body"]),
+  WithStatement: freeze(["object", "body"]),
+  YieldExpression: ARGUMENT,
+  JSXAttribute: freeze(["name", "value"]),
+  JSXClosingElement: freeze(["name"]),
+  JSXElement: freeze(["openingElement", "children", "closingElement"]),
+  JSXExpressionContainer: EXPRESSION,
+  JSXFragment: freeze(["openingFragment", "children", "closingFragment"]),
+  JSXMemberExpression: OBJECT__PROPERTY,
+  JSXNamespacedName: freeze(["namespace", "name"]),
+  JSXOpeningElement: freeze(["name", "typeArguments", "attributes"]),
+  JSXSpreadAttribute: ARGUMENT,
+  JSXSpreadChild: EXPRESSION,
+  TSAbstractAccessorProperty: DECORATORS__KEY__TYPE_ANNOTATION,
+  TSAbstractMethodDefinition: KEY__VALUE,
+  TSAbstractPropertyDefinition: DECORATORS__KEY__TYPE_ANNOTATION,
+  TSArrayType: freeze(["elementType"]),
+  TSAsExpression: EXPRESSION__TYPE_ANNOTATION,
+  TSCallSignatureDeclaration: TYPE_PARAMETERS__PARAMS__RETURN_TYPE,
+  TSClassImplements: EXPRESSION__TYPE_ARGUMENTS,
+  TSConditionalType: freeze(["checkType", "extendsType", "trueType", "falseType"]),
+  TSConstructSignatureDeclaration: TYPE_PARAMETERS__PARAMS__RETURN_TYPE,
+  TSConstructorType: TYPE_PARAMETERS__PARAMS__RETURN_TYPE,
+  TSDeclareFunction: ID__TYPE_PARAMETERS__PARAMS__RETURN_TYPE__BODY,
+  TSEmptyBodyFunctionExpression: freeze(["id", "typeParameters", "params", "returnType"]),
+  TSEnumBody: MEMBERS,
+  TSEnumDeclaration: ID__BODY,
+  TSEnumMember: freeze(["id", "initializer"]),
+  TSExportAssignment: EXPRESSION,
+  TSExternalModuleReference: EXPRESSION,
+  TSFunctionType: TYPE_PARAMETERS__PARAMS__RETURN_TYPE,
+  TSImportEqualsDeclaration: freeze(["id", "moduleReference"]),
+  TSImportType: freeze(["source", "options", "qualifier", "typeArguments"]),
+  TSIndexSignature: freeze(["parameters", "typeAnnotation"]),
+  TSIndexedAccessType: freeze(["objectType", "indexType"]),
+  TSInferType: freeze(["typeParameter"]),
+  TSInstantiationExpression: EXPRESSION__TYPE_ARGUMENTS,
+  TSInterfaceBody: BODY,
+  TSInterfaceDeclaration: freeze(["id", "typeParameters", "extends", "body"]),
+  TSInterfaceHeritage: EXPRESSION__TYPE_ARGUMENTS,
+  TSIntersectionType: TYPES,
+  TSJSDocNonNullableType: TYPE_ANNOTATION,
+  TSJSDocNullableType: TYPE_ANNOTATION,
+  TSLiteralType: freeze(["literal"]),
+  TSMappedType: freeze(["key", "constraint", "nameType", "typeAnnotation"]),
+  TSMethodSignature: freeze(["key", "typeParameters", "params", "returnType"]),
+  TSModuleBlock: BODY,
+  TSModuleDeclaration: ID__BODY,
+  TSNamedTupleMember: freeze(["label", "elementType"]),
+  TSNamespaceExportDeclaration: freeze(["id"]),
+  TSNonNullExpression: EXPRESSION,
+  TSOptionalType: TYPE_ANNOTATION,
+  TSParameterProperty: freeze(["decorators", "parameter"]),
+  TSParenthesizedType: TYPE_ANNOTATION,
+  TSPropertySignature: freeze(["key", "typeAnnotation"]),
+  TSQualifiedName: LEFT__RIGHT,
+  TSRestType: TYPE_ANNOTATION,
+  TSSatisfiesExpression: EXPRESSION__TYPE_ANNOTATION,
+  TSTemplateLiteralType: freeze(["quasis", "types"]),
+  TSTupleType: freeze(["elementTypes"]),
+  TSTypeAliasDeclaration: freeze(["id", "typeParameters", "typeAnnotation"]),
+  TSTypeAnnotation: TYPE_ANNOTATION,
+  TSTypeAssertion: freeze(["typeAnnotation", "expression"]),
+  TSTypeLiteral: MEMBERS,
+  TSTypeOperator: TYPE_ANNOTATION,
+  TSTypeParameter: freeze(["name", "constraint", "default"]),
+  TSTypeParameterDeclaration: PARAMS,
+  TSTypeParameterInstantiation: PARAMS,
+  TSTypePredicate: freeze(["parameterName", "typeAnnotation"]),
+  TSTypeQuery: freeze(["exprName", "typeArguments"]),
+  TSTypeReference: freeze(["typeName", "typeArguments"]),
+  TSUnionType: TYPES
+});
+
+// ../node_modules/.pnpm/oxc-parser@0.161.0/node_modules/oxc-parser/src-js/wasm.js
+function parseSync2(filename, sourceText, options) {
+  return wrap(parseSync(filename, sourceText, options));
+}
+
+// ../packages/analyzer/dist/oxc-extractor.js
+var HTTP_METHODS = /* @__PURE__ */ new Set([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS"
+]);
+var PRISMA_OPERATIONS = /* @__PURE__ */ new Set([
+  "findMany",
+  "findUnique",
+  "findUniqueOrThrow",
+  "findFirst",
+  "findFirstOrThrow",
+  "create",
+  "createMany",
+  "createManyAndReturn",
+  "update",
+  "updateMany",
+  "updateManyAndReturn",
+  "upsert",
+  "delete",
+  "deleteMany",
+  "count",
+  "aggregate",
+  "groupBy"
+]);
+var DRIZZLE_FACTORIES = {
+  pgTable: "pg",
+  mysqlTable: "mysql",
+  sqliteTable: "sqlite",
+  singlestoreTable: "singlestore"
+};
+function buildLineStarts(source) {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source.charCodeAt(i) === 10) {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+function offsetToLine(lineStarts, offset) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    const start = lineStarts[mid] ?? 0;
+    if (start <= offset) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return Math.max(1, hi + 1);
+}
+function unquoteStaticLiteral(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2)
+    return null;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  if (first === '"' && last === '"' || first === "'" && last === "'") {
+    return trimmed.slice(1, -1);
+  }
+  if (first === "`" && last === "`" && !trimmed.includes("${")) {
+    return trimmed.slice(1, -1);
+  }
+  return null;
+}
+function unwrapExpression(expr) {
+  let current = expr;
+  while (current.type === "ParenthesizedExpression" || current.type === "TSAsExpression" || current.type === "TSSatisfiesExpression" || current.type === "TSNonNullExpression") {
+    current = current.expression;
+  }
+  return current;
+}
+function extractApiPathFromArg(arg) {
+  const expr = unwrapExpression(arg);
+  if (expr.type === "Literal" && typeof expr.value === "string") {
+    return normalizeApiPath(expr.value);
+  }
+  if (expr.type === "TemplateLiteral") {
+    const parts = [];
+    for (let i = 0; i < expr.quasis.length; i++) {
+      const cooked = expr.quasis[i]?.value.cooked ?? "";
+      parts.push(cooked);
+      if (i < expr.expressions.length) {
+        parts.push(":param");
+      }
+    }
+    return normalizeApiPath(parts.join(""));
+  }
+  return null;
+}
+function normalizeApiPath(rawUrl) {
+  let candidate = rawUrl.trim();
+  if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+    try {
+      const parsed = new URL(candidate);
+      candidate = parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+  const queryIdx = candidate.indexOf("?");
+  if (queryIdx !== -1) {
+    candidate = candidate.slice(0, queryIdx);
+  }
+  const hashIdx = candidate.indexOf("#");
+  if (hashIdx !== -1) {
+    candidate = candidate.slice(0, hashIdx);
+  }
+  if (!candidate.startsWith("/api/") && candidate !== "/api") {
+    return null;
+  }
+  return candidate.replace(/\/+$/, "") || "/api";
+}
+function extractStringLiteral(node) {
+  if (!node)
+    return null;
+  if (node.type === "Literal" && typeof node.value === "string") {
+    return node.value;
+  }
+  return null;
+}
+function extractReferencesFromExpression(expr, columnName, lineStarts, refs) {
+  const current = unwrapExpression(expr);
+  if (current.type !== "CallExpression") {
+    return;
+  }
+  if (current.callee.type === "MemberExpression" && !current.callee.computed && current.callee.property.type === "Identifier") {
+    if (current.callee.property.name === "references") {
+      const firstArg = current.arguments[0];
+      if (firstArg && firstArg.type !== "SpreadElement") {
+        const refTarget = extractDrizzleArrowTarget(firstArg);
+        if (refTarget) {
+          refs.push({
+            columnName,
+            targetVarName: refTarget.varName,
+            ...refTarget.colName ? { targetColumn: refTarget.colName } : {},
+            line: offsetToLine(lineStarts, current.start)
+          });
+        }
+      }
+    }
+    extractReferencesFromExpression(current.callee.object, columnName, lineStarts, refs);
+  }
+}
+function extractDrizzleArrowTarget(expr) {
+  const unwrapped = unwrapExpression(expr);
+  let bodyExpr = null;
+  if (unwrapped.type === "ArrowFunctionExpression") {
+    if (unwrapped.body.type === "BlockStatement") {
+      for (const stmt of unwrapped.body.body) {
+        if (stmt.type === "ReturnStatement" && stmt.argument) {
+          bodyExpr = stmt.argument;
+          break;
+        }
+      }
+    } else {
+      bodyExpr = unwrapped.body;
+    }
+  } else if (unwrapped.type === "FunctionExpression" && unwrapped.body) {
+    for (const stmt of unwrapped.body.body) {
+      if (stmt.type === "ReturnStatement" && stmt.argument) {
+        bodyExpr = stmt.argument;
+        break;
+      }
+    }
+  }
+  if (!bodyExpr)
+    return null;
+  const target = unwrapExpression(bodyExpr);
+  if (target.type === "MemberExpression" && !target.computed && target.object.type === "Identifier" && target.property.type === "Identifier") {
+    return { varName: target.object.name, colName: target.property.name };
+  }
+  return null;
+}
+function walkAst(root, handlers) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object")
+      continue;
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        stack.push(current[i]);
+      }
+      continue;
+    }
+    const record = current;
+    const nodeType = record.type;
+    if (typeof nodeType === "string") {
+      const fn = handlers[nodeType];
+      if (fn) {
+        fn(current);
+      }
+    }
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (!key || key === "type" || key === "start" || key === "end" || key === "loc" || key === "span") {
+        continue;
+      }
+      const val = record[key];
+      if (val && typeof val === "object") {
+        stack.push(val);
+      }
+    }
+  }
+}
+function extractForeignKeyCallsFromThirdArg(expr, lineStarts, refs) {
+  walkAst(expr, {
+    CallExpression(call) {
+      const isFkCall = call.callee.type === "Identifier" && call.callee.name === "foreignKey" || call.callee.type === "MemberExpression" && !call.callee.computed && call.callee.property.type === "Identifier" && call.callee.property.name === "foreignKey";
+      if (!isFkCall)
+        return;
+      const arg0 = call.arguments[0];
+      if (!arg0 || arg0.type !== "ObjectExpression")
+        return;
+      let localCol = "fk";
+      const targetVars = [];
+      for (const prop of arg0.properties) {
+        if (prop.type !== "Property" || prop.key.type !== "Identifier")
+          continue;
+        if (prop.key.name === "columns" && prop.value.type === "ArrayExpression") {
+          const el = prop.value.elements[0];
+          if (el && el.type === "MemberExpression" && !el.computed && el.property.type === "Identifier") {
+            localCol = el.property.name;
+          }
+        }
+        if (prop.key.name === "foreignColumns" && prop.value.type === "ArrayExpression") {
+          for (const el of prop.value.elements) {
+            if (el && el.type === "MemberExpression" && !el.computed && el.object.type === "Identifier" && el.property.type === "Identifier") {
+              targetVars.push({ varName: el.object.name, colName: el.property.name });
+            }
+          }
+        }
+      }
+      for (const tv of targetVars) {
+        refs.push({
+          columnName: localCol,
+          targetVarName: tv.varName,
+          ...tv.colName ? { targetColumn: tv.colName } : {},
+          line: offsetToLine(lineStarts, call.start)
+        });
+      }
+    }
+  });
+}
+function detectTopLevelDirective(program) {
+  for (const stmt of program.body) {
+    if (stmt.type !== "ExpressionStatement") {
+      break;
+    }
+    const dir = typeof stmt.directive === "string" ? stmt.directive : stmt.expression.type === "Literal" && typeof stmt.expression.value === "string" ? stmt.expression.value : null;
+    if (dir === "use client")
+      return "use_client";
+    if (dir === "use server")
+      return "use_server";
+    if (dir === null)
+      break;
+  }
+  return void 0;
+}
+function extractModuleInfo(filePath, sourceText) {
+  const lineStarts = buildLineStarts(sourceText);
+  const loc = sourceText.length === 0 ? 0 : lineStarts.length;
+  const parsed = parseSync2(filePath, sourceText, {
+    sourceType: "unambiguous"
+  });
+  const program = parsed.program;
+  const mod = parsed.module;
+  const directive = detectTopLevelDirective(program);
+  const typeOnlyImportStarts = /* @__PURE__ */ new Set();
+  for (const stmt of program.body) {
+    if (stmt.type === "ImportDeclaration" && stmt.importKind === "type") {
+      typeOnlyImportStarts.add(stmt.start);
+    }
+  }
+  const imports = [];
+  for (const imp of mod.staticImports) {
+    const specifier = imp.moduleRequest.value;
+    const line = offsetToLine(lineStarts, imp.start);
+    const bindings = [];
+    let isNamespace = false;
+    let namespaceLocalName;
+    for (const entry of imp.entries) {
+      const kind = String(entry.importName.kind);
+      if (kind === "NamespaceObject") {
+        isNamespace = true;
+        namespaceLocalName = entry.localName.value;
+      } else if (kind === "Default") {
+        bindings.push({
+          importedName: "default",
+          localName: entry.localName.value,
+          isType: entry.isType
+        });
+      } else if (kind === "Name" || kind === "Source") {
+        bindings.push({
+          importedName: entry.importName.name ?? entry.localName.value,
+          localName: entry.localName.value,
+          isType: entry.isType
+        });
+      }
+    }
+    const declaredTypeOnly = typeOnlyImportStarts.has(imp.start);
+    const isTypeOnly = declaredTypeOnly || imp.entries.length > 0 && imp.entries.every((e) => e.isType);
+    const isSideEffect = !isTypeOnly && imp.entries.length === 0;
+    imports.push({
+      specifier,
+      bindings,
+      isNamespace,
+      ...namespaceLocalName ? { namespaceLocalName } : {},
+      isSideEffect,
+      isTypeOnly,
+      line
+    });
+  }
+  const dynamicImports = [];
+  for (const dyn of mod.dynamicImports) {
+    const rawReq = sourceText.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
+    const specifier = unquoteStaticLiteral(rawReq);
+    if (specifier) {
+      dynamicImports.push({
+        specifier,
+        line: offsetToLine(lineStarts, dyn.start)
+      });
+    }
+  }
+  const definedExportSet = /* @__PURE__ */ new Set();
+  const allExportSet = /* @__PURE__ */ new Set();
+  const httpMethodSet = /* @__PURE__ */ new Set();
+  const reExports = [];
+  const starExports = [];
+  for (const exp of mod.staticExports) {
+    for (const entry of exp.entries) {
+      const line = offsetToLine(lineStarts, entry.start);
+      const exportKind = String(entry.exportName.kind);
+      const importKind = String(entry.importName.kind);
+      if (entry.moduleRequest !== null) {
+        const specifier = entry.moduleRequest.value;
+        if (importKind === "AllButDefault") {
+          starExports.push({ specifier, isType: entry.isType, line });
+        } else if (importKind === "All") {
+          const nsAlias = entry.exportName.name ?? void 0;
+          if (nsAlias) {
+            allExportSet.add(nsAlias);
+          }
+          starExports.push({
+            specifier,
+            ...nsAlias ? { namespaceAlias: nsAlias } : {},
+            isType: entry.isType,
+            line
+          });
+        } else {
+          const exportedName = exportKind === "Default" ? "default" : entry.exportName.name ?? entry.importName.name ?? "";
+          const importedName = importKind === "Name" ? entry.importName.name ?? exportedName : exportedName;
+          if (exportedName) {
+            allExportSet.add(exportedName);
+            reExports.push({
+              specifier,
+              exportedName,
+              importedName,
+              isType: entry.isType,
+              line
+            });
+            if (!entry.isType && HTTP_METHODS.has(exportedName)) {
+              httpMethodSet.add(exportedName);
+            }
+          }
+        }
+      } else {
+        const exportedName = exportKind === "Default" ? "default" : entry.exportName.name ?? entry.localName.name ?? "";
+        if (exportedName) {
+          definedExportSet.add(exportedName);
+          allExportSet.add(exportedName);
+          if (!entry.isType && HTTP_METHODS.has(exportedName)) {
+            httpMethodSet.add(exportedName);
+          }
+        }
+      }
+    }
+  }
+  let hasLocalDeclarations = false;
+  for (const stmt of program.body) {
+    if (stmt.type === "ImportDeclaration" || stmt.type === "ExportAllDeclaration") {
+      continue;
+    }
+    if (stmt.type === "ExportNamedDeclaration" && stmt.source !== null) {
+      continue;
+    }
+    hasLocalDeclarations = true;
+    break;
+  }
+  let hasJsx = false;
+  let hasFunctionLevelUseServer = false;
+  const fetchCalls = [];
+  const envKeySet = /* @__PURE__ */ new Set();
+  const prismaCalls = [];
+  const drizzleTables = [];
+  walkAst(program, {
+    JSXElement() {
+      hasJsx = true;
+    },
+    JSXFragment() {
+      hasJsx = true;
+    },
+    BlockStatement(block) {
+      const first = block.body[0];
+      if (first && first.type === "ExpressionStatement") {
+        const dir = typeof first.directive === "string" ? first.directive : first.expression.type === "Literal" && typeof first.expression.value === "string" ? first.expression.value : null;
+        if (dir === "use server") {
+          hasFunctionLevelUseServer = true;
+        }
+      }
+    },
+    MemberExpression(node) {
+      if (node.object.type === "MemberExpression" && !node.object.computed && node.object.object.type === "Identifier" && node.object.object.name === "process" && node.object.property.type === "Identifier" && node.object.property.name === "env") {
+        if (!node.computed && node.property.type === "Identifier") {
+          envKeySet.add(node.property.name);
+        } else if (node.computed && node.property.type === "Literal" && typeof node.property.value === "string" && node.property.value.length > 0) {
+          envKeySet.add(node.property.value);
+        }
+      }
+    },
+    CallExpression(call) {
+      const isFetchCall = call.callee.type === "Identifier" && call.callee.name === "fetch" || call.callee.type === "MemberExpression" && !call.callee.computed && call.callee.property.type === "Identifier" && call.callee.property.name === "fetch";
+      if (isFetchCall) {
+        const firstArg = call.arguments[0];
+        if (firstArg && firstArg.type !== "SpreadElement") {
+          const apiPath = extractApiPathFromArg(firstArg);
+          if (apiPath) {
+            fetchCalls.push({
+              path: apiPath,
+              line: offsetToLine(lineStarts, call.start)
+            });
+          }
+        }
+      }
+      if (call.callee.type === "Identifier" && call.callee.name === "require") {
+        const firstArg = call.arguments[0];
+        if (firstArg && firstArg.type !== "SpreadElement") {
+          const reqSpec = extractStringLiteral(unwrapExpression(firstArg));
+          if (reqSpec) {
+            imports.push({
+              specifier: reqSpec,
+              bindings: [],
+              isNamespace: false,
+              isSideEffect: true,
+              isTypeOnly: false,
+              line: offsetToLine(lineStarts, call.start)
+            });
+          }
+        }
+      }
+      if (call.callee.type === "MemberExpression" && !call.callee.computed && call.callee.property.type === "Identifier" && PRISMA_OPERATIONS.has(call.callee.property.name)) {
+        const operation = call.callee.property.name;
+        const inner = unwrapExpression(call.callee.object);
+        if (inner.type === "MemberExpression" && !inner.computed && inner.property.type === "Identifier") {
+          prismaCalls.push({
+            modelDelegate: inner.property.name,
+            operation,
+            line: offsetToLine(lineStarts, call.start)
+          });
+        }
+      }
+    },
+    VariableDeclarator(decl) {
+      if (decl.id.type !== "Identifier" || !decl.init) {
+        return;
+      }
+      const varName = decl.id.name;
+      const init = unwrapExpression(decl.init);
+      if (init.type !== "CallExpression") {
+        return;
+      }
+      let dialect = null;
+      if (init.callee.type === "Identifier") {
+        dialect = DRIZZLE_FACTORIES[init.callee.name] ?? null;
+      } else if (init.callee.type === "MemberExpression" && !init.callee.computed && init.callee.property.type === "Identifier" && init.callee.property.name === "table") {
+        dialect = "pg";
+      }
+      if (!dialect) {
+        return;
+      }
+      const firstArg = init.arguments[0];
+      if (!firstArg || firstArg.type === "SpreadElement") {
+        return;
+      }
+      const tableName = extractStringLiteral(firstArg);
+      if (!tableName) {
+        return;
+      }
+      const references = [];
+      const colsArg = init.arguments[1];
+      if (colsArg && colsArg.type === "ObjectExpression") {
+        for (const prop of colsArg.properties) {
+          if (prop.type !== "Property")
+            continue;
+          const colName = prop.key.type === "Identifier" ? prop.key.name : prop.key.type === "Literal" && typeof prop.key.value === "string" ? prop.key.value : null;
+          if (!colName)
+            continue;
+          extractReferencesFromExpression(prop.value, colName, lineStarts, references);
+        }
+      }
+      const thirdArg = init.arguments[2];
+      if (thirdArg && thirdArg.type !== "SpreadElement") {
+        extractForeignKeyCallsFromThirdArg(thirdArg, lineStarts, references);
+      }
+      drizzleTables.push({
+        varName,
+        tableName,
+        dialect,
+        exported: definedExportSet.has(varName),
+        references,
+        line: offsetToLine(lineStarts, decl.start)
+      });
+    }
+  });
+  return {
+    filePath,
+    loc,
+    ...directive ? { directive } : {},
+    hasFunctionLevelUseServer,
+    hasJsx,
+    hasLocalDeclarations,
+    definedExports: [...definedExportSet].sort(),
+    allExportedSymbols: [...allExportSet].sort(),
+    httpMethods: [...httpMethodSet].sort(),
+    imports,
+    dynamicImports,
+    reExports,
+    starExports,
+    fetchCalls,
+    envKeys: [...envKeySet].sort(),
+    prismaCalls,
+    drizzleTables
+  };
+}
+
+// ../packages/analyzer/dist/redactor.js
+import { createHash, randomBytes } from "node:crypto";
+import path2 from "node:path";
+function sha256Hex(salt, namespace, value, length) {
+  return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, length);
+}
+function redactGraphIR(ir, saltOverride) {
+  const salt = saltOverride ?? randomBytes(16).toString("hex");
+  const nodeIdMap = /* @__PURE__ */ new Map();
+  const redactedNodes = ir.nodes.map((node) => {
+    const hashSymbol = (sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;
+    if (node.filePath) {
+      const ext = path2.extname(node.filePath);
+      const pathHash = sha256Hex(salt, "path", node.filePath, 16);
+      const redactedPath = `redacted/${pathHash}${ext}`;
+      const isFileNode = node.id.startsWith("file:");
+      const redactedId = isFileNode ? `file:${redactedPath}` : node.id;
+      nodeIdMap.set(node.id, redactedId);
+      const { summary: _omitSummary2, ...rest2 } = node;
+      return {
+        ...rest2,
+        id: redactedId,
+        label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
+        filePath: redactedPath,
+        exportedSymbols: node.exportedSymbols.map(hashSymbol)
+      };
+    }
+    nodeIdMap.set(node.id, node.id);
+    const { summary: _omitSummary, ...rest } = node;
+    return {
+      ...rest,
+      exportedSymbols: node.exportedSymbols.map(hashSymbol)
+    };
+  });
+  const edgeBuckets = /* @__PURE__ */ new Map();
+  for (const edge of ir.edges) {
+    const newSource = nodeIdMap.get(edge.source) ?? edge.source;
+    const newTarget = nodeIdMap.get(edge.target) ?? edge.target;
+    const newId = `${newSource}->${newTarget}:${edge.kind}`;
+    const newSymbols = edge.kind === "sdk_call" ? edge.symbols : edge.symbols.map((sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`);
+    const existing = edgeBuckets.get(newId);
+    if (existing) {
+      const merged = /* @__PURE__ */ new Set([...existing.symbols, ...newSymbols]);
+      existing.symbols = [...merged];
+      if (edge.line !== void 0 && (existing.line === void 0 || edge.line < existing.line)) {
+        existing.line = edge.line;
+      }
+    } else {
+      edgeBuckets.set(newId, {
+        ...edge,
+        id: newId,
+        source: newSource,
+        target: newTarget,
+        symbols: newSymbols
+      });
+    }
+  }
+  const redactedDomains = ir.domains.map((domain) => {
+    const { summary: _omitSummary, ...rest } = domain;
+    return rest;
+  });
+  const nodes = redactedNodes;
+  const edges = [...edgeBuckets.values()];
+  return {
+    ...ir,
+    redacted: true,
+    domains: redactedDomains,
+    nodes,
+    edges,
+    stats: {
+      ...ir.stats,
+      totalNodes: nodes.length,
+      totalEdges: edges.length
+    }
+  };
+}
+
+// ../packages/analyzer/dist/resolver.js
+import { readFile, realpath } from "node:fs/promises";
+import path3 from "node:path";
+
+// ../packages/analyzer/dist/sdk-registry.js
+var EXTERNAL_SDK_REGISTRY = [
+  // Payments & Billing
+  {
+    id: "sdk:stripe",
+    label: "Stripe",
+    category: "payments",
+    packages: ["stripe", "@stripe/stripe-js", "@stripe/react-stripe-js"]
+  },
+  {
+    id: "sdk:lemonsqueezy",
+    label: "Lemon Squeezy",
+    category: "payments",
+    packages: ["@lemonsqueezy/lemonsqueezy.js"]
+  },
+  {
+    id: "sdk:paddle",
+    label: "Paddle",
+    category: "payments",
+    packages: ["@paddle/paddle-node-sdk", "@paddle/paddle-js"]
+  },
+  {
+    id: "sdk:polar",
+    label: "Polar",
+    category: "payments",
+    packages: ["@polar-sh/sdk", "@polar-sh/nextjs"]
+  },
+  // Auth & Identity
+  {
+    id: "sdk:clerk",
+    label: "Clerk",
+    category: "auth",
+    packages: ["@clerk/nextjs", "@clerk/backend", "@clerk/react", "@clerk/clerk-sdk-node"],
+    prefixes: ["@clerk/"]
+  },
+  {
+    id: "sdk:auth0",
+    label: "Auth0",
+    category: "auth",
+    packages: ["auth0", "@auth0/nextjs-auth0", "@auth0/auth0-react"],
+    prefixes: ["@auth0/"]
+  },
+  {
+    id: "sdk:better-auth",
+    label: "Better Auth",
+    category: "auth",
+    packages: ["better-auth"],
+    prefixes: ["@better-auth/"]
+  },
+  {
+    id: "sdk:next-auth",
+    label: "Auth.js / NextAuth",
+    category: "auth",
+    packages: ["next-auth", "@auth/core"],
+    prefixes: ["@auth/"]
+  },
+  {
+    id: "sdk:workos",
+    label: "WorkOS",
+    category: "auth",
+    packages: ["@workos-inc/node", "@workos-inc/authkit-nextjs"],
+    prefixes: ["@workos-inc/"]
+  },
+  {
+    id: "sdk:stytch",
+    label: "Stytch",
+    category: "auth",
+    packages: ["stytch", "@stytch/nextjs"],
+    prefixes: ["@stytch/"]
+  },
+  // AI & LLM
+  {
+    id: "sdk:openai",
+    label: "OpenAI",
+    category: "ai",
+    packages: ["openai", "@ai-sdk/openai"]
+  },
+  {
+    id: "sdk:anthropic",
+    label: "Anthropic",
+    category: "ai",
+    packages: ["@anthropic-ai/sdk", "@ai-sdk/anthropic"]
+  },
+  {
+    id: "sdk:google-genai",
+    label: "Google GenAI",
+    category: "ai",
+    packages: ["@google/genai", "@google/generative-ai", "@ai-sdk/google"]
+  },
+  {
+    id: "sdk:vercel-ai",
+    label: "Vercel AI SDK",
+    category: "ai",
+    packages: ["ai"],
+    prefixes: ["@ai-sdk/"]
+  },
+  {
+    id: "sdk:langchain",
+    label: "LangChain",
+    category: "ai",
+    packages: ["langchain"],
+    prefixes: ["@langchain/"]
+  },
+  {
+    id: "sdk:mastra",
+    label: "Mastra",
+    category: "ai",
+    packages: ["@mastra/core"],
+    prefixes: ["@mastra/"]
+  },
+  {
+    id: "sdk:replicate",
+    label: "Replicate",
+    category: "ai",
+    packages: ["replicate"]
+  },
+  {
+    id: "sdk:groq",
+    label: "Groq",
+    category: "ai",
+    packages: ["groq-sdk", "@ai-sdk/groq"]
+  },
+  {
+    id: "sdk:cohere",
+    label: "Cohere",
+    category: "ai",
+    packages: ["cohere-ai", "@ai-sdk/cohere"]
+  },
+  {
+    id: "sdk:mistral",
+    label: "Mistral AI",
+    category: "ai",
+    packages: ["@mistralai/mistralai", "@ai-sdk/mistral"]
+  },
+  {
+    id: "sdk:ollama",
+    label: "Ollama",
+    category: "ai",
+    packages: ["ollama", "ollama-ai-provider"]
+  },
+  {
+    id: "sdk:together-ai",
+    label: "Together AI",
+    category: "ai",
+    packages: ["together-ai", "@ai-sdk/togetherai"]
+  },
+  {
+    id: "sdk:openrouter",
+    label: "OpenRouter",
+    category: "ai",
+    packages: ["@openrouter/sdk", "@openrouter/ai-sdk-provider"]
+  },
+  {
+    id: "sdk:aws-bedrock",
+    label: "AWS Bedrock",
+    category: "ai",
+    packages: [
+      "@aws-sdk/client-bedrock-runtime",
+      "@aws-sdk/client-bedrock",
+      "@ai-sdk/amazon-bedrock"
+    ]
+  },
+  {
+    id: "sdk:pinecone",
+    label: "Pinecone",
+    category: "ai",
+    packages: ["@pinecone-database/pinecone"]
+  },
+  {
+    id: "sdk:qdrant",
+    label: "Qdrant",
+    category: "ai",
+    packages: ["@qdrant/js-client-rest"]
+  },
+  // Databases & ORMs
+  {
+    id: "sdk:supabase",
+    label: "Supabase",
+    category: "database",
+    packages: ["@supabase/supabase-js", "@supabase/ssr"],
+    prefixes: ["@supabase/"]
+  },
+  {
+    id: "sdk:prisma",
+    label: "Prisma",
+    category: "database",
+    packages: ["@prisma/client", "@prisma/extension-accelerate"],
+    prefixes: ["@prisma/adapter-"]
+  },
+  {
+    id: "sdk:drizzle",
+    label: "Drizzle ORM",
+    category: "database",
+    packages: ["drizzle-orm"]
+  },
+  {
+    id: "sdk:neon",
+    label: "Neon",
+    category: "database",
+    packages: ["@neondatabase/serverless"]
+  },
+  {
+    id: "sdk:planetscale",
+    label: "PlanetScale",
+    category: "database",
+    packages: ["@planetscale/database"]
+  },
+  {
+    id: "sdk:turso",
+    label: "Turso / LibSQL",
+    category: "database",
+    packages: ["@libsql/client"]
+  },
+  {
+    id: "sdk:postgres",
+    label: "PostgreSQL",
+    category: "database",
+    packages: ["pg", "postgres", "@vercel/postgres"]
+  },
+  {
+    id: "sdk:mysql",
+    label: "MySQL",
+    category: "database",
+    packages: ["mysql2"]
+  },
+  {
+    id: "sdk:mongodb",
+    label: "MongoDB",
+    category: "database",
+    packages: ["mongodb", "mongoose"]
+  },
+  {
+    id: "sdk:kysely",
+    label: "Kysely",
+    category: "database",
+    packages: ["kysely"]
+  },
+  {
+    id: "sdk:typeorm",
+    label: "TypeORM",
+    category: "database",
+    packages: ["typeorm"]
+  },
+  {
+    id: "sdk:convex",
+    label: "Convex",
+    category: "database",
+    packages: ["convex"]
+  },
+  {
+    id: "sdk:firebase",
+    label: "Firebase",
+    category: "database",
+    packages: ["firebase", "firebase-admin"],
+    prefixes: ["@firebase/"]
+  },
+  // Caching, Queues & Workflows
+  {
+    id: "sdk:upstash-redis",
+    label: "Upstash Redis",
+    category: "cache",
+    packages: ["@upstash/redis", "@upstash/ratelimit"]
+  },
+  {
+    id: "sdk:upstash-qstash",
+    label: "Upstash QStash",
+    category: "queue",
+    packages: ["@upstash/qstash"]
+  },
+  {
+    id: "sdk:redis",
+    label: "Redis",
+    category: "cache",
+    packages: ["redis", "ioredis", "@vercel/kv"]
+  },
+  {
+    id: "sdk:bullmq",
+    label: "BullMQ",
+    category: "queue",
+    packages: ["bullmq"]
+  },
+  {
+    id: "sdk:inngest",
+    label: "Inngest",
+    category: "workflow",
+    packages: ["inngest"]
+  },
+  {
+    id: "sdk:trigger-dev",
+    label: "Trigger.dev",
+    category: "workflow",
+    packages: ["@trigger.dev/sdk"],
+    prefixes: ["@trigger.dev/"]
+  },
+  {
+    id: "sdk:temporal",
+    label: "Temporal",
+    category: "workflow",
+    packages: ["@temporalio/client", "@temporalio/worker", "@temporalio/workflow"],
+    prefixes: ["@temporalio/"]
+  },
+  {
+    id: "sdk:vercel-workflow",
+    label: "Vercel Workflow",
+    category: "workflow",
+    packages: ["workflow", "@vercel/queue"]
+  },
+  // Email & Messaging
+  {
+    id: "sdk:resend",
+    label: "Resend",
+    category: "messaging",
+    packages: ["resend"]
+  },
+  {
+    id: "sdk:sendgrid",
+    label: "SendGrid",
+    category: "messaging",
+    packages: ["@sendgrid/mail"]
+  },
+  {
+    id: "sdk:postmark",
+    label: "Postmark",
+    category: "messaging",
+    packages: ["postmark"]
+  },
+  {
+    id: "sdk:nodemailer",
+    label: "Nodemailer",
+    category: "messaging",
+    packages: ["nodemailer"]
+  },
+  {
+    id: "sdk:twilio",
+    label: "Twilio",
+    category: "messaging",
+    packages: ["twilio"]
+  },
+  {
+    id: "sdk:slack",
+    label: "Slack",
+    category: "messaging",
+    packages: ["@slack/web-api", "@slack/bolt"],
+    prefixes: ["@slack/"]
+  },
+  {
+    id: "sdk:discord",
+    label: "Discord",
+    category: "messaging",
+    packages: ["discord.js"]
+  },
+  {
+    id: "sdk:pusher",
+    label: "Pusher",
+    category: "realtime",
+    packages: ["pusher", "pusher-js"]
+  },
+  {
+    id: "sdk:ably",
+    label: "Ably",
+    category: "realtime",
+    packages: ["ably"]
+  },
+  {
+    id: "sdk:liveblocks",
+    label: "Liveblocks",
+    category: "realtime",
+    packages: ["@liveblocks/client", "@liveblocks/node", "@liveblocks/react"],
+    prefixes: ["@liveblocks/"]
+  },
+  // Observability & Analytics
+  {
+    id: "sdk:sentry",
+    label: "Sentry",
+    category: "observability",
+    packages: ["@sentry/nextjs", "@sentry/node", "@sentry/react", "@sentry/core"],
+    prefixes: ["@sentry/"]
+  },
+  {
+    id: "sdk:posthog",
+    label: "PostHog",
+    category: "analytics",
+    packages: ["posthog-js", "posthog-node"]
+  },
+  {
+    id: "sdk:mixpanel",
+    label: "Mixpanel",
+    category: "analytics",
+    packages: ["mixpanel", "mixpanel-browser"]
+  },
+  {
+    id: "sdk:segment",
+    label: "Segment",
+    category: "analytics",
+    packages: ["@segment/analytics-node", "@segment/analytics-next"]
+  },
+  {
+    id: "sdk:datadog",
+    label: "Datadog",
+    category: "observability",
+    packages: ["dd-trace"],
+    prefixes: ["@datadog/"]
+  },
+  {
+    id: "sdk:opentelemetry",
+    label: "OpenTelemetry",
+    category: "observability",
+    packages: ["@vercel/otel"],
+    prefixes: ["@opentelemetry/"]
+  },
+  {
+    id: "sdk:launchdarkly",
+    label: "LaunchDarkly",
+    category: "feature_flags",
+    packages: ["@launchdarkly/node-server-sdk", "launchdarkly-js-client-sdk"],
+    prefixes: ["@launchdarkly/"]
+  },
+  {
+    id: "sdk:statsig",
+    label: "Statsig",
+    category: "feature_flags",
+    packages: ["statsig-node", "statsig-js", "@statsig/js-client"],
+    prefixes: ["@statsig/"]
+  },
+  // Cloud Providers, Storage & Media
+  {
+    id: "sdk:aws",
+    label: "AWS SDK",
+    category: "cloud",
+    packages: ["aws-sdk"],
+    prefixes: ["@aws-sdk/"]
+  },
+  {
+    id: "sdk:google-cloud",
+    label: "Google Cloud",
+    category: "cloud",
+    packages: [],
+    prefixes: ["@google-cloud/"]
+  },
+  {
+    id: "sdk:azure",
+    label: "Azure SDK",
+    category: "cloud",
+    packages: [],
+    prefixes: ["@azure/"]
+  },
+  {
+    id: "sdk:cloudflare",
+    label: "Cloudflare",
+    category: "cloud",
+    packages: ["cloudflare"],
+    prefixes: ["@cloudflare/"]
+  },
+  {
+    id: "sdk:vercel-blob",
+    label: "Vercel Blob",
+    category: "storage",
+    packages: ["@vercel/blob"]
+  },
+  {
+    id: "sdk:cloudinary",
+    label: "Cloudinary",
+    category: "media",
+    packages: ["cloudinary"]
+  },
+  {
+    id: "sdk:uploadthing",
+    label: "UploadThing",
+    category: "storage",
+    packages: ["uploadthing"],
+    prefixes: ["@uploadthing/"]
+  },
+  // Search, CMS & Dev Platforms
+  {
+    id: "sdk:algolia",
+    label: "Algolia",
+    category: "search",
+    packages: ["algoliasearch"],
+    prefixes: ["@algolia/"]
+  },
+  {
+    id: "sdk:meilisearch",
+    label: "Meilisearch",
+    category: "search",
+    packages: ["meilisearch"]
+  },
+  {
+    id: "sdk:elasticsearch",
+    label: "Elasticsearch",
+    category: "search",
+    packages: ["@elastic/elasticsearch"]
+  },
+  {
+    id: "sdk:sanity",
+    label: "Sanity",
+    category: "cms",
+    packages: ["@sanity/client", "next-sanity"]
+  },
+  {
+    id: "sdk:contentful",
+    label: "Contentful",
+    category: "cms",
+    packages: ["contentful"]
+  },
+  {
+    id: "sdk:github",
+    label: "GitHub / Octokit",
+    category: "devtools",
+    packages: ["octokit"],
+    prefixes: ["@octokit/"]
+  },
+  {
+    id: "sdk:linear",
+    label: "Linear",
+    category: "devtools",
+    packages: ["@linear/sdk"]
+  }
+];
+var EXACT_PACKAGE_MAP = /* @__PURE__ */ new Map();
+var PREFIX_RULES = [];
+for (const def of EXTERNAL_SDK_REGISTRY) {
+  for (const pkg of def.packages) {
+    EXACT_PACKAGE_MAP.set(pkg, def);
+  }
+  if (def.prefixes) {
+    for (const prefix of def.prefixes) {
+      PREFIX_RULES.push({ prefix, def });
+    }
+  }
+}
+function extractPackageName(specifier) {
+  if (!specifier || specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("#") || specifier.startsWith("node:") || specifier.startsWith("http://") || specifier.startsWith("https://")) {
+    return null;
+  }
+  if (specifier.startsWith("@")) {
+    const parts = specifier.split("/");
+    if (parts.length < 2 || !parts[0] || !parts[1]) {
+      return null;
+    }
+    return `${parts[0]}/${parts[1]}`;
+  }
+  const slashIdx = specifier.indexOf("/");
+  return slashIdx === -1 ? specifier : specifier.slice(0, slashIdx);
+}
+function matchExternalSdk(specifier) {
+  const pkgName = extractPackageName(specifier);
+  if (!pkgName) {
+    return null;
+  }
+  const exact = EXACT_PACKAGE_MAP.get(pkgName);
+  if (exact) {
+    return exact;
+  }
+  for (const rule of PREFIX_RULES) {
+    if (pkgName.startsWith(rule.prefix)) {
+      return rule.def;
+    }
+  }
+  return null;
+}
+
+// ../packages/analyzer/dist/resolver.js
+function toPosixPath(p) {
+  return p.split(path3.sep).join("/");
+}
+function findEntryInCodeSet(dirRel, candidates, codeFileSet) {
+  for (const candidate of candidates) {
+    const cleaned = candidate.replace(/^\.\//, "");
+    const joined = dirRel ? `${dirRel}/${cleaned}` : cleaned;
+    if (codeFileSet.has(joined)) {
+      return joined;
+    }
+    const distMatch = cleaned.match(/^dist\/(.+?)(?:\.d\.ts|\.js|\.mjs|\.cjs)$/);
+    if (distMatch?.[1]) {
+      for (const ext of [".ts", ".tsx", ".mts", ".js", ".jsx"]) {
+        const srcCandidate = dirRel ? `${dirRel}/src/${distMatch[1]}${ext}` : `src/${distMatch[1]}${ext}`;
+        if (codeFileSet.has(srcCandidate)) {
+          return srcCandidate;
+        }
+      }
+    }
+  }
+  return null;
+}
+function extractExportTargets(exportsField) {
+  const results = [];
+  if (typeof exportsField === "string") {
+    results.push(exportsField);
+    return results;
+  }
+  if (!exportsField || typeof exportsField !== "object") {
+    return results;
+  }
+  const obj = exportsField;
+  const rootEntry = obj["."] ?? obj;
+  if (typeof rootEntry === "string") {
+    results.push(rootEntry);
+  } else if (rootEntry && typeof rootEntry === "object") {
+    const rec = rootEntry;
+    for (const key of ["source", "import", "default", "types", "require"]) {
+      const val = rec[key];
+      if (typeof val === "string") {
+        results.push(val);
+      }
+    }
+  }
+  return results;
+}
+var ModuleResolver = class _ModuleResolver {
+  rootDir;
+  codeFileSet;
+  resolver;
+  workspacePackages;
+  constructor(rootDir, codeFileSet, workspacePackages) {
+    this.rootDir = path3.resolve(rootDir);
+    this.codeFileSet = codeFileSet;
+    this.workspacePackages = workspacePackages;
+    this.resolver = new ResolverFactory({
+      tsconfig: "auto",
+      extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"],
+      extensionAlias: {
+        ".js": [".ts", ".tsx", ".js", ".jsx"],
+        ".jsx": [".tsx", ".jsx"],
+        ".mjs": [".mts", ".mjs"],
+        ".cjs": [".cts", ".cjs"]
+      },
+      conditionNames: ["types", "import", "node", "default"],
+      mainFields: ["module", "main"],
+      builtinModules: true
+    });
+  }
+  static async create(rootDir, codeFiles, packageJsonFiles) {
+    const absInput = path3.resolve(rootDir);
+    const resolvedRoot = await realpath(absInput).catch(() => absInput);
+    const codeFileSet = new Set(codeFiles);
+    const workspacePackages = /* @__PURE__ */ new Map();
+    for (const pkgRel of packageJsonFiles) {
+      try {
+        const raw = await readFile(path3.join(resolvedRoot, pkgRel), "utf8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.name !== "string" || parsed.name.length === 0) {
+          continue;
+        }
+        const dirRel = toPosixPath(path3.dirname(pkgRel)).replace(/^\.$/, "");
+        const candidates = [
+          "src/index.ts",
+          "src/index.tsx",
+          "src/index.js",
+          "index.ts",
+          "index.tsx",
+          "index.js",
+          ...extractExportTargets(parsed.exports)
+        ];
+        if (typeof parsed.module === "string")
+          candidates.push(parsed.module);
+        if (typeof parsed.main === "string")
+          candidates.push(parsed.main);
+        const entryFileRel = findEntryInCodeSet(dirRel, candidates, codeFileSet);
+        workspacePackages.set(parsed.name, {
+          name: parsed.name,
+          dirRel,
+          entryFileRel
+        });
+      } catch {
+      }
+    }
+    return new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
+  }
+  mapResolvedAbsToRepoFile(absPath) {
+    const rel = toPosixPath(path3.relative(this.rootDir, absPath));
+    if (rel.startsWith("..") || path3.isAbsolute(rel)) {
+      return null;
+    }
+    if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) {
+      return null;
+    }
+    if (this.codeFileSet.has(rel)) {
+      return rel;
+    }
+    const distMatch = rel.match(/^(.*?\/)?dist\/(.+?)(?:\.d\.ts|\.js|\.mjs|\.cjs)$/);
+    if (distMatch) {
+      const prefix = distMatch[1] ?? "";
+      const stem = distMatch[2] ?? "";
+      for (const ext of [".ts", ".tsx", ".mts", ".js", ".jsx"]) {
+        const srcPath = `${prefix}src/${stem}${ext}`;
+        if (this.codeFileSet.has(srcPath)) {
+          return srcPath;
+        }
+      }
+    }
+    return null;
+  }
+  resolveWorkspaceSpecifier(specifier) {
+    const pkgName = extractPackageName(specifier);
+    if (!pkgName)
+      return null;
+    const ws = this.workspacePackages.get(pkgName);
+    if (!ws)
+      return null;
+    if (specifier === pkgName) {
+      return ws.entryFileRel;
+    }
+    const subpath = specifier.slice(pkgName.length + 1);
+    const candidates = [
+      `src/${subpath}.ts`,
+      `src/${subpath}.tsx`,
+      `src/${subpath}/index.ts`,
+      `src/${subpath}/index.tsx`,
+      `${subpath}.ts`,
+      `${subpath}.tsx`,
+      `${subpath}/index.ts`
+    ];
+    return findEntryInCodeSet(ws.dirRel, candidates, this.codeFileSet);
+  }
+  resolve(fromRelPath, specifier) {
+    if (specifier.startsWith("node:")) {
+      return { kind: "builtin", name: specifier };
+    }
+    const workspaceFile = this.resolveWorkspaceSpecifier(specifier);
+    if (workspaceFile) {
+      return { kind: "internal", filePath: workspaceFile };
+    }
+    const absFromFile = path3.join(this.rootDir, fromRelPath);
+    const result = this.resolver.resolveFileSync(absFromFile, specifier);
+    if (result.builtin) {
+      return { kind: "builtin", name: result.builtin.resolved };
+    }
+    if (result.path) {
+      const repoFile = this.mapResolvedAbsToRepoFile(result.path);
+      if (repoFile) {
+        return { kind: "internal", filePath: repoFile };
+      }
+    }
+    const pkgName = extractPackageName(specifier);
+    if (pkgName) {
+      return { kind: "external", packageName: pkgName, specifier };
+    }
+    return { kind: "unresolved", specifier };
+  }
+};
+
+// ../packages/analyzer/dist/scanner.js
+import { readdir } from "node:fs/promises";
+import path4 from "node:path";
+var IGNORED_DIRS = /* @__PURE__ */ new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".output",
+  "dist",
+  "build",
+  "out",
+  ".turbo",
+  "coverage",
+  ".vercel",
+  ".cache",
+  ".pnpm-store",
+  ".yarn",
+  "vendor",
+  "__pycache__",
+  ".venv"
+]);
+var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
+function compareLex4(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function toPosixPath2(relPath) {
+  return relPath.split(path4.sep).join("/");
+}
+function isSupportedCodeFile(relPath) {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
+    return false;
+  }
+  const ext = path4.extname(lower);
+  return CODE_EXTENSIONS.has(ext);
+}
+async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
+  const resolvedRoot = path4.resolve(rootDir);
+  const codeFiles = [];
+  const prismaFiles = [];
+  const sqlFiles = [];
+  const packageJsonFiles = [];
+  async function walk(currentDir) {
+    const entries = await readdir(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => compareLex4(a.name, b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const fullPath = path4.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name)) {
+          continue;
+        }
+        await walk(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) {
+        continue;
+      }
+      const rel = toPosixPath2(path4.relative(resolvedRoot, fullPath));
+      if (entry.name === "package.json") {
+        packageJsonFiles.push(rel);
+      } else if (entry.name.endsWith(".prisma")) {
+        prismaFiles.push(rel);
+      } else if (entry.name.endsWith(".sql")) {
+        sqlFiles.push(rel);
+      } else if (isSupportedCodeFile(rel)) {
+        codeFiles.push(rel);
+      }
+    }
+  }
+  await walk(resolvedRoot);
+  codeFiles.sort(compareLex4);
+  prismaFiles.sort(compareLex4);
+  sqlFiles.sort(compareLex4);
+  packageJsonFiles.sort(compareLex4);
+  const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
+  let truncated = false;
+  if (maxFiles > 0 && codeFiles.length > maxFiles) {
+    codeFiles.splice(maxFiles);
+    truncated = true;
+  }
+  return {
+    codeFiles,
+    prismaFiles,
+    sqlFiles,
+    packageJsonFiles,
+    totalFilesDiscovered,
+    truncated
+  };
+}
+
+// ../packages/analyzer/dist/sql-extractor.js
+function stripSqlComments(sql) {
+  let out = "";
+  let i = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  while (i < sql.length) {
+    const ch = sql[i] ?? "";
+    const next = sql[i + 1] ?? "";
+    if (!inDoubleQuote && ch === "'" && !inSingleQuote) {
+      inSingleQuote = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (inSingleQuote) {
+      out += ch;
+      if (ch === "'" && next === "'") {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        inSingleQuote = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (!inSingleQuote && ch === '"' && !inDoubleQuote) {
+      inDoubleQuote = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (inDoubleQuote) {
+      out += ch;
+      if (ch === '"') {
+        inDoubleQuote = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      while (i < sql.length && sql[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) {
+        if (sql[i] === "\n")
+          out += "\n";
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+function cleanSqlIdentifier(raw) {
+  const parts = raw.trim().split(".").map((segment) => segment.trim().replace(/^[`"\[]|[`"\]]$/g, ""));
+  return parts[parts.length - 1] ?? raw.trim();
+}
+function countLinesUpTo2(text, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10)
+      line += 1;
+  }
+  return line;
+}
+function findMatchingParen(sql, openParenIdx) {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = openParenIdx; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble)
+      continue;
+    if (ch === "(")
+      depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0)
+        return i;
+    }
+  }
+  return -1;
+}
+function splitTopLevelCommas(body) {
+  const segments = [];
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble)
+      continue;
+    if (ch === "(")
+      depth += 1;
+    else if (ch === ")")
+      depth -= 1;
+    else if (ch === "," && depth === 0) {
+      segments.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  segments.push(body.slice(start));
+  return segments;
+}
+var IDENT_PATTERN = `(?:["\`\\[]?[A-Za-z_][A-Za-z0-9_$]*["\`\\]]?(?:\\s*\\.\\s*["\`\\[]?[A-Za-z_][A-Za-z0-9_$]*["\`\\]]?)?)`;
+function extractSqlSchema(filePath, sourceText) {
+  const cleaned = stripSqlComments(sourceText);
+  const tables = [];
+  const foreignKeys = [];
+  const seenTableIds = /* @__PURE__ */ new Set();
+  const createTableRegex = new RegExp(`\\bCREATE\\s+(?:(?:GLOBAL|LOCAL)\\s+)?(?:TEMP(?:ORARY)?\\s+|UNLOGGED\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT_PATTERN})\\s*\\(`, "gi");
+  for (const match of cleaned.matchAll(createTableRegex)) {
+    const rawTableName = match[1];
+    const matchIndex = match.index;
+    if (!rawTableName || matchIndex === void 0)
+      continue;
+    const tableName = cleanSqlIdentifier(rawTableName);
+    const sourceTableId = normalizeTableId(tableName);
+    if (!seenTableIds.has(sourceTableId)) {
+      seenTableIds.add(sourceTableId);
+      tables.push({
+        id: sourceTableId,
+        name: tableName,
+        source: "sql",
+        filePath
+      });
+    }
+    const openParenIdx = matchIndex + match[0].length - 1;
+    const closeParenIdx = findMatchingParen(cleaned, openParenIdx);
+    if (closeParenIdx === -1)
+      continue;
+    const body = cleaned.slice(openParenIdx + 1, closeParenIdx);
+    const baseLine = countLinesUpTo2(cleaned, openParenIdx);
+    const clauses = splitTopLevelCommas(body);
+    for (const clause of clauses) {
+      const trimmed = clause.trim();
+      if (!trimmed)
+        continue;
+      const fkRegex = new RegExp(`(?:CONSTRAINT\\s+${IDENT_PATTERN}\\s+)?FOREIGN\\s+KEY\\s*\\(([^)]+)\\)\\s*REFERENCES\\s+(${IDENT_PATTERN})`, "i");
+      const fkMatch = trimmed.match(fkRegex);
+      if (fkMatch?.[1] && fkMatch[2]) {
+        const fkCol = cleanSqlIdentifier(fkMatch[1].split(",")[0] ?? "fk");
+        const targetTable = cleanSqlIdentifier(fkMatch[2]);
+        const targetTableId = normalizeTableId(targetTable);
+        if (targetTableId !== sourceTableId) {
+          foreignKeys.push({
+            sourceTableId,
+            targetTableId,
+            symbol: fkCol,
+            line: baseLine
+          });
+        }
+        continue;
+      }
+      const inlineRefRegex = new RegExp(`^(${IDENT_PATTERN})\\s+[\\s\\S]*?\\bREFERENCES\\s+(${IDENT_PATTERN})`, "i");
+      const inlineMatch = trimmed.match(inlineRefRegex);
+      if (inlineMatch?.[1] && inlineMatch[2]) {
+        const colName = cleanSqlIdentifier(inlineMatch[1]);
+        const targetTable = cleanSqlIdentifier(inlineMatch[2]);
+        const targetTableId = normalizeTableId(targetTable);
+        if (targetTableId !== sourceTableId) {
+          foreignKeys.push({
+            sourceTableId,
+            targetTableId,
+            symbol: colName,
+            line: baseLine
+          });
+        }
+      }
+    }
+  }
+  const alterFkRegex = new RegExp(`\\bALTER\\s+TABLE\\s+(?:ONLY\\s+)?(${IDENT_PATTERN})\\s+ADD\\s+(?:CONSTRAINT\\s+${IDENT_PATTERN}\\s+)?FOREIGN\\s+KEY\\s*\\(([^)]+)\\)\\s*REFERENCES\\s+(${IDENT_PATTERN})`, "gi");
+  for (const match of cleaned.matchAll(alterFkRegex)) {
+    const rawSource = match[1];
+    const rawCol = match[2];
+    const rawTarget = match[3];
+    const matchIndex = match.index;
+    if (!rawSource || !rawCol || !rawTarget || matchIndex === void 0)
+      continue;
+    const sourceTableId = normalizeTableId(cleanSqlIdentifier(rawSource));
+    const targetTableId = normalizeTableId(cleanSqlIdentifier(rawTarget));
+    if (targetTableId !== sourceTableId) {
+      foreignKeys.push({
+        sourceTableId,
+        targetTableId,
+        symbol: cleanSqlIdentifier(rawCol.split(",")[0] ?? "fk"),
+        line: countLinesUpTo2(cleaned, matchIndex)
+      });
+    }
+  }
+  return { tables, foreignKeys };
+}
+
+// ../packages/analyzer/dist/analyze.js
+var ANALYZER_VERSION = "0.1.0";
+var LIVE_SECRET_GUARD = /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+function addEdge(edges, params) {
+  if (params.source === params.target)
+    return;
+  const cleanSymbol = params.symbol.trim();
+  if (!cleanSymbol || LIVE_SECRET_GUARD.test(cleanSymbol))
+    return;
+  const id = `${params.source}->${params.target}:${params.kind}`;
+  const existing = edges.get(id);
+  if (existing) {
+    existing.symbols.add(cleanSymbol);
+    if (params.confidence === "deterministic") {
+      existing.confidence = "deterministic";
+    }
+    if (params.line !== void 0 && (existing.line === void 0 || params.line < existing.line)) {
+      existing.line = params.line;
+    }
+  } else {
+    edges.set(id, {
+      source: params.source,
+      target: params.target,
+      kind: params.kind,
+      confidence: params.confidence,
+      symbols: /* @__PURE__ */ new Set([cleanSymbol]),
+      ...params.line !== void 0 ? { line: params.line } : {}
+    });
+  }
+}
+function buildEnvSummary(envKeys) {
+  const safeKeys = envKeys.filter((k) => k.length > 0 && !LIVE_SECRET_GUARD.test(k));
+  if (safeKeys.length === 0)
+    return void 0;
+  const prefix = "Env keys: ";
+  const joined = `${prefix}${safeKeys.join(", ")}`;
+  return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
+}
+async function analyzeRepository(options) {
+  const resolvedInput = path5.resolve(options.rootDir);
+  const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
+  const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
+  const modules = /* @__PURE__ */ new Map();
+  for (const relPath of scanned.codeFiles) {
+    const sourceText = await readFile2(path5.join(rootDir, relPath), "utf8");
+    const parsed = extractModuleInfo(relPath, sourceText);
+    modules.set(relPath, parsed);
+  }
+  const allTables = /* @__PURE__ */ new Map();
+  const allForeignKeys = [];
+  const prismaDelegateToTableId = /* @__PURE__ */ new Map();
+  for (const prismaRel of scanned.prismaFiles) {
+    const content = await readFile2(path5.join(rootDir, prismaRel), "utf8");
+    const prismaResult = extractPrismaSchema(prismaRel, content);
+    for (const table of prismaResult.tables) {
+      if (!allTables.has(table.id)) {
+        allTables.set(table.id, table);
+      }
+    }
+    allForeignKeys.push(...prismaResult.foreignKeys);
+    for (const [delegate, tableId] of prismaResult.delegateToTableId) {
+      prismaDelegateToTableId.set(delegate, tableId);
+    }
+  }
+  const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
+  const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
+  const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
+  for (const table of drizzleResult.tables) {
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...drizzleResult.foreignKeys);
+  for (const sqlRel of scanned.sqlFiles) {
+    const content = await readFile2(path5.join(rootDir, sqlRel), "utf8");
+    const sqlResult = extractSqlSchema(sqlRel, content);
+    for (const table of sqlResult.tables) {
+      if (!allTables.has(table.id)) {
+        allTables.set(table.id, table);
+      }
+    }
+    allForeignKeys.push(...sqlResult.foreignKeys);
+  }
+  const nodeMap = /* @__PURE__ */ new Map();
+  const apiRoutes = [];
+  const serverActionFileSet = /* @__PURE__ */ new Set();
+  for (const [filePath, mod] of modules) {
+    const isPureBarrel = barrelResolver.isPureBarrel(filePath);
+    const classification = classifyCodeFile(mod, isPureBarrel);
+    const nodeId = `file:${filePath}`;
+    const envSummary = buildEnvSummary(mod.envKeys);
+    if (classification.kind === "server_action") {
+      serverActionFileSet.add(filePath);
+    }
+    if (classification.kind === "api_route" && classification.apiRoutePattern) {
+      apiRoutes.push({ nodeId, pattern: classification.apiRoutePattern });
+    }
+    const exportedSymbols = mod.allExportedSymbols.filter((s) => s.length > 0 && !LIVE_SECRET_GUARD.test(s));
+    const node = {
+      id: nodeId,
+      label: classification.label,
+      kind: classification.kind,
+      lane: classification.lane,
+      filePath,
+      domainId: classification.domainId,
+      appId: classification.appId,
+      exportedSymbols,
+      loc: mod.loc,
+      ...mod.directive ? { directive: mod.directive } : {},
+      ...classification.kind === "api_route" && mod.httpMethods.length > 0 ? { httpMethods: mod.httpMethods } : {},
+      ...classification.isUtility ? { isUtility: true } : {},
+      ...envSummary ? { summary: envSummary } : {}
+    };
+    nodeMap.set(nodeId, node);
+  }
+  const edges = /* @__PURE__ */ new Map();
+  for (const table of allTables.values()) {
+    nodeMap.set(table.id, {
+      id: table.id,
+      label: table.name,
+      kind: "db_table",
+      lane: "data",
+      filePath: table.filePath,
+      exportedSymbols: []
+    });
+  }
+  for (const fk of allForeignKeys) {
+    if (!nodeMap.has(fk.sourceTableId) || !nodeMap.has(fk.targetTableId)) {
+      continue;
+    }
+    addEdge(edges, {
+      source: fk.sourceTableId,
+      target: fk.targetTableId,
+      kind: "fk_relation",
+      confidence: "deterministic",
+      symbol: fk.symbol,
+      ...fk.line !== void 0 ? { line: fk.line } : {}
+    });
+  }
+  const ensureExternalSdkNode = (sdk) => {
+    if (!nodeMap.has(sdk.id)) {
+      nodeMap.set(sdk.id, {
+        id: sdk.id,
+        label: sdk.label,
+        kind: "external_sdk",
+        lane: "external",
+        exportedSymbols: []
+      });
+    }
+  };
+  for (const [filePath, mod] of modules) {
+    const sourceNodeId = `file:${filePath}`;
+    for (const imp of mod.imports) {
+      if (imp.isTypeOnly) {
+        continue;
+      }
+      const runtimeBindings = imp.bindings.filter((b) => !b.isType);
+      const hasRuntimeNamespaceOrSideEffect = imp.isNamespace || imp.isSideEffect;
+      if (!hasRuntimeNamespaceOrSideEffect && runtimeBindings.length === 0) {
+        continue;
+      }
+      const resolved = moduleResolver.resolve(filePath, imp.specifier);
+      if (resolved.kind === "internal") {
+        if (hasRuntimeNamespaceOrSideEffect) {
+          const targetNodeId = `file:${resolved.filePath}`;
+          if (nodeMap.has(targetNodeId)) {
+            const edgeKind = serverActionFileSet.has(resolved.filePath) ? "server_action_call" : "import";
+            addEdge(edges, {
+              source: sourceNodeId,
+              target: targetNodeId,
+              kind: edgeKind,
+              confidence: "deterministic",
+              symbol: imp.namespaceLocalName ?? "*",
+              line: imp.line
+            });
+          }
+        }
+        for (const binding of runtimeBindings) {
+          const origin = barrelResolver.resolveSymbolOrigin(resolved.filePath, binding.importedName);
+          const targetNodeId = `file:${origin.filePath}`;
+          if (nodeMap.has(targetNodeId)) {
+            const edgeKind = serverActionFileSet.has(origin.filePath) ? "server_action_call" : "import";
+            addEdge(edges, {
+              source: sourceNodeId,
+              target: targetNodeId,
+              kind: edgeKind,
+              confidence: "deterministic",
+              symbol: binding.importedName === "default" ? binding.localName : binding.importedName,
+              line: imp.line
+            });
+          }
+          const drizzleTableId = drizzleResult.symbolToTableId.get(`${origin.filePath}::${origin.symbolName}`);
+          if (drizzleTableId && nodeMap.has(drizzleTableId)) {
+            addEdge(edges, {
+              source: sourceNodeId,
+              target: drizzleTableId,
+              kind: "db_query",
+              confidence: "deterministic",
+              symbol: origin.symbolName,
+              line: imp.line
+            });
+          }
+        }
+      } else if (resolved.kind === "external") {
+        const sdk = matchExternalSdk(imp.specifier);
+        if (sdk) {
+          ensureExternalSdkNode(sdk);
+          const symbols = runtimeBindings.length > 0 ? runtimeBindings.map((b) => b.importedName === "default" ? b.localName : b.importedName) : [imp.namespaceLocalName ?? resolved.packageName];
+          for (const sym of symbols) {
+            addEdge(edges, {
+              source: sourceNodeId,
+              target: sdk.id,
+              kind: "sdk_call",
+              confidence: "deterministic",
+              symbol: sym,
+              line: imp.line
+            });
+          }
+        }
+      }
+    }
+    for (const dyn of mod.dynamicImports) {
+      const resolved = moduleResolver.resolve(filePath, dyn.specifier);
+      if (resolved.kind === "internal") {
+        const targetNodeId = `file:${resolved.filePath}`;
+        if (nodeMap.has(targetNodeId)) {
+          addEdge(edges, {
+            source: sourceNodeId,
+            target: targetNodeId,
+            kind: serverActionFileSet.has(resolved.filePath) ? "server_action_call" : "import",
+            confidence: "deterministic",
+            symbol: "import()",
+            line: dyn.line
+          });
+        }
+      } else if (resolved.kind === "external") {
+        const sdk = matchExternalSdk(dyn.specifier);
+        if (sdk) {
+          ensureExternalSdkNode(sdk);
+          addEdge(edges, {
+            source: sourceNodeId,
+            target: sdk.id,
+            kind: "sdk_call",
+            confidence: "deterministic",
+            symbol: resolved.packageName,
+            line: dyn.line
+          });
+        }
+      }
+    }
+    if (!barrelResolver.isPureBarrel(filePath)) {
+      const barrelEntry = barrelResolver.getEntry(filePath);
+      if (barrelEntry) {
+        for (const re of barrelEntry.reExports.values()) {
+          if (re.isType)
+            continue;
+          const origin = barrelResolver.resolveSymbolOrigin(re.targetFile, re.importedName);
+          const targetNodeId = `file:${origin.filePath}`;
+          if (nodeMap.has(targetNodeId)) {
+            addEdge(edges, {
+              source: sourceNodeId,
+              target: targetNodeId,
+              kind: "import",
+              confidence: "deterministic",
+              symbol: re.exportedName,
+              line: re.line
+            });
+          }
+        }
+        for (const star of barrelEntry.starExports) {
+          if (star.isType)
+            continue;
+          const targetNodeId = `file:${star.targetFile}`;
+          if (nodeMap.has(targetNodeId)) {
+            addEdge(edges, {
+              source: sourceNodeId,
+              target: targetNodeId,
+              kind: "import",
+              confidence: "deterministic",
+              symbol: star.namespaceAlias ?? "*",
+              line: star.line
+            });
+          }
+        }
+      }
+    }
+    for (const fetchCall of mod.fetchCalls) {
+      for (const apiRoute of apiRoutes) {
+        if (matchApiRouteUrl(fetchCall.path, apiRoute.pattern)) {
+          addEdge(edges, {
+            source: sourceNodeId,
+            target: apiRoute.nodeId,
+            kind: "route_call",
+            confidence: "inferred",
+            symbol: fetchCall.path,
+            line: fetchCall.line
+          });
+        }
+      }
+    }
+    for (const prismaCall of mod.prismaCalls) {
+      const tableId = prismaDelegateToTableId.get(prismaCall.modelDelegate) ?? prismaDelegateToTableId.get(prismaCall.modelDelegate.toLowerCase());
+      if (tableId && nodeMap.has(tableId)) {
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: tableId,
+          kind: "db_query",
+          confidence: "deterministic",
+          symbol: `${prismaCall.modelDelegate}.${prismaCall.operation}`,
+          line: prismaCall.line
+        });
+      }
+    }
+  }
+  const nodes = [...nodeMap.values()];
+  const edgeList = [...edges.entries()].map(([id, acc]) => ({
+    id,
+    source: acc.source,
+    target: acc.target,
+    kind: acc.kind,
+    confidence: acc.confidence,
+    symbols: [...acc.symbols],
+    ...acc.line !== void 0 ? { line: acc.line } : {}
+  }));
+  const domains = buildDomains(nodes);
+  let ir = {
+    schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+    repo: {
+      owner: options.owner,
+      name: options.name,
+      commitSha: options.commitSha,
+      ...options.defaultBranch ? { defaultBranch: options.defaultBranch } : {},
+      ...options.ref ? { ref: options.ref } : {}
+    },
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    analyzerVersion: ANALYZER_VERSION,
+    redacted: false,
+    stats: {
+      totalFiles: scanned.codeFiles.length + scanned.prismaFiles.length + scanned.sqlFiles.length,
+      totalNodes: nodes.length,
+      totalEdges: edgeList.length,
+      truncated: scanned.truncated
+    },
+    domains,
+    nodes,
+    edges: edgeList
+  };
+  ir = applyUtilityScoring(ir);
+  if (options.redact) {
+    ir = redactGraphIR(ir);
+  }
+  ir = canonicalizeGraphIR(ir);
+  return parseGraphIR(ir);
+}
+
+// src/oidc.ts
+var GitHubOidcResponseSchema = external_exports.object({
+  value: external_exports.string().min(1)
+});
+var OidcTokenError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "OidcTokenError";
+  }
+};
+async function requestGitHubOidcToken(options) {
+  const requestUrl = options.requestUrl.trim();
+  const requestToken = options.requestToken.trim();
+  const audience = options.audience.trim();
+  if (!requestUrl || !requestToken) {
+    throw new OidcTokenError(
+      "Missing ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN. Ensure your GitHub Actions workflow grants `permissions: { id-token: write }`."
+    );
+  }
+  if (!audience) {
+    throw new OidcTokenError("OIDC audience must be a non-empty string.");
+  }
+  let targetUrl;
+  try {
+    targetUrl = new URL(requestUrl);
+  } catch {
+    throw new OidcTokenError(`Invalid ACTIONS_ID_TOKEN_REQUEST_URL: "${requestUrl}"`);
+  }
+  targetUrl.searchParams.set("audience", audience);
+  const fetchFn = options.fetchImpl ?? fetch;
+  const response = await fetchFn(targetUrl.toString(), {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${requestToken}`,
+      Accept: "application/json; api-version=2.0",
+      "User-Agent": "gittopo-action/0.1.0"
+    }
+  });
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new OidcTokenError(
+      `GitHub OIDC token request failed with HTTP ${response.status}${errorText ? `: ${errorText.slice(0, 200)}` : ""}`
+    );
+  }
+  const json = await response.json();
+  const parsed = GitHubOidcResponseSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new OidcTokenError("GitHub OIDC token endpoint returned an unexpected payload.");
+  }
+  return parsed.data.value;
+}
+
+// src/runner.ts
+var DEFAULT_API_URL = "https://api.gittopo.com";
+var DEFAULT_WEB_URL = "https://gittopo.com";
+var UploadResponseSchema = external_exports.object({
+  mapUrl: external_exports.string().url().optional()
+}).passthrough();
+var ActionUploadError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ActionUploadError";
+  }
+};
+function normalizeUrl(url) {
+  return url.replace(/\/+$/, "");
+}
+function buildDefaultMapUrl(webUrl, owner, name, commitSha) {
+  const base = normalizeUrl(webUrl);
+  return `${base}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?sha=${encodeURIComponent(commitSha)}`;
+}
+function prepareUploadPayload(payload) {
+  assertZeroSourceCodeEgress(payload);
+  const validated = parseGraphIR(payload);
+  const json = JSON.stringify(validated);
+  const rawBuffer = Buffer.from(json, "utf8");
+  const gzipped = gzipSync(rawBuffer);
+  return {
+    ir: validated,
+    json,
+    rawBytes: rawBuffer.byteLength,
+    gzipped
+  };
+}
+function computeActionRiskLevel(ir, cycleReport, changedFiles) {
+  if (cycleReport.hasCycles) {
+    return "high";
+  }
+  if (changedFiles && changedFiles.length > 0) {
+    const normalized = new Set(
+      changedFiles.map((f) => f.trim().replace(/^\.\//, "").replace(/^\/+/, ""))
+    );
+    const matchedIds = ir.nodes.filter(
+      (n) => normalized.has(n.id) || n.filePath !== void 0 && normalized.has(n.filePath.replace(/^\/+/, ""))
+    ).map((n) => n.id);
+    if (matchedIds.length > 0) {
+      return computeBlastRadius(ir, { changedNodeIds: matchedIds }).riskLevel;
+    }
+  }
+  return "low";
+}
+function renderActionStepSummary(params) {
+  const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
+  const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
+  const statusLabel = failedCycleGate ? "FAILED (circular dependencies detected)" : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : "COMPLETE";
+  const lines = [
+    "## GitTopo Zero-Trust Architecture Sync",
+    "",
+    `- **Repository:** \`${ir.repo.owner}/${ir.repo.name}\` @ \`${ir.repo.commitSha.slice(0, 12)}\``,
+    `- **Status:** ${statusLabel}`,
+    `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
+    `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
+    `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
+    `- **Interactive Map:** [Explore on GitTopo](${outputs.mapUrl})`,
+    "",
+    "| Metric | Value |",
+    "| --- | ---: |",
+    `| Nodes | ${outputs.nodeCount} |`,
+    `| Edges | ${outputs.edgeCount} |`,
+    `| Domains | ${ir.domains.length} |`,
+    `| Circular Dependencies | ${outputs.cycleCount} |`
+  ];
+  if (cycles.cycles.length > 0) {
+    lines.push("", "### Detected Circular Dependencies", "");
+    for (const scc of cycles.cycles.slice(0, 10)) {
+      const formatted = scc.map((id) => `\`${nodeMap.get(id)?.filePath ?? id}\``).join(" <-> ");
+      lines.push(`- ${formatted}`);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+function formatGitHubOutputs(outputs) {
+  return [
+    `node-count=${outputs.nodeCount}`,
+    `edge-count=${outputs.edgeCount}`,
+    `cycle-count=${outputs.cycleCount}`,
+    `risk-level=${outputs.riskLevel}`,
+    `map-url=${outputs.mapUrl}`,
+    ""
+  ].join("\n");
+}
+async function runZeroTrustAction(options) {
+  const apiUrl = normalizeUrl(options.apiUrl ?? DEFAULT_API_URL);
+  const webUrl = normalizeUrl(options.webUrl ?? DEFAULT_WEB_URL);
+  const audience = options.audience ?? apiUrl;
+  const redact = options.redact ?? false;
+  const dryRun = options.dryRun ?? false;
+  const failOnCycles = options.failOnCycles ?? false;
+  const analyzed = await analyzeRepository({
+    rootDir: path6.resolve(options.workingDirectory),
+    owner: options.owner,
+    name: options.name,
+    commitSha: options.commitSha,
+    ...options.defaultBranch !== void 0 ? { defaultBranch: options.defaultBranch } : {},
+    ...options.ref !== void 0 ? { ref: options.ref } : {},
+    redact,
+    ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
+  });
+  const prepared = prepareUploadPayload(analyzed);
+  const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
+  const riskLevel = computeActionRiskLevel(prepared.ir, cycles, options.changedFiles);
+  let writtenOutFile;
+  if (options.outFile && options.outFile.trim().length > 0) {
+    const resolvedOut = path6.resolve(options.outFile.trim());
+    await mkdir(path6.dirname(resolvedOut), { recursive: true });
+    if (resolvedOut.endsWith(".gz")) {
+      await writeFile(resolvedOut, prepared.gzipped);
+    } else {
+      await writeFile(resolvedOut, `${prepared.json}
+`, "utf8");
+    }
+    writtenOutFile = resolvedOut;
+  }
+  let mapUrl = buildDefaultMapUrl(webUrl, options.owner, options.name, options.commitSha);
+  let uploaded = false;
+  if (!dryRun) {
+    const oidcToken = await requestGitHubOidcToken({
+      requestUrl: options.oidcRequestUrl ?? "",
+      requestToken: options.oidcRequestToken ?? "",
+      audience,
+      ...options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}
+    });
+    const fetchFn = options.fetchImpl ?? fetch;
+    const uploadResponse = await fetchFn(`${apiUrl}/v1/oidc/upload`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${oidcToken}`,
+        "Content-Type": "application/json",
+        "Content-Encoding": "gzip",
+        "X-GitTopo-Schema-Version": prepared.ir.schemaVersion,
+        "X-GitTopo-Repo": `${options.owner}/${options.name}`,
+        "X-GitTopo-Commit": options.commitSha,
+        "User-Agent": "gittopo-action/0.1.0"
+      },
+      body: new Uint8Array(prepared.gzipped)
+    });
+    if (!uploadResponse.ok) {
+      const errBody = await uploadResponse.text().catch(() => "");
+      throw new ActionUploadError(
+        `GitTopo OIDC upload failed with HTTP ${uploadResponse.status}${errBody ? `: ${errBody.slice(0, 200)}` : ""}`
+      );
+    }
+    uploaded = true;
+    const contentType = uploadResponse.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const responseJson = await uploadResponse.json().catch(() => null);
+      const parsedResp = UploadResponseSchema.safeParse(responseJson);
+      if (parsedResp.success && parsedResp.data.mapUrl) {
+        mapUrl = parsedResp.data.mapUrl;
+      }
+    }
+  }
+  const outputs = {
+    nodeCount: prepared.ir.stats.totalNodes,
+    edgeCount: prepared.ir.stats.totalEdges,
+    cycleCount: cycles.cycles.length,
+    riskLevel,
+    mapUrl
+  };
+  const failedCycleGate = failOnCycles && cycles.hasCycles;
+  const stepSummary = renderActionStepSummary({
+    ir: prepared.ir,
+    outputs,
+    cycles,
+    uploaded,
+    dryRun,
+    rawBytes: prepared.rawBytes,
+    gzipBytes: prepared.gzipped.byteLength,
+    failedCycleGate
+  });
+  if (options.githubOutputPath) {
+    await appendFile(options.githubOutputPath, formatGitHubOutputs(outputs), "utf8");
+  }
+  if (options.stepSummaryPath) {
+    await appendFile(options.stepSummaryPath, stepSummary, "utf8");
+  }
+  if (failedCycleGate) {
+    return {
+      ok: false,
+      exitCode: 1,
+      failureReason: `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.`,
+      uploaded,
+      dryRun,
+      redacted: prepared.ir.redacted,
+      rawBytes: prepared.rawBytes,
+      gzipBytes: prepared.gzipped.byteLength,
+      ...writtenOutFile !== void 0 ? { outFile: writtenOutFile } : {},
+      outputs,
+      cycles,
+      stepSummary,
+      ir: prepared.ir
+    };
+  }
+  return {
+    ok: true,
+    exitCode: 0,
+    uploaded,
+    dryRun,
+    redacted: prepared.ir.redacted,
+    rawBytes: prepared.rawBytes,
+    gzipBytes: prepared.gzipped.byteLength,
+    ...writtenOutFile !== void 0 ? { outFile: writtenOutFile } : {},
+    outputs,
+    cycles,
+    stepSummary,
+    ir: prepared.ir
+  };
+}
+
+// src/main.ts
+function readInput(env, name) {
+  const hyphenKey = `INPUT_${name.toUpperCase()}`;
+  const underscoreKey = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
+  const raw = env[hyphenKey] ?? env[underscoreKey];
+  if (raw === void 0) return void 0;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
+function parseBoolInput(value, defaultValue) {
+  if (value === void 0) return defaultValue;
+  const lower = value.toLowerCase();
+  if (lower === "true" || lower === "1" || lower === "yes") return true;
+  if (lower === "false" || lower === "0" || lower === "no") return false;
+  return defaultValue;
+}
+function readActionOptionsFromEnv(env) {
+  const workingDirectory = readInput(env, "working-directory") ?? ".";
+  const apiUrl = readInput(env, "api-url") ?? DEFAULT_API_URL;
+  const webUrl = readInput(env, "web-url") ?? DEFAULT_WEB_URL;
+  const audience = readInput(env, "audience") ?? apiUrl;
+  const redact = parseBoolInput(readInput(env, "redact"), false);
+  const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
+  const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
+  const outFile = readInput(env, "out-file");
+  const repositorySlug = env.GITHUB_REPOSITORY ?? "";
+  const [slugOwner, slugName] = repositorySlug.split("/");
+  const owner = slugOwner?.trim() || "local";
+  const name = slugName?.trim() || path7.basename(path7.resolve(workingDirectory)) || "repo";
+  const rawSha = env.GITHUB_SHA?.trim() ?? "";
+  const commitSha = rawSha.length >= 7 ? rawSha : "0000000";
+  const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
+  const oidcRequestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
+  const ref = env.GITHUB_REF?.trim();
+  const defaultBranch = env.GITHUB_REF_NAME?.trim();
+  const stepSummaryPath = env.GITHUB_STEP_SUMMARY?.trim();
+  const githubOutputPath = env.GITHUB_OUTPUT?.trim();
+  return {
+    workingDirectory,
+    owner,
+    name,
+    commitSha,
+    apiUrl,
+    webUrl,
+    audience,
+    redact,
+    dryRun,
+    failOnCycles,
+    ...outFile !== void 0 ? { outFile } : {},
+    ...defaultBranch ? { defaultBranch } : {},
+    ...ref ? { ref } : {},
+    ...oidcRequestUrl ? { oidcRequestUrl } : {},
+    ...oidcRequestToken ? { oidcRequestToken } : {},
+    ...stepSummaryPath ? { stepSummaryPath } : {},
+    ...githubOutputPath ? { githubOutputPath } : {}
+  };
+}
+async function runMain(env = process.env, fetchImpl) {
+  const options = readActionOptionsFromEnv(env);
+  return runZeroTrustAction({
+    ...options,
+    ...fetchImpl ? { fetchImpl } : {}
+  });
+}
+var isEntrypoint = process.argv[1] !== void 0 && path7.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+if (isEntrypoint) {
+  runMain().then((result) => {
+    process.stdout.write(
+      `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}
+`
+    );
+    if (!result.ok) {
+      process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}
+`);
+      process.exitCode = result.exitCode;
+    }
+  }).catch((err) => {
+    process.stderr.write(
+      `::error::GitTopo action failed: ${err instanceof Error ? err.message : String(err)}
+`
+    );
+    process.exitCode = 1;
+  });
+}
+export {
+  readActionOptionsFromEnv,
+  runMain
+};

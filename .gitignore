@@ -1,5 +1,6 @@
 node_modules/
 dist/
+!/action/runtime/dist/
 .turbo/
 coverage/
 *.tsbuildinfo

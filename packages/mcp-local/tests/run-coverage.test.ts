@@ -75,11 +75,13 @@ describe("what a run did not read, in every tool answer", () => {
   });
 
   it("states the counts a saved map records, and the counts of a base map", () => {
+    const { totalFiles, totalNodes, totalEdges, truncated } = ir.stats;
+    const bare = { totalFiles, totalNodes, totalEdges, truncated };
     const saved = {
       ...ir,
-      stats: { ...ir.stats, skippedFolders: 1, unparsedFiles: 1, unmatchedPackages: 1 },
+      stats: { ...bare, skippedFolders: 1, unparsedFiles: 1, unmatchedPackages: 1 },
     };
-    const base = { ...ir, stats: { ...ir.stats, otherTypeFiles: 4 } };
+    const base = { ...ir, stats: { ...bare, otherTypeFiles: 4 } };
     const answer = getPrArchitectureDiff(
       { ir: saved },
       { changed_files: ["lib/billing.ts"], base_ir: base },

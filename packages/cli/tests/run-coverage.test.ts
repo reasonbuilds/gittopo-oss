@@ -85,6 +85,12 @@ describe("what a run did not read, in every command", () => {
     expect(await runCli(["analyze", repo, ...ANALYZE_META, "--out", outFile], written.io)).toBe(0);
     expect(written.stdout.slice(-NOTICES.length - NAMES.length)).toEqual([...NOTICES, ...NAMES]);
     const map = parseGraphIR(JSON.parse(await readFile(outFile, "utf8")));
+    expect(Object.keys(map.stats).sort()).toEqual([
+      "totalEdges",
+      "totalFiles",
+      "totalNodes",
+      "truncated",
+    ]);
     expect(map.nodes.map((node) => node.filePath).filter(Boolean)).toEqual([
       "src/broken.ts",
       "src/helper.ts",

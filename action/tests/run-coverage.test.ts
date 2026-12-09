@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -39,13 +39,22 @@ async function repo(): Promise<string> {
 }
 
 it("puts the counts of the run in the result and the step summary", async () => {
+  const outFile = path.join(await repo(), "out", "map.json");
   const result = await runZeroTrustAction({
     workingDirectory: await repo(),
     owner: "acme",
     name: "lettuce",
     commitSha: "abcdef1234567890",
     dryRun: true,
+    outFile,
   });
+  const written = JSON.parse(await readFile(outFile, "utf8"));
+  expect(Object.keys(written.stats).sort()).toEqual([
+    "totalEdges",
+    "totalFiles",
+    "totalNodes",
+    "truncated",
+  ]);
   expect(result.coverageNotices).toEqual(NOTICES);
   for (const notice of NOTICES) expect(result.stepSummary).toContain(`- ${notice}`);
   expect(result.warnings.join("\n")).not.toContain("not read");

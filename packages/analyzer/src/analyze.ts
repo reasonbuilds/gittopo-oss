@@ -27,12 +27,12 @@ import {
 } from "./database-client.js";
 import { extractDrizzleSchemas } from "./drizzle-extractor.js";
 import { extractModuleInfo, tableDialect } from "./oxc-extractor.js";
-import { extractPrismaSchema } from "./prisma-extractor.js";
+import { extractPrismaSchemas } from "./prisma-extractor.js";
 import { redactGraphIR } from "./redactor.js";
 import { ModuleResolver } from "./resolver.js";
 import { BABEL_CONFIG_FILES, scanRepositoryFiles } from "./scanner.js";
 import { matchExternalSdk } from "./sdk-registry.js";
-import { extractSqlSchema } from "./sql-extractor.js";
+import { extractSqlSchemas } from "./sql-extractor.js";
 import type {
   AnalyzeRepositoryOptions,
   DatabaseRef,
@@ -43,6 +43,27 @@ import type {
 } from "./types.js";
 
 export const ANALYZER_VERSION = manifest.version;
+
+function leadingVersion(segment: string): bigint | undefined {
+  const match = /^(\d+)/.exec(segment);
+  return match?.[1] ? BigInt(match[1]) : undefined;
+}
+
+/** Version order within a path. Equal-width timestamps keep path order. Unnumbered names stay in path order. */
+function compareSqlMigrationOrder(a: string, b: string): number {
+  const left = a.split("/");
+  const right = b.split("/");
+  const count = Math.max(left.length, right.length);
+  for (let i = 0; i < count; i += 1) {
+    const x = left[i] ?? "";
+    const y = right[i] ?? "";
+    const xn = leadingVersion(x);
+    const yn = leadingVersion(y);
+    if (xn !== undefined && yn !== undefined && xn !== yn) return xn < yn ? -1 : 1;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
 
 const LIVE_SECRET_GUARD =
   /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
@@ -208,26 +229,28 @@ export async function analyzeRepositoryWithCoverage(
   const prismaDelegateToTableId = new Map<string, string | null>();
   const generatedEntries = new Set<string>();
 
+  const prismaSources = [];
   for (const prismaRel of scanned.prismaFiles) {
     const content = await readSource(prismaRel);
     if (content === undefined) continue;
-    const prismaResult = extractPrismaSchema(prismaRel, content);
-    for (const entry of prismaResult.clientEntries) generatedEntries.add(entry);
-    for (const table of prismaResult.tables) {
-      if (table.modelName) {
-        const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
-        const previous = prismaDelegateToTableId.get(delegate);
-        prismaDelegateToTableId.set(
-          delegate,
-          previous === undefined || previous === table.id ? table.id : null,
-        );
-      }
-      if (!allTables.has(table.id)) {
-        allTables.set(table.id, table);
-      }
-    }
-    allForeignKeys.push(...prismaResult.foreignKeys);
+    prismaSources.push({ filePath: prismaRel, sourceText: content });
   }
+  const prismaResult = extractPrismaSchemas(prismaSources);
+  for (const entry of prismaResult.clientEntries) generatedEntries.add(entry);
+  for (const table of prismaResult.tables) {
+    if (table.modelName) {
+      const delegate = table.modelName.charAt(0).toLowerCase() + table.modelName.slice(1);
+      const previous = prismaDelegateToTableId.get(delegate);
+      prismaDelegateToTableId.set(
+        delegate,
+        previous === undefined || previous === table.id ? table.id : null,
+      );
+    }
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...prismaResult.foreignKeys);
 
   // Step 3: 2-pass barrel symbol resolver over the oxc-resolver + workspace map
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
@@ -330,17 +353,23 @@ export async function analyzeRepositoryWithCoverage(
   allForeignKeys.push(...drizzleResult.foreignKeys);
 
   // Step 5: Extract Raw SQL schemas & FKs
+  const sqlSources = [];
   for (const sqlRel of scanned.sqlFiles) {
     const content = await readSource(sqlRel);
     if (content === undefined) continue;
-    const sqlResult = extractSqlSchema(sqlRel, content);
-    for (const table of sqlResult.tables) {
-      if (!allTables.has(table.id)) {
-        allTables.set(table.id, table);
-      }
-    }
-    allForeignKeys.push(...sqlResult.foreignKeys);
+    sqlSources.push({ filePath: sqlRel, sourceText: content });
   }
+  // A leading number is the migration version, applied in numeric order, not dictionary order.
+  // golang-migrate: https://github.com/golang-migrate/migrate/blob/master/MIGRATIONS.md
+  // dbmate records "all leading numeric characters" as the version: https://github.com/amacneil/dbmate#creating-migrations
+  sqlSources.sort((a, b) => compareSqlMigrationOrder(a.filePath, b.filePath));
+  const sqlResult = extractSqlSchemas(sqlSources);
+  for (const table of sqlResult.tables) {
+    if (!allTables.has(table.id)) {
+      allTables.set(table.id, table);
+    }
+  }
+  allForeignKeys.push(...sqlResult.foreignKeys);
 
   // Step 6: Classify all code files into GraphNodes + build Next.js API route URL table
   const nodeMap = new Map<string, GraphNode>();
@@ -483,22 +512,35 @@ export async function analyzeRepositoryWithCoverage(
         model = member.slice(1);
       }
       const client = isPrismaClient(origin);
-      const table = prismaDelegateToTableId.get(model);
-      if (
-        client ||
-        (origin && isDrizzleRelationalRoot(origin)) ||
-        prismaDelegateToTableId.has(model)
-      )
-        possible.add(call.start);
-      if (client && table) {
+      const relational = origin !== undefined && isDrizzleRelationalRoot(origin);
+      const relationalTables =
+        origin && relational ? databaseOrigins.relationalTables(origin, model) : [];
+      const table = client ? prismaDelegateToTableId.get(model) : undefined;
+      if (client || relational || prismaDelegateToTableId.has(model)) possible.add(call.start);
+      if (table) {
+        const symbol = call.operation ? `${model}.${call.operation}` : model;
+        if (!LIVE_SECRET_GUARD.test(symbol)) {
+          linked.add(call.start);
+          addEdge(edges, {
+            source: sourceNodeId,
+            target: table,
+            kind: "db_query",
+            confidence: origin?.conditional ? "inferred" : "deterministic",
+            symbol,
+            line: call.line,
+          });
+        }
+      }
+      for (const relationalTable of relationalTables) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
         if (LIVE_SECRET_GUARD.test(symbol)) continue;
         linked.add(call.start);
         addEdge(edges, {
           source: sourceNodeId,
-          target: table,
+          target: relationalTable.source,
           kind: "db_query",
-          confidence: origin?.conditional ? "inferred" : "deterministic",
+          confidence:
+            origin?.conditional || relationalTable.conditional ? "inferred" : "deterministic",
           symbol,
           line: call.line,
         });

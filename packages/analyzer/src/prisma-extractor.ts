@@ -188,48 +188,113 @@ function parsePrismaModels(sourceText: string): ParsedPrismaModel[] {
 }
 
 export function extractPrismaSchema(filePath: string, sourceText: string): PrismaExtractionResult {
+  return extractPrismaSchemas([{ filePath, sourceText }]);
+}
+
+/**
+ * The nearest `prisma` folder that contains the file. Prisma's default schema location is a
+ * `prisma` directory (https://www.prisma.io/docs/orm/prisma-schema/overview/location), and a
+ * multi-file schema is that one directory. Another application's `prisma` folder is a different
+ * schema.
+ */
+function schemaRoot(filePath: string): string | undefined {
+  const parts = filePath.split("/");
+  const index = parts.lastIndexOf("prisma");
+  if (index < 0) return undefined;
+  return parts.slice(0, index + 1).join("/");
+}
+
+/**
+ * The table of the model `name` as seen from `filePath`: the model in the same file, else the one
+ * model of that name in the nearest folder above the file that defines it, and never outside the
+ * file's `prisma` folder. A schema split into files keeps them in one folder
+ * (https://www.prisma.io/docs/orm/prisma-schema/overview/location#multi-file-prisma-schema),
+ * so a folder with two different tables of that name gives no answer.
+ */
+function resolveModel(
+  definitions: { filePath: string; tableId: string }[],
+  filePath: string,
+): string | undefined {
+  const root = schemaRoot(filePath);
+  const visible = root
+    ? definitions.filter((d) => d.filePath === root || d.filePath.startsWith(`${root}/`))
+    : definitions;
+  const own = visible.find((d) => d.filePath === filePath);
+  if (own) return own.tableId;
+  let dir = path.posix.dirname(filePath);
+  while (true) {
+    const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+    const ids = new Set(
+      visible.filter((d) => dir === "." || d.filePath.startsWith(prefix)).map((d) => d.tableId),
+    );
+    if (ids.size) return ids.size === 1 ? [...ids][0] : undefined;
+    if (root && dir === root) return undefined;
+    const parent = path.posix.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/** Reads every schema file first, so a relation can point to a model in another file. */
+export function extractPrismaSchemas(
+  files: { filePath: string; sourceText: string }[],
+): PrismaExtractionResult {
   const tables: ExtractedTable[] = [];
   const foreignKeys: ExtractedForeignKey[] = [];
   const delegateToTableId = new Map<string, string>();
-  const modelNameToTableId = new Map<string, string>();
+  const definitions = new Map<string, { filePath: string; tableId: string }[]>();
+  const clientEntries: string[] = [];
+  const parsed = files.map(({ filePath, sourceText }) => ({
+    filePath,
+    sourceText,
+    models: parsePrismaModels(sourceText),
+  }));
 
-  const models = parsePrismaModels(sourceText);
+  for (const { filePath, models } of parsed) {
+    for (const model of models) {
+      const tableName = model.mappedTableName ?? model.name;
+      const tableId = normalizeTableId(tableName);
+      const found = definitions.get(model.name) ?? [];
+      found.push({ filePath, tableId });
+      definitions.set(model.name, found);
+      delegateToTableId.set(toCamelCase(model.name), tableId);
+      delegateToTableId.set(model.name.toLowerCase(), tableId);
 
-  for (const model of models) {
-    const tableName = model.mappedTableName ?? model.name;
-    const tableId = normalizeTableId(tableName);
-    modelNameToTableId.set(model.name, tableId);
-    delegateToTableId.set(toCamelCase(model.name), tableId);
-    delegateToTableId.set(model.name.toLowerCase(), tableId);
-
-    tables.push({
-      id: tableId,
-      name: tableName,
-      source: "prisma",
-      filePath,
-      modelName: model.name,
-    });
-  }
-
-  // Extract @relation foreign keys on owning-side fields declaring `fields: [...]`
-  for (const model of models) {
-    const sourceTableId = modelNameToTableId.get(model.name);
-    if (!sourceTableId) continue;
-
-    for (const field of model.fields) {
-      if (!field.hasOwningRelation) continue;
-      const targetTableId = modelNameToTableId.get(field.baseType);
-      if (!targetTableId || targetTableId === sourceTableId) continue;
-
-      foreignKeys.push({
-        sourceTableId,
-        targetTableId,
-        symbol: field.name,
-        line: field.line,
+      tables.push({
+        id: tableId,
+        name: tableName,
+        source: "prisma",
+        filePath,
+        modelName: model.name,
       });
     }
   }
 
+  // Extract @relation foreign keys on owning-side fields declaring `fields: [...]`
+  for (const { filePath, sourceText, models } of parsed) {
+    for (const model of models) {
+      const sourceTableId = resolveModel(definitions.get(model.name) ?? [], filePath);
+      if (!sourceTableId) continue;
+
+      for (const field of model.fields) {
+        if (!field.hasOwningRelation) continue;
+        const targetTableId = resolveModel(definitions.get(field.baseType) ?? [], filePath);
+        if (!targetTableId || targetTableId === sourceTableId) continue;
+
+        foreignKeys.push({
+          sourceTableId,
+          targetTableId,
+          symbol: field.name,
+          line: field.line,
+        });
+      }
+    }
+    clientEntries.push(...generatedClientEntries(filePath, sourceText));
+  }
+  return { tables, foreignKeys, delegateToTableId, clientEntries };
+}
+
+function generatedClientEntries(filePath: string, sourceText: string): string[] {
   const clientEntries: string[] = [];
   const clean = stripPrismaCommentsPreservingLines(sourceText);
   for (const [, block] of clean.matchAll(/^\s*generator\s+\w+\s*\{([^}]*)\}/gm)) {
@@ -246,5 +311,5 @@ export function extractPrismaSchema(filePath: string, sourceText: string): Prism
       );
     }
   }
-  return { tables, foreignKeys, delegateToTableId, clientEntries };
+  return clientEntries;
 }

@@ -86,6 +86,7 @@ export type DatabaseRef =
   | { kind: "member"; object: DatabaseRef; name: string }
   | { kind: "invoke"; callee: DatabaseRef; args: (DatabaseRef | undefined)[]; construct: boolean }
   | { kind: "record"; fields: Map<string, DatabaseRef> }
+  | { kind: "merge"; parts: DatabaseRef[] }
   | { kind: "function"; params: number[]; result?: DatabaseRef; async?: true }
   | { kind: "await"; value: DatabaseRef }
   | { kind: "parameter"; id: number }

@@ -40,10 +40,10 @@ Score any local repository, write a short architecture summary for coding agents
 
 GitTopo is not on npm yet ([PUBLISHING.md](PUBLISHING.md) says why), so you run it from a build of this repository on your machine. You need Node.js 22.12 or newer and git. The commands are for a bash or zsh shell: macOS, Linux, WSL, or Git Bash on Windows.
 
-Build it once. This puts the source code in `~/gittopo-oss` and builds it with the pnpm version this repository pins:
+Build it once. This puts the source code in `~/gittopo-oss`, the documented location, and builds it with the pnpm version this repository pins. Every command below and every text GitTopo writes into a shared file, such as CLAUDE.md, uses that folder. If you build it in another folder, put that folder in place of `~/gittopo-oss` in every command in this README, or the commands stop with Node's MODULE_NOT_FOUND error. What GitTopo prints on the screen already names the folder it runs from.
 
 ```bash
-git clone --depth 1 https://github.com/reasonbuilds/gittopo-oss.git ~/gittopo-oss
+git clone https://github.com/reasonbuilds/gittopo-oss.git ~/gittopo-oss
 npx -y pnpm@12.26.0 --dir ~/gittopo-oss install --frozen-lockfile
 npx -y pnpm@12.26.0 --dir ~/gittopo-oss build
 ```

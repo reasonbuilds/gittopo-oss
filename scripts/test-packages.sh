@@ -22,9 +22,13 @@ bin=./node_modules/.bin
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"package-test","version":"1"}}}' |
   "$bin/gittopo-mcp" --ir graph.json >initialize.json
 
-node --input-type=module <<'JS'
+graph_ir="$root/packages/graph-ir/dist/index.js"
+if command -v cygpath >/dev/null; then graph_ir=$(cygpath -m "$graph_ir"); fi
+GITTOPO_GRAPH_IR="$graph_ir" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { parseGraphIR } = await import(pathToFileURL(process.env.GITTOPO_GRAPH_IR).href);
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 assert(!existsSync("node_modules/@gittopo"), "no @gittopo package may be installed");
 const versions = new Set();
@@ -50,7 +54,7 @@ for (const [name, bin] of [
 assert.equal(versions.size, 1);
 const [version] = versions;
 assert.equal(readFileSync("version.txt", "utf8").trim(), version);
-const graph = json("graph.json");
+const graph = parseGraphIR(json("graph.json"));
 assert(graph.stats.totalFiles > 0);
 assert.equal(graph.analyzerVersion, version);
 assert.equal(json("check.json").hasCycles, true);

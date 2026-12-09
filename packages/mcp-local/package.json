@@ -2,7 +2,7 @@
   "name": "@gittopo/mcp-local",
   "version": "0.1.0",
   "private": true,
-  "description": "Zero-install local stdio MCP server exposing GitTopo deterministic architecture and blast-radius tools to AI coding agents.",
+  "description": "Local stdio MCP server exposing GitTopo deterministic architecture and blast-radius tools to AI coding agents.",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -616,15 +616,14 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
   });
 
   const health = scoreRepoHealth(ir);
-  const contextMarkdown = generateCompactAgentContext(ir, health);
   const outArg = typeof parsed.values.out === "string" ? parsed.values.out : undefined;
 
   if (!outArg || outArg === "-") {
-    io.stdout(contextMarkdown);
+    io.stdout(generateCompactAgentContext(ir, health, { command: commandOf(io) }));
     return 0;
   }
 
-  return writeContextFile(path.resolve(outArg), contextMarkdown, io);
+  return writeContextFile(path.resolve(outArg), generateCompactAgentContext(ir, health), io);
 }
 
 function describeFileError(err: unknown, filePath: string, outcome: string): string {
@@ -634,6 +633,9 @@ function describeFileError(err: unknown, filePath: string, outcome: string): str
   }
   if (code === "ENOTDIR") {
     return `Error: A part of ${path.dirname(filePath)} is a file, not a folder. Pass a path inside a folder after --out. ${outcome}`;
+  }
+  if (code === "EROFS") {
+    return `Error: ${filePath} is on a read-only file system, so GitTopo cannot write there. Pass a path on a writable disk after --out. ${outcome}`;
   }
   if (code === "ENOSPC" || code === "EDQUOT") {
     return `Error: There is no space left to write ${filePath}. Free some disk space and run the command again, or pass another file after --out. ${outcome}`;
@@ -667,7 +669,7 @@ function decodeUtf8Text(bytes: Buffer): DecodedText {
 
 function isPermissionError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  return code === "EACCES" || code === "EPERM" || code === "EROFS";
+  return code === "EACCES" || code === "EPERM";
 }
 
 async function removeCreatedFolders(folder: string, firstCreated: string | undefined) {
@@ -684,6 +686,30 @@ async function removeCreatedFolders(folder: string, firstCreated: string | undef
   }
 }
 
+async function firstFolderError(folder: string, err: unknown): Promise<unknown> {
+  if ((err as NodeJS.ErrnoException).code !== "ENOENT") return err;
+  let missing = folder;
+  for (;;) {
+    const parent = path.dirname(missing);
+    if (parent === missing) return err;
+    if (
+      await stat(parent).then(
+        () => true,
+        () => false,
+      )
+    )
+      break;
+    missing = parent;
+  }
+  try {
+    await mkdir(missing);
+  } catch (firstErr) {
+    return firstErr;
+  }
+  await rmdir(missing).catch(() => {});
+  return err;
+}
+
 async function writeNewContextFile(
   outPath: string,
   section: string,
@@ -694,7 +720,8 @@ async function writeNewContextFile(
   let firstCreated: string | undefined;
   try {
     firstCreated = await mkdir(folder, { recursive: true });
-  } catch (err) {
+  } catch (recursiveErr) {
+    const err = await firstFolderError(folder, recursiveErr);
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "EEXIST" || code === "ENOTDIR") {
       return `Error: A part of ${folder} is a file, not a folder. Pass a path inside a folder after --out. ${nothing}`;
@@ -847,8 +874,12 @@ async function writeContextFile(
 
   try {
     await access(outPath, constants.W_OK);
-  } catch {
-    io.stderr(`${noAccess} ${notChanged}`);
+  } catch (err) {
+    io.stderr(
+      (err as NodeJS.ErrnoException).code === "EROFS"
+        ? describeFileError(err, outPath, notChanged)
+        : `${noAccess} ${notChanged}`,
+    );
     return 1;
   }
 

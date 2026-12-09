@@ -75,10 +75,15 @@ async function listReadmes(): Promise<string[]> {
 
 const BARE_COMMAND_RE =
   /\bgittopo(?:-mcp)?\s+(?:\[|<|-{1,2}[a-z]|score\b|context\b|analyze\b|blast\b|check\b)/;
-const RUNNER_RE =
-  /(?<![\w./@-])(?:npx|pnpx|bunx|bun\s+x|npm\s+(?:x|exec)|pnpm\s+(?:dlx|exec)|yarn\s+(?:dlx|exec))(?![\w.-])/gi;
-const INSTALLER_RE = /(?<![\w./@-])(?:npm|pnpm|yarn|bun)(?![\w.-])/gi;
-const INSTALL_WORDS = new Set(["install", "i", "add", "global", "isntall", "in", "ins", "inst"]);
+const RUNNER_BIN_RE = /(?<![\w./@-])(?:npx|pnpx|bunx)(?![\w.-])/gi;
+const TOOL_RE = /(?<![\w./@-])(npm|pnpm|yarn|bun)(?![\w.-])/gi;
+const RUN_WORDS: Record<string, Set<string>> = {
+  npm: new Set(["x", "exec"]),
+  pnpm: new Set(["dlx", "exec"]),
+  yarn: new Set(["dlx", "exec"]),
+  bun: new Set(["x"]),
+};
+const INSTALL_WORDS = new Set(["install", "i", "add", "isntall", "in", "ins", "inst"]);
 const VALUE_FLAGS = new Set([
   "--filter",
   "-F",
@@ -87,21 +92,26 @@ const VALUE_FLAGS = new Set([
   "--prefix",
   "--registry",
   "--cache",
+  "--userconfig",
   "--workspace",
   "-w",
   "--tag",
   "--otp",
   "--access",
+  "--loglevel",
+  "--reporter",
   "--cwd",
 ]);
-const SEGMENT_SPLIT_RE = /&&|\|\||[;|\n]|\$\(|`/;
+const PACKAGE_FLAGS = new Set(["--package", "-p", "--call", "-c"]);
+const SEGMENT_SPLIT_RE = /&&|\|\||[;|\n]|\$\(|`|\.(?=\s|$)/;
 
 function unquote(token: string): string {
-  return token.replace(/^[\s'"`([{]+|[\s'"`)\]},;:]+$/g, "");
+  return token.replace(/^[\s'"`([{*_]+|[\s'"`)\]},;:*_]+$/g, "");
 }
 
 function isGittopoName(token: string): boolean {
-  let name = unquote(token).replace(/^--?(?:package|p)=/, "");
+  let name = unquote(token).replace(/^--?(?:package|p|call|c)=/, "");
+  name = unquote(name.split(/\s+/)[0] ?? "");
   name = name.startsWith("@")
     ? name.replace(/^(@[^/@]+\/[^@]*)@.*$/, "$1")
     : (name.split("@")[0] ?? "");
@@ -109,7 +119,7 @@ function isGittopoName(token: string): boolean {
 }
 
 function isBareCommandWord(token: string): boolean {
-  return /^gittopo(?:-mcp)?$/i.test(unquote(token));
+  return /^gittopo(?:-mcp)?$/i.test(token.replace(/^['"`(*_]+|['"`),;*_]+$/g, ""));
 }
 
 function words(text: string): string[] {
@@ -118,6 +128,69 @@ function words(text: string): string[] {
 
 function segmentAfter(text: string, index: number): string {
   return text.slice(index).split(SEGMENT_SPLIT_RE)[0] ?? "";
+}
+
+/** The packages a runner such as npx is asked to run: --package values, the --call text and the first word after the options. */
+function runTargets(tokens: string[]): string[] {
+  const targets: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = unquote(tokens[i] ?? "");
+    if (token === "--") continue;
+    if (PACKAGE_FLAGS.has(token)) {
+      targets.push(tokens[i + 1] ?? "");
+      i++;
+    } else if (/^--?(?:package|p|call|c)=/.test(token)) {
+      targets.push(token);
+    } else if (VALUE_FLAGS.has(token)) {
+      i++;
+    } else if (!token.startsWith("-")) {
+      targets.push(token);
+      break;
+    }
+  }
+  return targets;
+}
+
+function positionals(tokens: string[]): string[] {
+  const found: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = unquote(tokens[i] ?? "");
+    if (VALUE_FLAGS.has(token)) i++;
+    else if (token && !token.startsWith("-")) found.push(token);
+  }
+  return found;
+}
+
+function runnerProblems(text: string): string[] {
+  const problems: string[] = [];
+  for (const match of text.matchAll(RUNNER_BIN_RE)) {
+    const tokens = words(segmentAfter(text, (match.index ?? 0) + match[0].length));
+    if (runTargets(tokens).some(isGittopoName)) problems.push(lineAt(text, match.index ?? 0));
+  }
+  for (const match of text.matchAll(TOOL_RE)) {
+    const tool = (match[1] ?? "").toLowerCase();
+    const tokens = words(segmentAfter(text, (match.index ?? 0) + match[0].length));
+    let position = 0;
+    while (position < tokens.length && unquote(tokens[position] ?? "").startsWith("-")) {
+      position += VALUE_FLAGS.has(unquote(tokens[position] ?? "")) ? 2 : 1;
+    }
+    let sub = unquote(tokens[position] ?? "").toLowerCase();
+    const rest = tokens.slice(position + 1);
+    if (RUN_WORDS[tool]?.has(sub)) {
+      if (runTargets(rest).some(isGittopoName)) problems.push(lineAt(text, match.index ?? 0));
+      continue;
+    }
+    let names = rest;
+    if (sub === "global") {
+      const after = positionals(rest);
+      sub = after[0] ?? "";
+      names = rest.slice(rest.indexOf(after[0] ?? "") + 1);
+    }
+    if (INSTALL_WORDS.has(sub) && positionals(names).some(isGittopoName)) {
+      problems.push(lineAt(text, match.index ?? 0));
+    }
+  }
+  return problems;
 }
 
 /** Strips what comes before a command on a line: prompts, YAML run keys, sudo, env and exec. */
@@ -130,7 +203,8 @@ function commandStart(segment: string): string {
 
 function bareProblems(code: string): string[] {
   const problems: string[] = [];
-  const starts = [code, ...code.split(SEGMENT_SPLIT_RE).slice(1), ...code.split(/\s--\s/).slice(1)];
+  const split = /&&|\|\||[;|\n]|\$\(|`/;
+  const starts = [code, ...code.split(split).slice(1), ...code.split(/\s--\s/).slice(1)];
   for (const start of starts) {
     const command = commandStart(start);
     const first = words(command)[0];
@@ -141,37 +215,42 @@ function bareProblems(code: string): string[] {
   return problems;
 }
 
-function runnerProblems(text: string): string[] {
-  const problems: string[] = [];
-  for (const match of text.matchAll(RUNNER_RE)) {
-    const index = (match.index ?? 0) + match[0].length;
-    if (words(segmentAfter(text, index)).some(isGittopoName)) {
-      problems.push(lineAt(text, match.index ?? 0));
-    }
-  }
-  for (const match of text.matchAll(INSTALLER_RE)) {
-    const tokens = words(segmentAfter(text, (match.index ?? 0) + match[0].length));
-    let position = 0;
-    while (position < tokens.length && (tokens[position] ?? "").startsWith("-")) {
-      position += VALUE_FLAGS.has(tokens[position] ?? "") ? 2 : 1;
-    }
-    if (!INSTALL_WORDS.has(unquote(tokens[position] ?? ""))) continue;
-    if (tokens.slice(position + 1).some(isGittopoName)) {
-      problems.push(lineAt(text, match.index ?? 0));
-    }
-  }
-  return problems;
-}
-
 function lineAt(text: string, index: number): string {
   const start = text.lastIndexOf("\n", index) + 1;
   const end = text.indexOf("\n", index);
   return text.slice(start, end === -1 ? undefined : end).trim();
 }
 
+/** Removes // and /* *\/ comments outside strings, and trailing commas, so a JSONC config parses as JSON. */
+function stripJsonComments(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      const end = text.slice(i).match(/^"(?:[^"\\]|\\.)*"/)?.[0] ?? char;
+      out += end;
+      i += end.length - 1;
+    } else if (text.startsWith("//", i)) {
+      const end = text.indexOf("\n", i);
+      i = end === -1 ? text.length : end - 1;
+    } else if (text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      i = end === -1 ? text.length : end + 1;
+    } else {
+      out += char;
+    }
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+function quotedStrings(text: string): string[] {
+  return [...text.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2] ?? "");
+}
+
+/** Commands that a client config starts: JSON or JSONC, TOML (one line or several, either quote) and YAML. */
 function configCommands(body: string): string[] | null {
-  const commands: string[] = [];
   try {
+    const commands: string[] = [];
     const visit = (value: unknown): void => {
       if (value === null || typeof value !== "object") return;
       const record = value as Record<string, unknown>;
@@ -181,17 +260,41 @@ function configCommands(body: string): string[] | null {
       }
       for (const child of Object.values(record)) visit(child);
     };
-    visit(JSON.parse(body));
+    visit(JSON.parse(stripJsonComments(body)));
     return commands;
   } catch {}
-  const command = body.match(/^\s*command\s*=\s*"(.*)"\s*$/m)?.[1];
-  if (command === undefined) return null;
-  const args = body.match(/^\s*args\s*=\s*(\[.*\])\s*$/m)?.[1];
-  return [[command, ...(args ? (JSON.parse(args) as string[]) : [])].join(" ")];
+  const commands: string[] = [];
+  for (const match of body.matchAll(/^\s*command\s*=\s*(["'])(.*?)\1\s*$/gm)) {
+    const args = body.slice(match.index ?? 0).match(/^\s*args\s*=\s*\[([\s\S]*?)\]/m)?.[1];
+    commands.push([match[2] ?? "", ...quotedStrings(args ?? "")].join(" "));
+  }
+  const lines = body.split("\n");
+  lines.forEach((line, index) => {
+    const command = line.match(/^(\s*)-?\s*command:\s*(.+?)\s*$/);
+    if (!command) return;
+    const args: string[] = [];
+    for (const next of lines.slice(index + 1)) {
+      const inline = next.match(/^\s*args:\s*\[(.*)\]\s*$/);
+      if (inline) {
+        args.push(
+          ...quotedStrings(inline[1] ?? ""),
+          ...words((inline[1] ?? "").replace(/"[^"]*"|'[^']*'|,/g, " ")),
+        );
+        break;
+      }
+      const item = next.match(/^\s*-\s+(.+?)\s*$/);
+      if (item && !/^\s*-?\s*\w+:/.test(next.replace(/^\s*-\s+/, "")))
+        args.push(unquote(item[1] ?? ""));
+      else if (!/^\s*args:\s*$/.test(next)) break;
+    }
+    commands.push([unquote(command[2] ?? ""), ...args].join(" "));
+  });
+  return commands.length > 0 ? commands : null;
 }
 
 function decodeHtml(text: string): string {
   return text
+    .replace(/<!--|-->/g, " ")
     .replace(/<[^>\n]+>/g, " ")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -200,10 +303,25 @@ function decodeHtml(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
-/** Splits Markdown into prose lines and code: fenced blocks of any kind, indented blocks, pre tags, inline code and client configs. */
+/** Removes Markdown link and emphasis marks so the words they wrap read as plain text. */
+function plainText(line: string): string {
+  return decodeHtml(line)
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/!?\[([^\]]*)\]\[[^\]]*\]/g, "$1")
+    .replace(/\*\*|__|~~/g, "")
+    .replace(/(?<!\w)[*_]+(?=\S)|(?<=\S)[*_]+(?!\w)/g, "");
+}
+
+/** Splits Markdown into prose and code: fenced blocks of any kind, indented blocks, pre tags, inline code and client configs. Prose paragraphs are also read as one line, because Markdown joins wrapped lines. */
 function readDoc(markdown: string): { prose: string[]; code: string[] } {
   const prose: string[] = [];
   const code: string[] = [];
+  const paragraphs: string[] = [];
+  let paragraph: string[] = [];
+  const endParagraph = () => {
+    if (paragraph.length > 1) paragraphs.push(paragraph.join(" "));
+    paragraph = [];
+  };
   const lines = markdown
     .replace(/\r\n/g, "\n")
     .replace(/\\\n\s*/g, "")
@@ -211,10 +329,7 @@ function readDoc(markdown: string): { prose: string[]; code: string[] } {
   let fence: { marker: string; body: string[] } | null = null;
   let inPre = false;
   const flushFence = (body: string[]) => {
-    const text = body.join("\n");
-    const configs = /^\s*[{[]|^\s*\[?\w|^\s*command\s*=/m.test(text) ? configCommands(text) : null;
-    if (configs && configs.length > 0) code.push(...configs);
-    else code.push(...body);
+    code.push(...(configCommands(body.join("\n")) ?? []), ...body);
     prose.push(...body);
   };
   for (const raw of lines) {
@@ -233,6 +348,7 @@ function readDoc(markdown: string): { prose: string[]; code: string[] } {
     }
     const open = trimmed.match(/^(`{3,}|~{3,})/);
     if (open?.[1]) {
+      endParagraph();
       fence = { marker: open[1], body: [] };
       continue;
     }
@@ -246,10 +362,14 @@ function readDoc(markdown: string): { prose: string[]; code: string[] } {
     }
     if (/^(?: {4}|\t)/.test(raw)) code.push(line.trim());
     for (const match of line.matchAll(/(`+)([^`\n]+?)\1/g)) code.push(match[2] ?? "");
-    prose.push(decodeHtml(line));
+    const text = plainText(line);
+    prose.push(text);
+    if (text.trim() === "") endParagraph();
+    else paragraph.push(text.trim());
   }
+  endParagraph();
   if (fence) flushFence(fence.body);
-  return { prose, code };
+  return { prose: [...prose, ...paragraphs], code };
 }
 
 function findDocProblems(markdown: string): string[] {
@@ -301,7 +421,7 @@ describe("the run command", () => {
     };
     expect(GITTOPO_SOURCE_URL).toBe("https://github.com/reasonbuilds/gittopo-oss.git");
     expect(GITTOPO_SETUP_COMMAND.split(" && ")).toEqual([
-      `git clone --depth 1 ${GITTOPO_SOURCE_URL} ${GITTOPO_CHECKOUT}`,
+      `git clone ${GITTOPO_SOURCE_URL} ${GITTOPO_CHECKOUT}`,
       `npx -y ${root.packageManager} --dir ${GITTOPO_CHECKOUT} install --frozen-lockfile`,
       `npx -y ${root.packageManager} --dir ${GITTOPO_CHECKOUT} build`,
     ]);
@@ -316,6 +436,7 @@ describe("the run command", () => {
     const files = [
       ...(await listFiles("packages", ".ts")).filter((file) => file.split(path.sep)[2] === "src"),
       ...(await listFiles("action/src", ".ts")),
+      "action/action.yml",
     ];
     const offenders: string[] = [];
     for (const file of files) {
@@ -333,6 +454,30 @@ describe("the run command", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("is the only way to run GitTopo in the built Action and in every package description", async () => {
+    const texts: [string, string][] = [
+      [
+        "action/runtime/dist/index.mjs",
+        await readFile(path.join(REPO_ROOT, "action/runtime/dist/index.mjs"), "utf8"),
+      ],
+    ];
+    const manifests = ["package.json", "action/package.json"];
+    for (const dir of await readdir(path.join(REPO_ROOT, "packages"))) {
+      manifests.push(`packages/${dir}/package.json`);
+    }
+    for (const file of manifests) {
+      const manifest = JSON.parse(await readFile(path.join(REPO_ROOT, file), "utf8")) as {
+        description?: string;
+      };
+      texts.push([file, manifest.description ?? ""]);
+    }
+    for (const [file, text] of texts) {
+      expect(BARE_COMMAND_RE.test(text), file).toBe(false);
+      expect(runnerProblems(text), file).toEqual([]);
+      expect(text, file).not.toMatch(/zero-install/i);
+    }
+  });
+
   it("is printed as the command that started the tool", async () => {
     const own = "node /opt/tools/gittopo/cli.js";
     const printed = await printedTexts(own);
@@ -341,6 +486,13 @@ describe("the run command", () => {
     expect(printed).toContain(`  ${own} check [dir]`);
     expect(printed).not.toContain(GITTOPO_CLI_COMMAND);
     expect(findDocProblems(printed)).toEqual([]);
+
+    const screen = capture(own);
+    await runCli(["context", FIXTURE_DIR], screen.io);
+    const context = screen.lines.join("\n");
+    expect(context).toContain(`Re-run \`${own}\``);
+    expect(context).toContain(`<!-- Generated by gittopo.com | ${own} context -->`);
+    expect(context).not.toContain(GITTOPO_CHECKOUT);
 
     const fallback = await printedTexts();
     expect(fallback).toContain(`Run "${GITTOPO_CLI_COMMAND} --help" for usage.`);
@@ -379,11 +531,44 @@ describe("the run command", () => {
       "node /opt/gittopo/cli.js",
     );
     expect(nodeCommandFor("C:\\Users\\Ana\\gittopo\\cli.js", "C:\\Users\\Ana", "win32")).toBe(
-      "node C:\\Users\\Ana\\gittopo\\cli.js",
+      "node C:/Users/Ana/gittopo/cli.js",
     );
     expect(nodeCommandFor("C:\\Program Files\\gittopo\\cli.js", "C:\\Users\\Ana", "win32")).toBe(
-      'node "C:\\Program Files\\gittopo\\cli.js"',
+      "node 'C:/Program Files/gittopo/cli.js'",
     );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "prints Windows paths that bash, as in Git Bash, reads back without losing a character",
+    async () => {
+      for (const file of [
+        "C:\\Users\\Ana\\gittopo-oss\\packages\\cli\\dist\\cli.js",
+        "C:\\Program Files\\gittopo\\cli.js",
+        "C:\\Users\\Ana\\$HOME `id` it's!\\cli.js",
+      ]) {
+        const printed = nodeCommandFor(file, "C:\\Users\\Ana", "win32");
+        const { stdout } = await execFileAsync("bash", [
+          "-c",
+          `${printed.replace(/^node /, "printf '%s\\n' ")}`,
+        ]);
+        expect(stdout).toBe(`${file.replaceAll("\\", "/")}\n`);
+      }
+    },
+  );
+
+  it("is written into a shared file as the documented build folder, with what to change for another folder", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-shared-file-"));
+    tempDirs.push(dir);
+    const own = "node /home/ana/tools/gittopo/cli.js";
+    await runCli(["context", FIXTURE_DIR, "--out", path.join(dir, "CLAUDE.md")], capture(own).io);
+    const written = await readFile(path.join(dir, "CLAUDE.md"), "utf8");
+    expect(written).not.toContain(own);
+    expect(written).not.toContain("/home/");
+    expect(written).toContain(`Re-run \`${GITTOPO_CLI_COMMAND}\``);
+    expect(written).toContain(`<!-- Generated by gittopo.com | ${GITTOPO_CLI_COMMAND} context -->`);
+    expect(written).toContain(GITTOPO_SETUP_HINT);
+    expect(GITTOPO_SETUP_HINT).toContain(`\`${GITTOPO_CHECKOUT}\`, its documented location`);
+    expect(GITTOPO_SETUP_HINT).toContain(`put that folder in place of \`${GITTOPO_CHECKOUT}\``);
   });
 
   it("comes with the setup line in every repair text and context file that is copied or saved", async () => {
@@ -476,6 +661,24 @@ describe("the run command", () => {
       "Install it with `npm i -g gittopo`.\n",
       "Or npm install -g gittopo-cli.\n",
       "Run `pnpm dlx gittopo` once.\n",
+      sh("npm --yes exec gittopo"),
+      sh("npm -y x gittopo-mcp"),
+      sh("pnpm --silent dlx gittopo"),
+      sh("pnpm -s dlx gittopo"),
+      sh("yarn --silent dlx gittopo"),
+      sh("npm --prefix /tmp exec gittopo"),
+      "Or run npm --yes exec gittopo in a folder.\n",
+      "<!-- npx gittopo score . -->\n",
+      "Then run npx\ngittopo score . in the folder.\n",
+      "Then run npm install\ngittopo in the folder.\n",
+      "See [npx gittopo](https://example.com/run).\n",
+      "Run **npx gittopo** first.\n",
+      "Run _npx gittopo_ first.\n",
+      '```jsonc\n{\n  // the tool server\n  "mcpServers": { "gittopo": { "command": "npx", "args": ["-y", "gittopo-mcp",] } }\n}\n```\n',
+      '```toml\n[mcp_servers.gittopo]\ncommand = "npx"\nargs = [\n  "-y",\n  "gittopo-mcp",\n]\n```\n',
+      "```toml\n[mcp_servers.gittopo]\ncommand = 'npx'\nargs = ['-y', 'gittopo-mcp']\n```\n",
+      "```yaml\nmcpServers:\n  gittopo:\n    command: npx\n    args:\n      - -y\n      - gittopo-mcp\n```\n",
+      "```yaml\nmcpServers:\n  gittopo:\n    command: gittopo-mcp\n    args: [--dir, .]\n```\n",
     ];
     for (const doc of caught) expect(findDocProblems(doc), doc).not.toEqual([]);
 
@@ -495,6 +698,11 @@ describe("the run command", () => {
       "```yaml\n- uses: reasonbuilds/gittopo-oss/action@abc\n```\n",
       "The gittopo package holds the command line tool.\n",
       "Pass `--ir gittopo.graph.json` and read `gittopo.graph.json`.\n",
+      "Run npx with care. GitTopo is not on npm.\n",
+      "After a publish, a change switches the texts to commands that run the packages through npx.\nUntil then no GitTopo text names a runner.\n",
+      "<!-- gittopo-context:start -->\n",
+      `\`\`\`yaml\nmcpServers:\n  gittopo:\n    command: sh\n    args: ["-c", "exec ${GITTOPO_MCP_COMMAND} --dir ."]\n\`\`\`\n`,
+      "Run **pnpm install** in the clone.\n",
     ];
     for (const doc of allowed) expect(findDocProblems(doc), doc).toEqual([]);
   });

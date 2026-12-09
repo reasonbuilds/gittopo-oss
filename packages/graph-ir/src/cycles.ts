@@ -1,5 +1,10 @@
 import type { EdgeKind, GraphIR } from "./schema.js";
 
+const SOURCE_IMPORT_KINDS: readonly EdgeKind[] = [
+  "import", // A module imports or re-exports another module.
+  "server_action_call", // The analyzer labels imports of server action modules this way.
+];
+
 export interface CycleDetectOptions {
   edgeKinds?: EdgeKind[];
   excludeUtilities?: boolean;
@@ -16,7 +21,7 @@ function compareLex(a: string, b: string): number {
 }
 
 export function detectCycles(ir: GraphIR, options: CycleDetectOptions = {}): CycleReport {
-  const allowedKinds = new Set<EdgeKind>(options.edgeKinds ?? ["import"]);
+  const allowedKinds = new Set(options.edgeKinds ?? SOURCE_IMPORT_KINDS);
   const excludeUtilities = options.excludeUtilities ?? false;
 
   const excludedNodeIds = new Set<string>();

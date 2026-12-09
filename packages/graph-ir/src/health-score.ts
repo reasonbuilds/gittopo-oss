@@ -505,6 +505,18 @@ export function detectCrossDomainTangles(
     const combinedEdges = [...forwardEdges, ...reverseEdges].sort(
       (a, b) => compareLex(a.source, b.source) || compareLex(a.target, b.target),
     );
+    // Calls between the same two files don't make their import loop a separate tangle.
+    const cycleEdge = combinedEdges.find((edge) => knownCycleEdges.has(edge.id));
+    if (
+      cycleEdge &&
+      combinedEdges.every(
+        (edge) =>
+          (edge.source === cycleEdge.source && edge.target === cycleEdge.target) ||
+          (edge.source === cycleEdge.target && edge.target === cycleEdge.source),
+      )
+    ) {
+      continue;
+    }
     const affectedFileSet = new Set<string>();
     const formattedEdges = combinedEdges.map((edge) => {
       const sourceRef = formatNodeRef(nodeMap.get(edge.source), edge.source);
@@ -518,12 +530,6 @@ export function detectCrossDomainTangles(
         ...(edge.line !== undefined ? { line: edge.line } : {}),
       };
     });
-
-    // Avoid double-counting a simple 2-file circular import already reported as circular_dep
-    const allEdgesAlreadyInCycle = combinedEdges.every((e) => knownCycleEdges.has(e.id));
-    if (allEdgesAlreadyInCycle && affectedFileSet.size <= 2) {
-      continue;
-    }
 
     tangles.push({
       domainAId: pairA,

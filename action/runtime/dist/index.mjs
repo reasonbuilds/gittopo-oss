@@ -15,11 +15,17 @@ import os from "node:os";
 import path6 from "node:path";
 
 // ../packages/graph-ir/dist/cycles.js
+var SOURCE_IMPORT_KINDS = [
+  "import",
+  // A module imports or re-exports another module.
+  "server_action_call"
+  // The analyzer labels imports of server action modules this way.
+];
 function compareLex(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function detectCycles(ir, options = {}) {
-  const allowedKinds = new Set(options.edgeKinds ?? ["import"]);
+  const allowedKinds = new Set(options.edgeKinds ?? SOURCE_IMPORT_KINDS);
   const excludeUtilities = options.excludeUtilities ?? false;
   const excludedNodeIds = /* @__PURE__ */ new Set();
   if (excludeUtilities) {

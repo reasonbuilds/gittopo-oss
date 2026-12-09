@@ -127,7 +127,7 @@ describe("Tarjan SCC cycle detection", () => {
         ["b", "a"],
         ["a", "b", "route_call"],
         ["b", "c"],
-        ["c", "b", "server_action_call"],
+        ["c", "b", "route_call"],
       ],
     );
     expect(detectCycles(ir)).toEqual({
@@ -135,9 +135,41 @@ describe("Tarjan SCC cycle detection", () => {
       cycles: [["a", "b"]],
       cycleEdgeIds: ["a->b:import", "b->a:import"],
     });
-    expect(detectCycles(ir, { edgeKinds: ["import", "server_action_call"] }).cycles).toEqual([
+    expect(detectCycles(ir, { edgeKinds: ["import", "route_call"] }).cycles).toEqual([
       ["a", "b", "c"],
     ]);
+  });
+
+  it.each(["route_call", "db_query", "fk_relation", "sdk_call"] as const)(
+    "does not count or score an import chain closed only by %s",
+    (kind) => {
+      const ir = buildGraph(
+        ["a", "b", "c"],
+        [
+          ["a", "b"],
+          ["b", "c", "server_action_call"],
+          ["c", "a", kind],
+        ],
+      );
+      expect(detectCycles(ir)).toEqual({ hasCycles: false, cycles: [], cycleEdgeIds: [] });
+      expect(scoreRepoHealth(ir).score).toBe(100);
+    },
+  );
+
+  it("does not deduct twice when two files in an import loop also make a route call", () => {
+    const ir = buildGraph(
+      ["a", "b"],
+      [
+        ["a", "b"],
+        ["b", "a"],
+        ["a", "b", "route_call"],
+      ],
+    );
+    for (const node of ir.nodes) node.domainId = `domain:${node.id}`;
+
+    const health = scoreRepoHealth(ir);
+    expect(health.issues.map((issue) => issue.category)).toEqual(["circular_dep"]);
+    expect(health.score).toBe(90);
   });
 
   it("does not count mutual table references as circular imports or deduct points", () => {

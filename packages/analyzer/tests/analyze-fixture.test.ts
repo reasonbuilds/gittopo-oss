@@ -28,6 +28,33 @@ afterEach(async () => {
   }
 });
 
+it("finds source import loops through server actions without relabeling their links", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-action-imports-"));
+  tempDirs.push(dir);
+  const sources = {
+    "a.ts": `import { b } from "./b"; export async function a() { return b(); }`,
+    "b.ts": `import { a } from "./a"; export async function b() { return a(); }`,
+    "named.ts": `import { ns } from "./ns"; export async function named() { return ns(); }`,
+    "ns.ts": `import * as lazy from "./lazy"; export async function ns() { return lazy.run(); }`,
+    "lazy.ts": `export async function run() { return import("./named"); }`,
+  };
+  for (const [file, source] of Object.entries(sources)) {
+    await writeFile(path.join(dir, file), `"use server";\n${source}\n`);
+  }
+  const ir = await analyzeRepository({
+    rootDir: dir,
+    owner: "acme",
+    name: "action-imports",
+    commitSha: "1234567",
+  });
+  expect(ir.edges.map((edge) => edge.kind)).toEqual(Array(5).fill("server_action_call"));
+  expect(detectCycles(ir).cycles).toEqual([
+    ["file:a.ts", "file:b.ts"],
+    ["file:lazy.ts", "file:named.ts", "file:ns.ts"],
+  ]);
+  expect(detectCycles(ir, { edgeKinds: ["import"] }).cycles).toEqual([]);
+});
+
 describe("analyzeRepository on next-saas-demo golden fixture", () => {
   it("extracts routes, API routes, server actions, components, barrel bypasses, DB schemas, SDKs, utilities, and cycles", async () => {
     const ir = await analyzeRepository({

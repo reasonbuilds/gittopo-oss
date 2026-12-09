@@ -281,6 +281,12 @@ async function uploadMap(
           `GitTopo returned an upload redirect (HTTP ${response.status}). The Action did not follow it.`,
         );
       }
+      if (response.status === 431 && options.workspaceToken) {
+        await response.body?.cancel();
+        throw new ActionUploadError(
+          "GitTopo refused the upload with HTTP 431 because the request headers were too large. The workspace-token input is too long to send. Nothing from it is shown.",
+        );
+      }
       if (!response.ok) {
         const reason = serverReason(await readResponseText(response, signal), [
           oidcToken,

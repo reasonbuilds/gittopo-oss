@@ -579,6 +579,56 @@ describe("@gittopo/action", () => {
     expect(JSON.stringify(result)).not.toContain("secretBBB");
   });
 
+  it("registers the mask before any other line, request or file write", async () => {
+    const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+    const tmpDir = await makeTempDir();
+    const outputFile = path.join(tmpDir, "output");
+    const events: string[] = [];
+    const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      events.push(`stdout ${String(chunk).trimEnd()}`);
+      return true;
+    });
+    const fakeFetch: typeof fetch = vi.fn(async (input) => {
+      const url = String(input);
+      events.push(
+        `${url.startsWith("https://token.actions") ? "identity" : "upload"} request, output file ${await readFile(
+          outputFile,
+          "utf8",
+        ).then(
+          () => "written",
+          () => "missing",
+        )}`,
+      );
+      return url.startsWith("https://token.actions")
+        ? new Response(JSON.stringify({ value: "jwt" }), { status: 200 })
+        : new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+    });
+    try {
+      await runMain(
+        {
+          "INPUT_WORKING-DIRECTORY": FIXTURE_DIR,
+          "INPUT_WORKSPACE-TOKEN": token,
+          GITHUB_REPOSITORY: "acme/demo",
+          GITHUB_SHA: "abcdef1234567890",
+          GITHUB_OUTPUT: outputFile,
+          ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.githubusercontent.com/oidc",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+        },
+        fakeFetch,
+      );
+    } finally {
+      write.mockRestore();
+    }
+    expect(events).toEqual([
+      `stdout ::add-mask::${token}`,
+      "identity request, output file written",
+      "upload request, output file written",
+    ]);
+  });
+
   it("starts the shipped Action without a workspace install", async () => {
     const tmp = await makeTempDir();
     const runtime = path.join(tmp, "runtime");

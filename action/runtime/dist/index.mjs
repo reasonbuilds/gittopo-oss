@@ -7845,7 +7845,7 @@ function serverReason(text, credentials) {
   for (const value of credentials) {
     if (value) reason = reason.replaceAll(value, "[redacted]");
   }
-  reason = reason.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").replace(new RegExp("\\p{Cc}", "gu"), " ").replace(/\s+/g, " ").trim();
+  reason = reason.replace(/Bearer\s+(?!tokens?[.,:;!?]?(?:\s|$))\S+/gi, "Bearer [redacted]").replace(new RegExp("\\p{Cc}", "gu"), " ").replace(/\s+/g, " ").trim();
   try {
     assertZeroSourceCodeEgress(reason);
   } catch {
@@ -8108,6 +8108,12 @@ async function uploadMap(options, prepared, apiUrl) {
           `GitTopo returned an upload redirect (HTTP ${response.status}). The Action did not follow it.`
         );
       }
+      if (response.status === 431 && options.workspaceToken) {
+        await response.body?.cancel();
+        throw new ActionUploadError(
+          "GitTopo refused the upload with HTTP 431 because the request headers were too large. The workspace-token input is too long to send. Nothing from it is shown."
+        );
+      }
       if (!response.ok) {
         const reason = serverReason(await readResponseText(response, signal), [
           oidcToken,
@@ -8318,6 +8324,9 @@ async function runMain(env = process.env, fetchImpl) {
   if (options.workspaceToken && isSendableWorkspaceToken(options.workspaceToken)) {
     process.stdout.write(`::add-mask::${escapeCommandData(options.workspaceToken)}
 `);
+  }
+  for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
+    Reflect.deleteProperty(process.env, key);
   }
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {

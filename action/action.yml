@@ -39,7 +39,7 @@ inputs:
     required: false
     default: "true"
   workspace-token:
-    description: "Optional GitTopo workspace token. Store it as a GitHub secret and pass the secret here. The Action sends it in the x-gittopo-workspace-token header of the upload request only, never in a dry run or a skipped upload. Spaces around the value are removed. A value with a line break or other control character is refused and not printed. Left empty, no header is sent. GitHub gives no secrets to pull requests from forks, so no header is sent there."
+    description: "Optional GitTopo workspace token. Store it as a GitHub secret and pass the secret here. The Action sends it in the x-gittopo-workspace-token header of the upload request only, never in a dry run or a skipped upload, and removes it from the environment of every program it starts. It registers the value with GitHub's add-mask command first. It hides only an exact repeat of the token in a server message; upper case, URL-encoded, base64 or partial forms are not hidden by the Action. Spaces around the value are removed. A value with a line break, a control character or a non-ASCII character is refused and not printed. A value so long that the server answers HTTP 431 is reported as too long. Left empty, no header is sent. GitHub gives no secrets to pull requests from forks, so no header is sent there."
     required: false
     default: ""
   out-file:

@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { runMain } from "../src/main.js";
 
+const entry = path.resolve(import.meta.dirname, "../runtime/dist/index.mjs");
 const dirs: string[] = [];
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
@@ -222,4 +224,47 @@ it("distinguishes a plain directory from a shallow checkout", async () => {
   expect(result.outputs.riskLevel).toBe("unknown");
   expect(result.stepSummary).toContain("not a Git checkout");
   expect(result.stepSummary).not.toContain("fetch-depth");
+});
+
+it("starts git without the workspace token in its environment", async () => {
+  const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
+  const env = await history(true);
+  const bin = await mkdtemp(path.join(os.tmpdir(), "gittopo-git-env-"));
+  dirs.push(bin);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const wrapper = path.join(bin, "git");
+  await writeFile(
+    wrapper,
+    `#!${process.execPath}
+const { execFileSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+writeFileSync(process.env.GIT_ENV_DUMP + "." + process.pid, JSON.stringify(process.env));
+try {
+  process.stdout.write(execFileSync(process.env.REAL_GIT, process.argv.slice(2), { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] }));
+} catch (err) {
+  process.stderr.write(String(err.stderr ?? ""));
+  process.exit(err.status ?? 1);
+}
+`,
+    { mode: 0o755 },
+  );
+  const run = promisify(execFile);
+  await run(process.execPath, [entry], {
+    env: {
+      ...env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      REAL_GIT: realGit,
+      GIT_ENV_DUMP: path.join(bin, "dump"),
+      "INPUT_WORKSPACE-TOKEN": token,
+    },
+  });
+  const dumps = (await readdir(bin)).filter((name) => name.startsWith("dump."));
+  expect(dumps.length).toBeGreaterThan(0);
+  for (const name of dumps) {
+    const childEnv = JSON.parse(await readFile(path.join(bin, name), "utf8"));
+    expect(JSON.stringify(childEnv)).not.toContain(token);
+    expect(Object.keys(childEnv)).not.toContain("INPUT_WORKSPACE-TOKEN");
+    expect(childEnv.GIT_NO_LAZY_FETCH).toBe("1");
+    expect(childEnv.INPUT_DRY_RUN).toBe("true");
+  }
 });

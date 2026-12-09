@@ -85,6 +85,9 @@ export async function runMain(
   if (options.workspaceToken && isSendableWorkspaceToken(options.workspaceToken)) {
     process.stdout.write(`::add-mask::${escapeCommandData(options.workspaceToken)}\n`);
   }
+  for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
+    Reflect.deleteProperty(process.env, key);
+  }
   if (env.GITHUB_EVENT_NAME === "pull_request_target") {
     options.pullRequest = {
       warning:

@@ -295,3 +295,48 @@ it.each(["\n", "\r", "\u001b", "\u0007", "\t", "\u00e9", "\u2028"])(
     expect(result.output).toContain("cycle-count=1\nrisk-level=unknown\n");
   },
 );
+
+it.each([
+  "Invalid workspace Bearer token.",
+  "Workspace Bearer token has been revoked.",
+  "Workspace Bearer token has expired.",
+  "Token is not authorized to access the requested workspace.",
+  "The workspace token was revoked. Use a new token.",
+  "The workspace token has expired. Use a new token.",
+  "Use a valid workspace token.",
+  "Use a token for the workspace that owns this repository.",
+  "This repository belongs to another workspace.",
+])("shows the server's reason for a refused workspace token unchanged: %s", async (reason) => {
+  const result = await upload({ status: 401, reason, env: tokenEnv() });
+  expect(result.posts).toBe(1);
+  expect(result.stderr).toContain(`::error::GitTopo upload failed with HTTP 401: ${reason}\n`);
+});
+
+it.each([
+  `Bearer ${TOKEN} rejected`,
+  "Bearer eyJhbGciOiJIUzI1NiJ9.e30.c2lnbmF0dXJl rejected",
+  "Bearer token.abc.def rejected",
+  "Bearer tokenabc rejected",
+])("still hides a credential repeated after Bearer: %s", async (reason) => {
+  const result = await upload({ status: 401, reason, env: tokenEnv() });
+  expect(result.stderr).toContain("HTTP 401: Bearer [redacted] rejected\n");
+  expect(result.stderr).not.toContain(reason.split(" ")[1]);
+});
+
+it("turns a refused oversized header into a plain message that names the token", async () => {
+  const long = "a".repeat(40_000);
+  const result = await upload({ env: tokenEnv(long) });
+  expect("code" in result ? result.code : 0).toBe(1);
+  expect(result.stderr).toContain(
+    "::error::GitTopo refused the upload with HTTP 431 because the request headers were too large. The workspace-token input is too long to send. Nothing from it is shown.\n",
+  );
+  expect(result.stderr).not.toContain("aaaaaaaaaa");
+  expect(result.summary).not.toContain("aaaaaaaaaa");
+  expect(result.output).toContain("cycle-count=1\nrisk-level=unknown\n");
+});
+
+it("keeps the plain HTTP 431 message when no workspace token was sent", async () => {
+  const result = await upload({ status: 431 });
+  expect(result.stderr).toContain("::error::GitTopo upload failed with HTTP 431");
+  expect(result.stderr).not.toContain("workspace-token");
+});

@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeRepository } from "@gittopo/analyzer";
@@ -82,6 +84,52 @@ describe("@gittopo/mcp-local", () => {
     expect(fullDiff).toMatchObject({
       newCrossDomainEdges: [{ kind: "db_query", queryNote: "Likely database query, not proven." }],
     });
+  });
+
+  it("says in blast, pull request impact and path answers when a file depends on the change only through an import of types", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-types-"));
+    try {
+      await mkdir(path.join(dir, "app/orders"), { recursive: true });
+      await writeFile(path.join(dir, "model.ts"), "export interface Order { id: string }\n");
+      await writeFile(
+        path.join(dir, "format.ts"),
+        'import type { Order } from "./model";\nexport const label = (o: Order) => o.id;\n',
+      );
+      await writeFile(
+        path.join(dir, "app/orders/page.tsx"),
+        'import { label } from "../../format";\nexport default function P() { return <p>{label({ id: "1" })}</p>; }\n',
+      );
+      const ir = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "types",
+        commitSha: "1234567",
+      });
+      const ctx = { ir };
+      const buildTimeImpact = {
+        count: 2,
+        files: ["app/orders/page.tsx", "format.ts"],
+        note: "2 files depend on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.",
+      };
+      const blast = getBlastRadius(ctx, { targets: ["model.ts"] });
+      expect(blast.riskLevel).toBe("low");
+      expect(blast.summary.totalImpactedNodes).toBe(1);
+      expect(blast.buildTimeImpact).toEqual(buildTimeImpact);
+      for (const base of [{}, { base_ir: { ...ir, edges: [] } }]) {
+        const diff = getPrArchitectureDiff(ctx, { changed_files: ["model.ts"], ...base });
+        expect(diff.riskLevel).toBe("low");
+        expect(diff.buildTimeImpact).toEqual(buildTimeImpact);
+      }
+      expect(tracePath(ctx, { from: "app/orders/page.tsx", to: "model.ts" }).hops).toEqual([
+        expect.not.objectContaining({ typeOnly: true }),
+        expect.objectContaining({
+          typeOnly: true,
+          note: "Imports types only. It matters when the code is built, not when it runs.",
+        }),
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("get_architecture_overview projects L0, L1, and domain-focused L2 views with deep-links", () => {

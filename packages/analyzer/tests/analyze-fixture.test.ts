@@ -503,9 +503,13 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     });
 
     const profileEdges = ir.edges.filter((e) => e.source === "file:app/profile/page.tsx");
-    // Only the runtime value import `formatLabel` -> `lib/client-safe.ts` should exist!
-    expect(profileEdges.map((e) => `${e.target}:${e.kind}`)).toEqual([
+    // Only `formatLabel` -> `lib/client-safe.ts` runs; imports of local types stay as type-only links.
+    expect(
+      profileEdges.map((e) => `${e.target}:${e.kind}${e.typeOnly ? " (type only)" : ""}`),
+    ).toEqual([
+      "file:db/schema.ts:import (type only)",
       "file:lib/client-safe.ts:import",
+      "file:lib/server-service.ts:import (type only)",
     ]);
 
     // Zero false SDK hits for type-only OpenAI / Mistral imports
@@ -522,6 +526,74 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(health.metrics.circularDeps).toBe(0);
     expect(health.score).toBe(100);
     expect(health.grade).toBe("A+");
+  });
+
+  it("keeps imports of local types as type-only links, through barrels, re-exports and inline type names", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-type-links-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    const files: Record<string, string> = {
+      "src/model.ts":
+        'export interface Order { id: string; total: number }\nexport type Status = "open" | "paid";\n',
+      "src/types/index.ts": 'export type { Order } from "../model";\n',
+      "src/consts.ts": 'export const PAID = "paid";\nexport interface Line { qty: number }\n',
+      "src/a.ts":
+        'import type { Order } from "./model";\nexport const f = (o: Order) => o.total;\n',
+      "src/b.ts": 'import { type Status } from "./model";\nexport const s: Status = "open";\n',
+      "src/c.ts": 'import type { Order } from "./types";\nexport const g = (o: Order) => o.id;\n',
+      "src/d.ts": 'import type * as M from "./model";\nexport const h = (o: M.Order) => o;\n',
+      "src/e.ts":
+        'import { PAID, type Line } from "./consts";\nexport const e = (l: Line) => (l.qty ? PAID : "");\n',
+      "src/f.ts":
+        'import { PAID } from "./consts";\nexport type { Status } from "./model";\nexport const p = PAID;\n',
+      "app/orders/page.tsx":
+        'import { f } from "../../src/a";\nexport default function P() { return <div>{f({ id: "1", total: 2 })}</div>; }\n',
+    };
+    for (const [file, source] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+      await writeFile(path.join(dir, file), source, "utf8");
+    }
+
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "type-links",
+      commitSha: "eeeeeee",
+    });
+
+    const links = ir.edges
+      .filter((e) => e.source.startsWith("file:src/") || e.source.startsWith("file:app/"))
+      .map(
+        (e) =>
+          `${e.source} -> ${e.target} ${e.kind} [${e.symbols.join(",")}]${e.typeOnly ? " type only" : ""}`,
+      );
+    expect(links).toEqual([
+      "file:app/orders/page.tsx -> file:src/a.ts import [f]",
+      "file:src/a.ts -> file:src/model.ts import [Order] type only",
+      "file:src/b.ts -> file:src/model.ts import [Status] type only",
+      "file:src/c.ts -> file:src/model.ts import [Order] type only",
+      "file:src/d.ts -> file:src/model.ts import [M] type only",
+      "file:src/e.ts -> file:src/consts.ts import [PAID]",
+      "file:src/f.ts -> file:src/consts.ts import [PAID]",
+      "file:src/f.ts -> file:src/model.ts import [Status] type only",
+    ]);
+    expect(parseGraphIR(ir).edges.filter((e) => e.typeOnly === true)).toHaveLength(5);
+
+    const blast = computeBlastRadius(ir, { changedNodeIds: ["file:src/model.ts"] });
+    expect(blast.subgraphNodeIds).toEqual(["file:src/model.ts"]);
+    expect(blast.riskLevel).toBe("low");
+    expect(blast.buildTimeImpact?.nodeIds).toEqual([
+      "file:app/orders/page.tsx",
+      "file:src/a.ts",
+      "file:src/b.ts",
+      "file:src/c.ts",
+      "file:src/d.ts",
+      "file:src/f.ts",
+    ]);
+
+    expect(detectCycles(ir).hasCycles).toBe(false);
+    const health = scoreRepoHealth(ir);
+    expect([health.score, health.grade, health.issues]).toEqual([100, "A+", []]);
   });
 
   it("reports only client imports of proven server code, never type or enum imports from the database package", async () => {

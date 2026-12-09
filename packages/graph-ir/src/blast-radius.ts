@@ -1,6 +1,7 @@
 import { detectCycles } from "./cycles.js";
 import type {
   BlastRadiusResult,
+  BuildTimeImpact,
   GraphEdge,
   GraphIR,
   GraphNode,
@@ -95,6 +96,7 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
 
   const forwardAdj = new Map<string, GraphEdge[]>();
   const reverseAdj = new Map<string, GraphEdge[]>();
+  const typeReverseAdj = new Map<string, GraphEdge[]>();
   const queryEdges = new Map<string, GraphEdge>();
   let hasLikelyQuery = false;
 
@@ -109,6 +111,13 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
       if ((srcIsUtil || tgtIsUtil) && !changed.has(edge.source) && !changed.has(edge.target)) {
         continue;
       }
+    }
+
+    if (edge.typeOnly === true) {
+      const tList = typeReverseAdj.get(edge.target) ?? [];
+      tList.push(edge);
+      typeReverseAdj.set(edge.target, tList);
+      continue;
     }
 
     const fList = forwardAdj.get(edge.source) ?? [];
@@ -128,6 +137,14 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
   const measure = (excluded?: Set<string>) =>
     measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
+  const buildTimeImpact = measureBuildTimeImpact(
+    changedNodeIds,
+    reverseAdj,
+    typeReverseAdj,
+    result,
+    options.maxUpstreamHops,
+  );
+  if (buildTimeImpact) result.buildTimeImpact = buildTimeImpact;
   if (!hasLikelyQuery || !result.impactedTables.length) return result;
 
   const links: TableQueryEvidence["links"] = [];
@@ -156,6 +173,56 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries),
   };
   return result;
+}
+
+function describeBuildTimeImpact(count: number): string {
+  return `${count} ${count === 1 ? "file depends" : "files depend"} on the change only through imports of types. This is a build-time impact. The change can break their build, but it does not change what runs, so it does not raise the risk level.`;
+}
+
+/**
+ * Callers reached only through a link that imports types. TypeScript removes such a link, so a
+ * change can break the caller's build but not what it runs. Only callers are followed: importing
+ * a type from a file does not make that file depend on the change.
+ */
+function measureBuildTimeImpact(
+  changedNodeIds: string[],
+  reverseAdj: Map<string, GraphEdge[]>,
+  typeReverseAdj: Map<string, GraphEdge[]>,
+  runtime: BlastRadiusResult,
+  maxHops: number | undefined,
+): BuildTimeImpact | undefined {
+  if (!typeReverseAdj.size) return undefined;
+  const impactByNodeId: Record<string, NodeImpact> = Object.create(null);
+  const edgeIds = new Set<string>();
+  const queue = changedNodeIds.map((id) => ({ id, hops: 0 }));
+  const visited = new Set(changedNodeIds);
+  let truncated = false;
+  for (const { id, hops } of queue) {
+    const edges = [...(reverseAdj.get(id) ?? []), ...(typeReverseAdj.get(id) ?? [])];
+    if (maxHops !== undefined && hops >= maxHops) {
+      truncated ||= edges.some((edge) => !visited.has(edge.source));
+      continue;
+    }
+    for (const edge of edges) {
+      const next = edge.source;
+      if (!runtime.impactByNodeId[next]) edgeIds.add(edge.id);
+      if (visited.has(next)) continue;
+      visited.add(next);
+      if (!runtime.impactByNodeId[next]) {
+        impactByNodeId[next] = { direction: "upstream", hops: hops + 1 };
+      }
+      queue.push({ id: next, hops: hops + 1 });
+    }
+  }
+  const nodeIds = Object.keys(impactByNodeId).sort(compareLex);
+  if (!nodeIds.length) return undefined;
+  return {
+    nodeIds,
+    edgeIds: [...edgeIds].sort(compareLex),
+    impactByNodeId,
+    ...(maxHops !== undefined && { hopLimit: { maxHops, truncated } }),
+    note: describeBuildTimeImpact(nodeIds.length),
+  };
 }
 
 function measureImpact(

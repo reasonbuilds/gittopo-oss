@@ -45,6 +45,7 @@ export function scoreUtilities(ir: GraphIR, options: UtilityScoreOptions = {}): 
   }
 
   for (const edge of ir.edges) {
+    if (edge.typeOnly === true) continue;
     inDegreeByNodeId[edge.target] = (inDegreeByNodeId[edge.target] ?? 0) + 1;
   }
 

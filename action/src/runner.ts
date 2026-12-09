@@ -61,6 +61,7 @@ export interface ZeroTrustActionOutputs {
   droppedCodeFiles: number;
   baseDroppedCodeFiles?: number;
   queryRiskNote?: string;
+  buildTimeNotes?: string[];
   mapUrl: string;
 }
 
@@ -173,11 +174,16 @@ export function prepareUploadPayload(payload: unknown): PreparedUploadPayload {
 function computeActionRisk(
   ir: GraphIR,
   options: ZeroTrustActionOptions,
-): Pick<ZeroTrustActionOutputs, "riskLevel" | "queryRiskNote"> {
+): Pick<ZeroTrustActionOutputs, "riskLevel" | "queryRiskNote" | "buildTimeNotes"> {
   const pr = options.pullRequest;
   if (pr && "warning" in pr) return { riskLevel: "unknown" };
   const changed = pr?.files ?? options.changedFiles;
   const current = changed && changedFileImpact(ir, changed);
+  const buildTimeNotes = [
+    current?.buildTimeImpact?.note,
+    pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`,
+  ].filter((note): note is string => Boolean(note));
+  const notes = buildTimeNotes.length > 0 ? { buildTimeNotes } : {};
   const levels = [pr?.ancestorRisk, current?.riskLevel];
   const riskLevel = levels.includes("high")
     ? "high"
@@ -190,12 +196,12 @@ function computeActionRisk(
     riskLevel === "unknown" ||
     (!current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === undefined)
   )
-    return { riskLevel };
+    return { riskLevel, ...notes };
   const depends =
     (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) &&
     (current?.riskLevel !== riskLevel ||
       current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
-  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends) };
+  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends), ...notes };
 }
 
 interface LeakPair {
@@ -254,6 +260,7 @@ export function renderActionStepSummary(params: {
     `- **Risk Level:** \`${outputs.riskLevel.toUpperCase()}\``,
     ...(params.fileLimitNotices ?? []).map((notice) => `- ${notice}`),
     ...(outputs.queryRiskNote ? [outputs.queryRiskNote] : []),
+    ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
     ...(params.riskNote
       ? [
           `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`,

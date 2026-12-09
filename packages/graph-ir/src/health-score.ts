@@ -682,6 +682,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
   const directCallersByTarget = new Map<string, Set<string>>();
 
   for (const edge of graph.edges) {
+    if (edge.typeOnly === true) continue;
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
@@ -837,6 +838,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
   let crossDomainEdgeCount = 0;
 
   for (const edge of graph.edges) {
+    if (edge.typeOnly === true) continue;
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;

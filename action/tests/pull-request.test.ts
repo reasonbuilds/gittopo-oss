@@ -269,9 +269,13 @@ try {
   }
 });
 
-it.each(["push", "schedule", "pull_request"])(
-  "no program the Action starts gets the workspace token on a %s event with GitHub's event shape",
-  async (eventName) => {
+it.each(
+  ["push", "schedule", "pull_request"].flatMap((event) =>
+    ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"].map((key) => [event, key] as const),
+  ),
+)(
+  "no program the Action starts gets the workspace token on a %s event with GitHub's event shape (input name %s)",
+  async (eventName, inputName) => {
     const token = "gt_mcp_0123456789ab_0123456789abcdef0123456789abcdef0123";
     const env = await history(true);
     const repository = {
@@ -296,7 +300,7 @@ it.each(["push", "schedule", "pull_request"])(
         NODE_OPTIONS: `--require=${path.resolve(import.meta.dirname, "record-children.cjs")}`,
         CHILD_DUMP: dump,
         PATH: process.env.PATH ?? "",
-        "INPUT_WORKSPACE-TOKEN": token,
+        [inputName]: token,
       },
     });
     const children = (await readFile(dump, "utf8"))

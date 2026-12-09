@@ -5685,7 +5685,7 @@ function extractPrismaSchema(filePath, sourceText) {
     const provider = /^\s*provider\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
     const output = /^\s*output\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
     if (output && (provider === "prisma-client" || provider === "prisma-client-js")) {
-      clientEntries.push(path2.posix.join(path2.posix.dirname(filePath), output, provider === "prisma-client" ? "client" : ""));
+      clientEntries.push(path2.posix.join(path2.posix.dirname(filePath), output, provider === "prisma-client" ? "client" : "index"));
     }
   }
   return { tables, foreignKeys, delegateToTableId, clientEntries };
@@ -7311,7 +7311,129 @@ function redactGraphIR(ir, saltOverride) {
 
 // ../packages/analyzer/dist/resolver.js
 import { readFile, realpath } from "node:fs/promises";
+import path5 from "node:path";
+
+// ../packages/analyzer/dist/scanner.js
+import { readdir } from "node:fs/promises";
 import path4 from "node:path";
+var IGNORED_DIRS = /* @__PURE__ */ new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".output",
+  "dist",
+  "build",
+  "out",
+  ".turbo",
+  "coverage",
+  ".vercel",
+  ".cache",
+  ".pnpm-store",
+  ".yarn",
+  "vendor",
+  "__pycache__",
+  ".venv"
+]);
+var BABEL_CONFIG_FILES = [
+  ".babelrc",
+  ".babelrc.json",
+  ".babelrc.js",
+  ".babelrc.mjs",
+  ".babelrc.cjs",
+  "babel.config.js",
+  "babel.config.json",
+  "babel.config.mjs",
+  "babel.config.cjs"
+];
+var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
+var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
+function compareLex4(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function toPosixPath(relPath) {
+  return relPath.split(path4.sep).join("/");
+}
+function isSupportedCodeFile(relPath) {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
+    return false;
+  }
+  const ext = path4.extname(lower);
+  return CODE_EXTENSIONS.has(ext);
+}
+function mapInputKind(relPath) {
+  if (relPath.split("/").slice(0, -1).some((dir) => IGNORED_DIRS.has(dir)))
+    return void 0;
+  if (relPath.endsWith(".sql"))
+    return "sql";
+  if (relPath.endsWith(".prisma"))
+    return "prisma";
+  return isSupportedCodeFile(relPath) ? "code" : void 0;
+}
+async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
+  const resolvedRoot = path4.resolve(rootDir);
+  const codeFiles = [];
+  const prismaFiles = [];
+  const sqlFiles = [];
+  const packageJsonFiles = [];
+  const babelConfigFiles = [];
+  async function walk(currentDir) {
+    const entries = await readdir(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => compareLex4(a.name, b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const fullPath = path4.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name)) {
+          continue;
+        }
+        await walk(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) {
+        continue;
+      }
+      const rel = toPosixPath(path4.relative(resolvedRoot, fullPath));
+      const kind = mapInputKind(rel);
+      if (BABEL_CONFIG_NAMES.has(entry.name))
+        babelConfigFiles.push(rel);
+      if (entry.name === "package.json") {
+        packageJsonFiles.push(rel);
+      } else if (kind === "prisma") {
+        prismaFiles.push(rel);
+      } else if (kind === "sql") {
+        sqlFiles.push(rel);
+      } else if (kind === "code") {
+        codeFiles.push(rel);
+      }
+    }
+  }
+  await walk(resolvedRoot);
+  codeFiles.sort(compareLex4);
+  prismaFiles.sort(compareLex4);
+  sqlFiles.sort(compareLex4);
+  packageJsonFiles.sort(compareLex4);
+  babelConfigFiles.sort(compareLex4);
+  const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
+  let truncated = false;
+  if (maxFiles > 0 && codeFiles.length > maxFiles) {
+    codeFiles.splice(maxFiles);
+    truncated = true;
+  }
+  return {
+    codeFiles,
+    prismaFiles,
+    sqlFiles,
+    packageJsonFiles,
+    babelConfigFiles,
+    totalFilesDiscovered,
+    truncated
+  };
+}
 
 // ../packages/analyzer/dist/sdk-registry.js
 var EXTERNAL_SDK_REGISTRY = [
@@ -7930,8 +8052,8 @@ function matchExternalSdk(specifier) {
 
 // ../packages/analyzer/dist/resolver.js
 var AUTOMATIC_JSX_MODES = /* @__PURE__ */ new Set(["react-jsx", "react-jsxdev"]);
-function toPosixPath(p) {
-  return p.split(path4.sep).join("/");
+function toPosixPath2(p) {
+  return p.split(path5.sep).join("/");
 }
 function findEntryInCodeSet(dirRel, candidates, codeFileSet) {
   for (const candidate of candidates) {
@@ -7982,7 +8104,7 @@ var ModuleResolver = class _ModuleResolver {
   resolver;
   workspacePackages;
   constructor(rootDir, codeFileSet, workspacePackages) {
-    this.rootDir = path4.resolve(rootDir);
+    this.rootDir = path5.resolve(rootDir);
     this.codeFileSet = codeFileSet;
     this.workspacePackages = workspacePackages;
     this.resolver = new ResolverFactory({
@@ -8000,18 +8122,18 @@ var ModuleResolver = class _ModuleResolver {
     });
   }
   static async create(rootDir, codeFiles, packageJsonFiles) {
-    const absInput = path4.resolve(rootDir);
+    const absInput = path5.resolve(rootDir);
     const resolvedRoot = await realpath(absInput).catch(() => absInput);
     const codeFileSet = new Set(codeFiles);
     const workspacePackages = /* @__PURE__ */ new Map();
     for (const pkgRel of packageJsonFiles) {
       try {
-        const raw = await readFile(path4.join(resolvedRoot, pkgRel), "utf8");
+        const raw = await readFile(path5.join(resolvedRoot, pkgRel), "utf8");
         const parsed = JSON.parse(raw);
         if (typeof parsed.name !== "string" || parsed.name.length === 0) {
           continue;
         }
-        const dirRel = toPosixPath(path4.dirname(pkgRel)).replace(/^\.$/, "");
+        const dirRel = toPosixPath2(path5.dirname(pkgRel)).replace(/^\.$/, "");
         const candidates = [
           "src/index.ts",
           "src/index.tsx",
@@ -8037,8 +8159,8 @@ var ModuleResolver = class _ModuleResolver {
     return new _ModuleResolver(resolvedRoot, codeFileSet, workspacePackages);
   }
   mapResolvedAbsToRepoFile(absPath) {
-    const rel = toPosixPath(path4.relative(this.rootDir, absPath));
-    if (rel.startsWith("..") || path4.isAbsolute(rel)) {
+    const rel = toPosixPath2(path5.relative(this.rootDir, absPath));
+    if (rel.startsWith("..") || path5.isAbsolute(rel)) {
       return null;
     }
     if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) {
@@ -8085,7 +8207,7 @@ var ModuleResolver = class _ModuleResolver {
   typeScriptEmitOptions(relPath) {
     let options = {};
     try {
-      const found = this.resolver.findTsconfigSync(path4.join(this.rootDir, relPath));
+      const found = this.resolver.findTsconfigSync(path5.join(this.rootDir, relPath));
       options = found?.tsconfig.compilerOptions ?? {};
     } catch {
       options = {};
@@ -8107,7 +8229,7 @@ var ModuleResolver = class _ModuleResolver {
     if (workspaceFile) {
       return { kind: "internal", filePath: workspaceFile };
     }
-    const absFromFile = path4.join(this.rootDir, fromRelPath);
+    const absFromFile = path5.join(this.rootDir, fromRelPath);
     const result = this.resolver.resolveFileSync(absFromFile, specifier);
     if (result.builtin) {
       return { kind: "builtin", name: result.builtin.resolved };
@@ -8125,12 +8247,15 @@ var ModuleResolver = class _ModuleResolver {
     return { kind: "unresolved", specifier };
   }
   isGeneratedEntry(fromFile, specifier, entries, target) {
-    const matches = (candidate) => entries.has(toPosixPath(path4.relative(this.rootDir, candidate)).replace(/\.(?:[mc]?[jt]s)$/, ""));
+    const matches = (candidate) => {
+      const rel = toPosixPath2(path5.relative(this.rootDir, candidate));
+      return entries.has(rel) || entries.has(path5.posix.join(rel, "index")) || isSupportedCodeFile(rel) && entries.has(rel.slice(0, -path5.posix.extname(rel).length));
+    };
     if (target.kind === "internal")
-      return matches(path4.join(this.rootDir, target.filePath));
-    const importer = path4.join(this.rootDir, fromFile);
+      return matches(path5.join(this.rootDir, target.filePath));
+    const importer = path5.join(this.rootDir, fromFile);
     if (specifier.startsWith("."))
-      return matches(path4.resolve(path4.dirname(importer), specifier));
+      return matches(path5.resolve(path5.dirname(importer), specifier));
     const config = this.resolver.findTsconfigSync(importer)?.tsconfig.compilerOptions;
     if (!config)
       return false;
@@ -8144,7 +8269,7 @@ var ModuleResolver = class _ModuleResolver {
     }).sort((a, b) => b.indexOf("*") - a.indexOf("*"));
     const pattern = patterns[0];
     if (!pattern)
-      return !!config.baseUrl && matches(path4.resolve(config.baseUrl, specifier));
+      return !!config.baseUrl && matches(path5.resolve(config.baseUrl, specifier));
     const replacements = paths[pattern];
     if (replacements?.length !== 1 || !replacements[0])
       return false;
@@ -8152,128 +8277,6 @@ var ModuleResolver = class _ModuleResolver {
     return matches(replacements[0].replace("*", () => specifier.slice(star, specifier.length - (pattern.length - star - 1))));
   }
 };
-
-// ../packages/analyzer/dist/scanner.js
-import { readdir } from "node:fs/promises";
-import path5 from "node:path";
-var IGNORED_DIRS = /* @__PURE__ */ new Set([
-  "node_modules",
-  ".git",
-  ".next",
-  ".nuxt",
-  ".svelte-kit",
-  ".output",
-  "dist",
-  "build",
-  "out",
-  ".turbo",
-  "coverage",
-  ".vercel",
-  ".cache",
-  ".pnpm-store",
-  ".yarn",
-  "vendor",
-  "__pycache__",
-  ".venv"
-]);
-var BABEL_CONFIG_FILES = [
-  ".babelrc",
-  ".babelrc.json",
-  ".babelrc.js",
-  ".babelrc.mjs",
-  ".babelrc.cjs",
-  "babel.config.js",
-  "babel.config.json",
-  "babel.config.mjs",
-  "babel.config.cjs"
-];
-var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
-var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
-function compareLex4(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-function toPosixPath2(relPath) {
-  return relPath.split(path5.sep).join("/");
-}
-function isSupportedCodeFile(relPath) {
-  const lower = relPath.toLowerCase();
-  if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
-    return false;
-  }
-  const ext = path5.extname(lower);
-  return CODE_EXTENSIONS.has(ext);
-}
-function mapInputKind(relPath) {
-  if (relPath.split("/").slice(0, -1).some((dir) => IGNORED_DIRS.has(dir)))
-    return void 0;
-  if (relPath.endsWith(".sql"))
-    return "sql";
-  if (relPath.endsWith(".prisma"))
-    return "prisma";
-  return isSupportedCodeFile(relPath) ? "code" : void 0;
-}
-async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
-  const resolvedRoot = path5.resolve(rootDir);
-  const codeFiles = [];
-  const prismaFiles = [];
-  const sqlFiles = [];
-  const packageJsonFiles = [];
-  const babelConfigFiles = [];
-  async function walk(currentDir) {
-    const entries = await readdir(currentDir, { withFileTypes: true });
-    entries.sort((a, b) => compareLex4(a.name, b.name));
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const fullPath = path5.join(currentDir, entry.name);
-      if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) {
-          continue;
-        }
-        await walk(fullPath);
-        continue;
-      }
-      if (!entry.isFile()) {
-        continue;
-      }
-      const rel = toPosixPath2(path5.relative(resolvedRoot, fullPath));
-      const kind = mapInputKind(rel);
-      if (BABEL_CONFIG_NAMES.has(entry.name))
-        babelConfigFiles.push(rel);
-      if (entry.name === "package.json") {
-        packageJsonFiles.push(rel);
-      } else if (kind === "prisma") {
-        prismaFiles.push(rel);
-      } else if (kind === "sql") {
-        sqlFiles.push(rel);
-      } else if (kind === "code") {
-        codeFiles.push(rel);
-      }
-    }
-  }
-  await walk(resolvedRoot);
-  codeFiles.sort(compareLex4);
-  prismaFiles.sort(compareLex4);
-  sqlFiles.sort(compareLex4);
-  packageJsonFiles.sort(compareLex4);
-  babelConfigFiles.sort(compareLex4);
-  const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
-  let truncated = false;
-  if (maxFiles > 0 && codeFiles.length > maxFiles) {
-    codeFiles.splice(maxFiles);
-    truncated = true;
-  }
-  return {
-    codeFiles,
-    prismaFiles,
-    sqlFiles,
-    packageJsonFiles,
-    babelConfigFiles,
-    totalFilesDiscovered,
-    truncated
-  };
-}
 
 // ../packages/analyzer/dist/sql-extractor.js
 function stripSqlComments(sql) {

@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { ResolverFactory } from "oxc-resolver";
+import { isSupportedCodeFile } from "./scanner.js";
 import { extractPackageName } from "./sdk-registry.js";
 import type { TypeScriptEmitOptions } from "./types.js";
 
@@ -263,10 +264,14 @@ export class ModuleResolver {
     entries: Set<string>,
     target: ResolvedImport,
   ): boolean {
-    const matches = (candidate: string) =>
-      entries.has(
-        toPosixPath(path.relative(this.rootDir, candidate)).replace(/\.(?:[mc]?[jt]s)$/, ""),
+    const matches = (candidate: string) => {
+      const rel = toPosixPath(path.relative(this.rootDir, candidate));
+      return (
+        entries.has(rel) ||
+        entries.has(path.posix.join(rel, "index")) ||
+        (isSupportedCodeFile(rel) && entries.has(rel.slice(0, -path.posix.extname(rel).length)))
       );
+    };
     if (target.kind === "internal") return matches(path.join(this.rootDir, target.filePath));
     const importer = path.join(this.rootDir, fromFile);
     if (specifier.startsWith(".")) return matches(path.resolve(path.dirname(importer), specifier));

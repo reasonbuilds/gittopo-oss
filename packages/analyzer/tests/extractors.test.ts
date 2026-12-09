@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -194,6 +194,76 @@ describe("Oxc AST extractor", () => {
         }),
       ]);
       expect(counts).toEqual([4]);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("traces a declared Prisma JS client's directory and explicit index imports", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "gittopo-generated-index-"));
+    try {
+      await writeFile(
+        path.join(rootDir, "schema.prisma"),
+        `generator client {
+        provider = "prisma-client-js"
+        output = "./generated"
+      }
+      model Parcel {\n id Int @id\n}`,
+      );
+      await writeFile(
+        path.join(rootDir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { paths: { "#client/*": ["./generated/*"] } } }),
+      );
+      const indexes = [
+        "index",
+        "index.js",
+        "index.ts",
+        "index.mjs",
+        "index.mts",
+        "index.cjs",
+        "index.cts",
+        "index.jsx",
+        "index.tsx",
+      ];
+      const supported = [
+        "./generated",
+        ...indexes.flatMap((name) => [`./generated/${name}`, `#client/${name}`]),
+      ];
+      const fileFor = (specifier: string) => `${specifier.replace(/[^a-z0-9]/gi, "_")}.ts`;
+      const sources = [
+        ...supported,
+        "./generated.js",
+        "./generated/nested/index.js",
+        "./generated/index-browser.js",
+      ];
+      await Promise.all(
+        sources.map((specifier) =>
+          writeFile(
+            path.join(rootDir, fileFor(specifier)),
+            `import { PrismaClient } from "${specifier}"; const db = new PrismaClient(); export const list = () => db.parcel.findMany();`,
+          ),
+        ),
+      );
+      const queryLinks = async () => {
+        const map = await analyzeRepository({
+          rootDir,
+          owner: "local",
+          name: "parcels",
+          commitSha: "0000000",
+        });
+        return map.edges
+          .filter((edge) => edge.kind === "db_query")
+          .map((edge) => `${edge.source} ${edge.target} ${edge.confidence}`)
+          .sort();
+      };
+      const expected = supported.map((s) => `file:${fileFor(s)} table:parcel deterministic`).sort();
+      expect(await queryLinks()).toEqual(expected);
+      await mkdir(path.join(rootDir, "generated"));
+      await writeFile(
+        path.join(rootDir, "generated/index.js"),
+        'exports.PrismaClient = require("@prisma/client").PrismaClient;',
+      );
+      expect(await queryLinks()).toEqual(expected);
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }

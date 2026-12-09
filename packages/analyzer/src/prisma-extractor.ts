@@ -241,7 +241,7 @@ export function extractPrismaSchema(filePath: string, sourceText: string): Prism
         path.posix.join(
           path.posix.dirname(filePath),
           output,
-          provider === "prisma-client" ? "client" : "",
+          provider === "prisma-client" ? "client" : "index",
         ),
       );
     }

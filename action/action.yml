@@ -13,7 +13,7 @@ inputs:
   api-url:
     description: "GitTopo Cloud ingest API base URL."
     required: false
-    default: "https://api.gittopo.com"
+    default: "https://gittopo.com"
   web-url:
     description: "Base URL for links to the repository map."
     required: false
@@ -34,6 +34,10 @@ inputs:
     description: "Exit non-zero if circular dependencies are detected."
     required: false
     default: "false"
+  fail-on-upload-error:
+    description: "Fail the step if the upload fails. Set to false for a warning instead. Both choices keep the local results."
+    required: false
+    default: "true"
   out-file:
     description: "Optional path to write the generated GraphIR artifact (.json or .json.gz)."
     required: false
@@ -47,9 +51,9 @@ outputs:
   cycle-count:
     description: "Number of circular dependency SCCs detected."
   risk-level:
-    description: "Computed architecture risk level (low, medium, high)."
+    description: "Pull request risk is low, medium, or high. It is unknown outside a pull request, with missing history, or with no matched files. On pull_request_target, or a pull_request in a plain folder or the wrong checkout, the step warns and writes local counts and unknown risk without uploading."
   map-url:
-    description: "Clickable GitTopo interactive map URL for this repository commit."
+    description: "Repository map link after a confirmed upload. Absent when the upload is skipped or fails, including dry runs."
 
 runs:
   using: "node24"

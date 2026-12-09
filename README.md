@@ -143,6 +143,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Compare the pull request with its base without a network call
 
       - name: Analyze & Sync Sanitized GraphIR
         id: gittopo
@@ -151,10 +153,27 @@ jobs:
           working-directory: "."
           redact: "false" # Set "true" to SHA-256 hash file paths & symbol names
           fail-on-cycles: "false" # Set "true" to gate PRs on circular dependencies
+          fail-on-upload-error: "false"
           dry-run: "false" # Set "true" to audit payload offline with zero network calls
 ```
 
 **Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
+
+With `fail-on-upload-error: "false"` an upload failure warns and the build can continue; the default `"true"` fails the step.
+
+On `pull_request`, `risk-level` measures the files changed inside `working-directory`. For a deleted file it includes the code that used the file before deletion.
+
+On `pull_request_target`, or if a `pull_request` run analyzes a plain folder or the wrong checkout, GitTopo still counts the nodes, connections and cycles in that folder. It writes `risk-level=unknown`, warns, and does not request identity or upload. Use `pull_request` with the default `actions/checkout` ref and point `working-directory` inside that checkout.
+
+A pull request head checked out instead of GitHub’s test merge can be scored locally. If its commit differs from the event commit, GitTopo skips the upload rather than attaching a map to the wrong commit.
+
+* `high` means the change reaches a sensitive file or table, or spans several areas or routes.
+* `medium` means the change reaches a route or external service, or crosses two areas.
+* `low` means the mapped change reaches none of those.
+* `unknown` means GitTopo could not score a change. It warns when no changed file matches the map, when history is missing, or when the run has no pull request change list. For missing history, set `fetch-depth: 0` on `actions/checkout`. GitTopo never fetches missing commits.
+
+Events such as `push` and `workflow_dispatch` always get `unknown`. The cycle count is separate from risk.
+The four local results are available even if the upload fails. Only a confirmed upload produces a map link.
 
 ---
 

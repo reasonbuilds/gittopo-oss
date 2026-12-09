@@ -1,10 +1,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readPullRequestChanges } from "./pr-risk.js";
 import {
   DEFAULT_API_URL,
   DEFAULT_WEB_URL,
   type ZeroTrustActionOptions,
   type ZeroTrustActionResult,
+  defaultAudience,
   runZeroTrustAction,
 } from "./runner.js";
 
@@ -29,7 +31,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const workingDirectory = readInput(env, "working-directory") ?? ".";
   const apiUrl = readInput(env, "api-url") ?? DEFAULT_API_URL;
   const webUrl = readInput(env, "web-url") ?? DEFAULT_WEB_URL;
-  const audience = readInput(env, "audience") ?? apiUrl;
+  const audience = readInput(env, "audience") ?? defaultAudience(apiUrl);
   const redact = parseBoolInput(readInput(env, "redact"), false);
   const dryRun = parseBoolInput(readInput(env, "dry-run"), false);
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
@@ -60,6 +62,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     redact,
     dryRun,
     failOnCycles,
+    failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(ref ? { ref } : {}),
@@ -75,6 +78,15 @@ export async function runMain(
   fetchImpl?: typeof fetch,
 ): Promise<ZeroTrustActionResult> {
   const options = readActionOptionsFromEnv(env);
+  if (env.GITHUB_EVENT_NAME === "pull_request_target") {
+    options.pullRequest = {
+      warning:
+        "Pull request risk is unknown because pull_request_target describes the base branch. Use the pull_request event to analyze the proposed changes.",
+      skipUpload: true,
+    };
+  } else if (env.GITHUB_EVENT_NAME === "pull_request") {
+    options.pullRequest = await readPullRequestChanges(env.GITHUB_EVENT_PATH, options);
+  }
   return runZeroTrustAction({
     ...options,
     ...(fetchImpl ? { fetchImpl } : {}),
@@ -84,20 +96,29 @@ export async function runMain(
 const isEntrypoint =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
+function annotate(level: "warning" | "error", message: string) {
+  const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  process.stderr.write(`::${level}::${escaped}\n`);
+}
+
 if (isEntrypoint) {
   runMain()
     .then((result) => {
       process.stdout.write(
         `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}\n`,
       );
+      for (const warning of result.warnings) {
+        annotate("warning", warning);
+      }
       if (!result.ok) {
-        process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}\n`);
+        annotate("error", result.failureReason ?? "GitTopo action failed");
         process.exitCode = result.exitCode;
       }
     })
     .catch((err: unknown) => {
-      process.stderr.write(
-        `::error::GitTopo action failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      annotate(
+        "error",
+        `GitTopo action failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       process.exitCode = 1;
     });

@@ -9,6 +9,7 @@ import {
   type RepoHealthScore,
   type TangleWithLinkKinds,
   describeServerCodeProof,
+  describeUnconfirmedRuntimeUse,
   detectClientToServerLeaks,
   findHighBlastRadiusHotspots,
   findServerCodeNodeIds,
@@ -125,6 +126,9 @@ function buildBoundaryLeakPrompt(
   riskReasons.push(
     `Importing it at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
   );
+  if (leak && !leak.runtimeUseConfirmed) {
+    riskReasons.push(describeUnconfirmedRuntimeUse(leak));
+  }
 
   const serverCallers = leak
     ? findDirectServerCallers(graph, nodeMap, leak.targetNodeId)

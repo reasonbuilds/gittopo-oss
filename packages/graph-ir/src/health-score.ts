@@ -56,6 +56,8 @@ export interface ClientToServerLeakDetail {
   targetTables: string[];
   targetServerClients: string[];
   targetServerOnlyMark: boolean;
+  /** False when the map was written before links were marked type-only (format 1.0.0). */
+  runtimeUseConfirmed: boolean;
 }
 
 export interface HighBlastRadiusDetail {
@@ -513,7 +515,13 @@ export function findServerCodeNodeIds(graph: GraphIR): Set<string> {
   return ids;
 }
 
+/** Maps at format 1.0.0 were written before type-only links were marked, so a link there may be type-only. */
+export function marksTypeOnlyLinks(graph: GraphIR): boolean {
+  return graph.schemaVersion !== "1.0.0";
+}
+
 export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDetail[] {
+  const runtimeUseConfirmed = marksTypeOnlyLinks(graph);
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
 
@@ -577,6 +585,7 @@ export function detectClientToServerLeaks(graph: GraphIR): ClientToServerLeakDet
       targetTables,
       targetServerClients,
       targetServerOnlyMark: tgt.serverOnly === true,
+      runtimeUseConfirmed,
     });
   }
 
@@ -856,7 +865,17 @@ export function describeServerCodeProof(leak: ClientToServerLeakDetail): string[
   return proof;
 }
 
+export function describeUnconfirmedRuntimeUse(leak: ClientToServerLeakDetail): string {
+  const names = leak.symbols.length > 0 ? leak.symbols.join(", ") : "these names";
+  return `This map was made before GitTopo marked imports used only as types. If ${leak.sourceRef} uses ${names} only as types, TypeScript removes the import and this is not a leak. Analyse the repository again to confirm.`;
+}
+
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
+  const summary = describeConfirmedLeak(leak);
+  return leak.runtimeUseConfirmed ? summary : `${summary} ${describeUnconfirmedRuntimeUse(leak)}`;
+}
+
+function describeConfirmedLeak(leak: ClientToServerLeakDetail): string {
   const imported = leak.symbols.length > 0 ? leak.symbols.join(", ") : "code";
   if (leak.reason === "db_table") {
     return `"use client" file ${leak.sourceRef} directly references database table ${leak.targetRef} (${imported}), which cannot run safely in a browser bundle.`;
@@ -980,9 +999,11 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
 
     issues.push({
       id: `boundary_leak:${leak.sourceRef}->${leak.targetRef}`,
-      severity: "critical",
+      severity: leak.runtimeUseConfirmed ? "critical" : "high",
       category: "boundary_leak",
-      title: `Client file imports server code: ${leak.sourceRef} -> ${leak.targetRef}`,
+      title: leak.runtimeUseConfirmed
+        ? `Client file imports server code: ${leak.sourceRef} -> ${leak.targetRef}`
+        : `Client file may import server code: ${leak.sourceRef} -> ${leak.targetRef}`,
       summary: buildBoundaryLeakSummary(leak),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
       impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,

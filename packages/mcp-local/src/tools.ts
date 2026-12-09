@@ -191,6 +191,7 @@ export interface ClientToServerLeak {
   reason: BoundaryLeakReason;
   symbols: string[];
   line?: number;
+  runtimeUseConfirmed: boolean;
 }
 
 export interface CoupledNodeMetric {
@@ -844,6 +845,7 @@ export function checkBoundaryHealth(
       reason: leak.reason,
       symbols: leak.symbols.slice(0, 6),
       ...(leak.line !== undefined ? { line: leak.line } : {}),
+      runtimeUseConfirmed: leak.runtimeUseConfirmed,
     }),
   );
 

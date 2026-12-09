@@ -1440,4 +1440,45 @@ describe("client-to-server leaks need proof of server code", () => {
       impactCount: 3,
     });
   });
+
+  it("marks leaks in a format 1.0.0 map as not confirmed, because that map has no type-only marks", () => {
+    const build = (schemaVersion: GraphIR["schemaVersion"]) => ({
+      ...graphWith(
+        [clientNode, codeNode("lib/user-queries.ts")],
+        [
+          edge("file:lib/user-queries.ts", "table:subscriptions", "db_query", [
+            "subscription.findFirst",
+          ]),
+          edge(client, "file:lib/user-queries.ts", "import", ["SubscriptionRow"]),
+        ],
+      ),
+      schemaVersion,
+    });
+
+    const oldMap = build("1.0.0");
+    const [oldLeak] = detectClientToServerLeaks(oldMap);
+    expect(oldLeak).toMatchObject({ reason: "server_module", runtimeUseConfirmed: false });
+    const oldIssue = scoreRepoHealth(oldMap).issues.find((i) => i.category === "boundary_leak");
+    expect(oldIssue).toMatchObject({
+      severity: "high",
+      title:
+        "Client file may import server code: components/role-picker.tsx -> lib/user-queries.ts",
+    });
+    expect(oldIssue?.summary).toContain(
+      "This map was made before GitTopo marked imports used only as types. If components/role-picker.tsx uses SubscriptionRow only as types, TypeScript removes the import and this is not a leak. Analyse the repository again to confirm.",
+    );
+    expect(generateFixPrompts(oldMap)[0]?.prompt).toContain(
+      "This map was made before GitTopo marked imports used only as types.",
+    );
+
+    const newMap = build("1.1.0");
+    expect(detectClientToServerLeaks(newMap)[0]?.runtimeUseConfirmed).toBe(true);
+    const newIssue = scoreRepoHealth(newMap).issues.find((i) => i.category === "boundary_leak");
+    expect(newIssue).toMatchObject({
+      severity: "critical",
+      title: "Client file imports server code: components/role-picker.tsx -> lib/user-queries.ts",
+    });
+    expect(newIssue?.summary).not.toContain("This map was made before");
+    expect(generateFixPrompts(newMap)[0]?.prompt).not.toContain("This map was made before");
+  });
 });

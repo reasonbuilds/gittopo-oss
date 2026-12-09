@@ -264,6 +264,259 @@ function computeBlastRadius(ir, options) {
   };
 }
 
+// ../packages/graph-ir/dist/server-code-rule.js
+var PRISMA_ADAPTER_CLASSES = [
+  "PrismaPg",
+  "PrismaNeon",
+  "PrismaNeonHttp",
+  "PrismaPlanetScale",
+  "PrismaLibSql",
+  "PrismaLibSQL",
+  "PrismaD1",
+  "PrismaD1Http",
+  "PrismaBetterSqlite3",
+  "PrismaMariaDb",
+  "PrismaMssql"
+];
+var SERVER_CLIENT_RULES = [
+  {
+    sdkId: "sdk:prisma",
+    kind: "database",
+    exports: ["PrismaClient", ...PRISMA_ADAPTER_CLASSES],
+    reason: "PrismaClient and the Prisma driver adapters open database connections. Enums, types and the Prisma namespace come from Prisma's browser build and hold no database code.",
+    source: "@prisma/client 6.19.1 browser build throws 'PrismaClient is unable to run in this browser environment'; adapter class names from the type declarations of @prisma/adapter-* 7.10.1 and @prisma/adapter-libsql 6.16.1; next build of a Prisma 7 client with @prisma/adapter-pg fails: Can't resolve 'fs'"
+  },
+  {
+    sdkId: "sdk:drizzle",
+    kind: "database",
+    exports: ["drizzle"],
+    reason: "drizzle() connects to the database through a driver. Query helpers and table builders hold no driver.",
+    source: "https://orm.drizzle.team/docs/get-started-postgresql (drizzle() takes the connection); next build with drizzle('postgres://...') fails: Can't resolve 'dns'"
+  },
+  {
+    sdkId: "sdk:kysely",
+    kind: "database",
+    exports: ["Kysely"],
+    reason: "A Kysely instance runs queries through a database dialect and its driver.",
+    source: "https://kysely.dev/docs/getting-started (new Kysely({ dialect }))"
+  },
+  {
+    sdkId: "sdk:postgres",
+    kind: "database",
+    reason: "PostgreSQL drivers open network connections with database credentials.",
+    source: "pg 8.23.1 lib/connection-parameters.js requires 'dns'; next build fails: Can't resolve 'dns'"
+  },
+  {
+    sdkId: "sdk:mysql",
+    kind: "database",
+    reason: "mysql2 opens network connections with database credentials.",
+    source: "mysql2 3.26.3 requires 'tls'; next build fails on node:diagnostics_channel"
+  },
+  {
+    sdkId: "sdk:mongodb",
+    kind: "database",
+    reason: "MongoDB drivers open network connections with database credentials.",
+    source: "mongodb 7.10.0 requires 'fs'; next build fails: Can't resolve 'net'"
+  },
+  {
+    sdkId: "sdk:neon",
+    kind: "database",
+    reason: "The Neon driver runs SQL with the database connection string.",
+    source: "https://neon.com/docs/serverless/serverless-driver (browser warning: running SQL from client-side code can expose your database to misuse)"
+  },
+  {
+    sdkId: "sdk:planetscale",
+    kind: "database",
+    reason: "The PlanetScale driver connects with a database username and password.",
+    source: "@planetscale/database 2.0.0 README (connect({ host, username, password }))"
+  },
+  {
+    sdkId: "sdk:turso",
+    kind: "database",
+    reason: "The libSQL client connects with a database auth token.",
+    source: "@libsql/client 0.18.0 README (createClient({ url, authToken }))"
+  },
+  {
+    sdkId: "sdk:typeorm",
+    kind: "database",
+    reason: "TypeORM opens database connections through Node drivers.",
+    source: "typeorm 1.1.4 requires 'fs'; next build fails: Can't resolve 'expo-sqlite'"
+  },
+  {
+    sdkId: "sdk:knex",
+    kind: "database",
+    reason: "Knex opens database connections through Node drivers.",
+    source: "knex 3.3.0 requires 'fs'; next build fails: Can't resolve 'mariadb/callback'"
+  },
+  {
+    sdkId: "sdk:sqlite",
+    kind: "database",
+    reason: "SQLite drivers read database files through native Node code.",
+    source: "better-sqlite3 13.2.0 and sqlite3 6.0.1 are native modules that require 'fs'; next build fails: Can't resolve 'fs'"
+  },
+  {
+    sdkId: "sdk:sequelize",
+    kind: "database",
+    reason: "Sequelize opens database connections through Node drivers.",
+    source: "sequelize 6.37.8 requires 'fs'; next build fails: Can't resolve 'fs'"
+  },
+  {
+    sdkId: "sdk:mssql",
+    kind: "database",
+    reason: "SQL Server drivers open network connections with database credentials.",
+    source: "tedious 20.4.4 lib/connection.js requires 'tls'; next build fails: Can't resolve 'tls'"
+  },
+  {
+    sdkId: "sdk:oracle",
+    kind: "database",
+    reason: "The Oracle driver opens network connections with database credentials.",
+    source: "oracledb 26.1.0 lib/thin/sqlnet/ezTls.js requires 'net'; next build fails: Can't resolve 'oracledb'"
+  },
+  {
+    sdkId: "sdk:clickhouse",
+    kind: "database",
+    reason: "The ClickHouse Node client connects with database credentials through Node's network modules.",
+    source: "@clickhouse/client 1.25.0 requires 'crypto', 'stream' and 'zlib'; next build fails on node:os"
+  },
+  {
+    sdkId: "sdk:elasticsearch",
+    kind: "database",
+    reason: "The Elasticsearch client connects with cluster credentials through Node's network modules.",
+    source: "@elastic/transport 9.6.2 requires 'node:net'; next build fails on node:assert"
+  },
+  {
+    sdkId: "sdk:firebase-admin",
+    kind: "database",
+    reason: "Firebase Admin uses service account credentials with full access to the project.",
+    source: "firebase-admin 14.6.0 requires 'http2'; next build fails: Can't resolve 'fs'"
+  },
+  {
+    sdkId: "sdk:redis",
+    kind: "database",
+    reason: "Redis clients open network connections with database credentials.",
+    source: "ioredis 6.1.1 requires 'net'; next build of redis and ioredis fails: Can't resolve 'net' / 'dns'"
+  },
+  {
+    sdkId: "sdk:upstash-redis",
+    kind: "database",
+    reason: "The Upstash Redis client sends the database token with every request.",
+    source: "https://upstash.com/docs/redis/features/restapi ('Do not expose your Standard token publicly')"
+  },
+  {
+    sdkId: "sdk:bullmq",
+    kind: "queue",
+    reason: "BullMQ runs queues over a Redis connection.",
+    source: "bullmq 6.7.13 requires 'node:child_process'; next build fails"
+  },
+  {
+    sdkId: "sdk:kafka",
+    kind: "queue",
+    reason: "The Kafka client opens network connections to the brokers.",
+    source: "kafkajs 2.2.4 src/network/socketFactory.js requires 'net'; next build fails: Can't resolve 'net'"
+  },
+  {
+    sdkId: "sdk:amqp",
+    kind: "queue",
+    reason: "The AMQP client opens network connections to the message broker.",
+    source: "amqplib 2.4.3 lib/connect.js requires 'node:net'; next build fails on node:assert"
+  },
+  {
+    sdkId: "sdk:nodemailer",
+    kind: "mail",
+    reason: "Nodemailer sends mail through SMTP connections or local programs.",
+    source: "nodemailer 10.6.5 requires 'node:net'; next build fails on node:child_process"
+  },
+  {
+    sdkId: "sdk:sendgrid",
+    kind: "mail",
+    reason: "The SendGrid client sends mail with an API key.",
+    source: "@sendgrid/helpers 8.0.0 classes/attachment.js requires 'fs'; next build fails: Can't resolve 'fs'"
+  },
+  {
+    sdkId: "sdk:resend",
+    kind: "mail",
+    reason: "The Resend client sends mail with an API key, and the Resend API refuses browser calls.",
+    source: "https://resend.com/docs/knowledge-base/how-do-i-fix-cors-issues"
+  },
+  {
+    sdkId: "sdk:postmark",
+    kind: "mail",
+    reason: "The Postmark client sends mail with a server token, and the Postmark API refuses browser calls.",
+    source: "https://postmarkapp.com/support/article/1179-what-does-a-cors-error-mean"
+  },
+  {
+    sdkId: "sdk:twilio",
+    kind: "node-only",
+    reason: "The Twilio client needs Node's file and network modules, which the browser build cannot provide.",
+    source: "twilio 6.4.0 lib/base/RequestClient.js requires 'fs'; next build fails: Can't resolve 'net'"
+  }
+];
+var RULE_BY_SDK_ID = new Map(SERVER_CLIENT_RULES.map((rule) => [rule.sdkId, rule]));
+function isServerClientUse(sdkId, symbols) {
+  const rule = RULE_BY_SDK_ID.get(sdkId);
+  if (!rule)
+    return false;
+  if (!rule.exports)
+    return true;
+  return symbols.some((symbol) => rule.exports?.includes(symbol));
+}
+function serverClientExports(sdkId) {
+  return RULE_BY_SDK_ID.get(sdkId)?.exports;
+}
+var NODE_MODULES_WITHOUT_BROWSER_BUILD = /* @__PURE__ */ new Set([
+  "async_hooks",
+  "child_process",
+  "cluster",
+  "dgram",
+  "diagnostics_channel",
+  "dns",
+  "fs",
+  "http2",
+  "inspector",
+  "module",
+  "net",
+  "perf_hooks",
+  "readline",
+  "repl",
+  "tls",
+  "trace_events",
+  "v8",
+  "wasi",
+  "worker_threads"
+]);
+var PREFIX_ONLY_NODE_MODULES = /* @__PURE__ */ new Set(["sqlite", "test", "sea"]);
+var NODE_MODULE_PATHS_WITHOUT_BROWSER_BUILD = /* @__PURE__ */ new Set([
+  "assert/strict",
+  "console",
+  "path/posix",
+  "path/win32",
+  "stream/consumers",
+  "stream/promises",
+  "stream/web",
+  "timers/promises",
+  "util/types",
+  "_http_agent",
+  "_http_client",
+  "_http_common",
+  "_http_incoming",
+  "_http_outgoing",
+  "_http_server",
+  "_stream_duplex",
+  "_stream_passthrough",
+  "_stream_readable",
+  "_stream_transform",
+  "_stream_wrap",
+  "_stream_writable",
+  "_tls_common",
+  "_tls_wrap"
+]);
+function isNodeModuleWithoutBrowserBuild(specifier) {
+  const hasPrefix = specifier.startsWith("node:");
+  const name = hasPrefix ? specifier.slice("node:".length) : specifier;
+  const base = name.split("/")[0] ?? name;
+  return NODE_MODULES_WITHOUT_BROWSER_BUILD.has(base) || NODE_MODULE_PATHS_WITHOUT_BROWSER_BUILD.has(name) || hasPrefix && PREFIX_ONLY_NODE_MODULES.has(base);
+}
+
 // ../packages/graph-ir/dist/install-command.js
 var GITTOPO_SOURCE_URL = "https://github.com/reasonbuilds/gittopo-oss.git";
 var GITTOPO_CHECKOUT = "~/gittopo-oss";
@@ -4314,7 +4567,7 @@ var coerce = {
 var NEVER = INVALID;
 
 // ../packages/graph-ir/dist/schema.js
-var GRAPH_IR_SCHEMA_VERSION = "1.0.0";
+var GRAPH_IR_SCHEMA_VERSION = "1.1.0";
 var READABLE_GRAPH_IR_SCHEMA_VERSIONS = ["1.0.0", "1.1.0"];
 var ArchLaneSchema = external_exports.enum(["ui", "api", "domain", "data", "external"]);
 var NodeKindSchema = external_exports.enum([
@@ -4362,6 +4615,10 @@ var GraphNodeSchema = external_exports.object({
   directive: DirectiveSchema.optional(),
   httpMethods: external_exports.array(HttpMethodSchema).optional(),
   isUtility: external_exports.boolean().optional(),
+  /**
+   * True when the file can run only on the server: it imports "server-only", or at run time it
+   * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
+   */
   serverOnly: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
@@ -4374,6 +4631,7 @@ var GraphEdgeSchema = external_exports.object({
   confidence: EdgeConfidenceSchema,
   symbols: external_exports.array(external_exports.string().min(1)),
   line: external_exports.number().int().positive().optional(),
+  /** True when every name behind this link is used only as a type, so TypeScript removes it. */
   typeOnly: external_exports.boolean().optional()
 }).strict();
 var GraphDomainSchema = external_exports.object({
@@ -4598,7 +4856,7 @@ function canonicalizeGraphIR(ir) {
 }
 
 // ../packages/analyzer/dist/analyze.js
-import { readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
+import { access, readFile as readFile2, realpath as realpath2 } from "node:fs/promises";
 import path5 from "node:path";
 
 // ../packages/analyzer/package.json
@@ -5775,9 +6033,9 @@ function walkAst(root, handlers) {
       continue;
     }
     const record = current;
-    const nodeType = record.type;
-    if (typeof nodeType === "string") {
-      const fn = handlers[nodeType];
+    const nodeType2 = record.type;
+    if (typeof nodeType2 === "string") {
+      const fn = handlers[nodeType2];
       if (fn) {
         fn(current);
       }
@@ -5794,6 +6052,373 @@ function walkAst(root, handlers) {
       }
     }
   }
+}
+var UNKNOWN_IN_BROWSER_BUILD = { known: false };
+function browserBuildValue(node, constants) {
+  if (!node || typeof node !== "object")
+    return UNKNOWN_IN_BROWSER_BUILD;
+  const expr = node;
+  switch (expr.type) {
+    case "ParenthesizedExpression":
+      return browserBuildValue(expr.expression, constants);
+    case "Literal":
+      return typeof expr.value === "string" || typeof expr.value === "boolean" ? { known: true, value: expr.value } : UNKNOWN_IN_BROWSER_BUILD;
+    case "UnaryExpression": {
+      const argument = expr.argument;
+      if (expr.operator === "typeof") {
+        return constants.typeofWindow && argument?.type === "Identifier" && argument.name === "window" ? { known: true, value: "object" } : UNKNOWN_IN_BROWSER_BUILD;
+      }
+      if (expr.operator === "!") {
+        const inner = browserBuildValue(argument, constants);
+        return inner.known ? { known: true, value: !inner.value } : UNKNOWN_IN_BROWSER_BUILD;
+      }
+      return UNKNOWN_IN_BROWSER_BUILD;
+    }
+    case "MemberExpression":
+      return constants.nextRuntime && memberPath(expr) === "process.env.NEXT_RUNTIME" ? { known: true, value: "" } : UNKNOWN_IN_BROWSER_BUILD;
+    case "BinaryExpression": {
+      const left = browserBuildValue(expr.left, constants);
+      const right = browserBuildValue(expr.right, constants);
+      if (!left.known || !right.known)
+        return UNKNOWN_IN_BROWSER_BUILD;
+      switch (expr.operator) {
+        case "===":
+        case "==":
+          return { known: true, value: left.value === right.value };
+        case "!==":
+        case "!=":
+          return { known: true, value: left.value !== right.value };
+        default:
+          return UNKNOWN_IN_BROWSER_BUILD;
+      }
+    }
+    case "ConditionalExpression": {
+      const test = browserBuildValue(expr.test, constants);
+      if (!test.known)
+        return UNKNOWN_IN_BROWSER_BUILD;
+      return browserBuildValue(test.value ? expr.consequent : expr.alternate, constants);
+    }
+    case "LogicalExpression": {
+      const left = browserBuildValue(expr.left, constants);
+      if (!left.known)
+        return UNKNOWN_IN_BROWSER_BUILD;
+      if (expr.operator === "&&")
+        return left.value ? browserBuildValue(expr.right, constants) : left;
+      if (expr.operator === "||")
+        return left.value ? left : browserBuildValue(expr.right, constants);
+      return UNKNOWN_IN_BROWSER_BUILD;
+    }
+    default:
+      return UNKNOWN_IN_BROWSER_BUILD;
+  }
+}
+function memberPath(node) {
+  if (node.type === "Identifier" && typeof node.name === "string")
+    return node.name;
+  if (node.type !== "MemberExpression")
+    return null;
+  const object = memberPath(node.object);
+  const property = node.property;
+  if (!object || !property)
+    return null;
+  if (!node.computed && property.type === "Identifier" && typeof property.name === "string") {
+    return `${object}.${property.name}`;
+  }
+  if (node.computed && property.type === "Literal" && typeof property.value === "string") {
+    return `${object}.${property.value}`;
+  }
+  return null;
+}
+var BROWSER_BUILD_GLOBALS = ["window", "process"];
+var EXPRESSION_WRAPPERS = /* @__PURE__ */ new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression"
+]);
+var READ_PARENTS = /* @__PURE__ */ new Set([
+  "MemberExpression",
+  "UnaryExpression",
+  "CallExpression",
+  "NewExpression",
+  "BinaryExpression",
+  "LogicalExpression",
+  "ConditionalExpression",
+  "SequenceExpression",
+  "ArrayExpression",
+  "SpreadElement",
+  "TemplateLiteral",
+  "TaggedTemplateExpression",
+  "AwaitExpression",
+  "YieldExpression",
+  "ReturnStatement",
+  "ThrowStatement",
+  "ExpressionStatement",
+  "IfStatement",
+  "SwitchStatement",
+  "SwitchCase",
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForStatement",
+  "ChainExpression",
+  "ImportExpression",
+  "JSXExpressionContainer",
+  "JSXSpreadAttribute",
+  "ExportDefaultDeclaration",
+  "ExportSpecifier",
+  "Decorator",
+  "TSExportAssignment",
+  "TSEnumMember",
+  "TSQualifiedName",
+  "TSTypeQuery",
+  "LabeledStatement",
+  "BreakStatement",
+  "ContinueStatement",
+  "MethodDefinition",
+  "PropertyDefinition",
+  "AccessorProperty",
+  "TSAbstractMethodDefinition",
+  "TSAbstractPropertyDefinition",
+  "TSAbstractAccessorProperty"
+]);
+var READ_KEYS = {
+  AssignmentExpression: "right",
+  AssignmentPattern: "right",
+  VariableDeclarator: "init",
+  ForInStatement: "right",
+  ForOfStatement: "right",
+  ArrowFunctionExpression: "body",
+  ClassDeclaration: "superClass",
+  ClassExpression: "superClass",
+  ImportSpecifier: "imported",
+  ExportAllDeclaration: "exported"
+};
+function nodeType(entry) {
+  return typeof entry?.node.type === "string" ? entry.node.type : "";
+}
+function isPlainRead(entry) {
+  if (entry.inType)
+    return true;
+  let at = entry;
+  while (at.parent && EXPRESSION_WRAPPERS.has(nodeType(at.parent)) && at.key === "expression") {
+    at = at.parent;
+  }
+  const parent = at.parent;
+  if (!parent)
+    return false;
+  const type = nodeType(parent);
+  if (type === "Property") {
+    return nodeType(parent.parent) === "ObjectExpression" || at.key === "key" && parent.node.shorthand !== true;
+  }
+  if (READ_PARENTS.has(type))
+    return true;
+  return READ_KEYS[type] === at.key;
+}
+function assignsProcessEnv(target) {
+  let node = target;
+  while (node && EXPRESSION_WRAPPERS.has(String(node.type))) {
+    node = node.expression;
+  }
+  if (!node || node.type !== "MemberExpression")
+    return false;
+  const pathText = memberPath(node);
+  if (pathText === "process.env" || pathText?.startsWith("process.env."))
+    return true;
+  return assignsProcessEnv(node.object);
+}
+function rebindsBrowserGlobals(program) {
+  const found = /* @__PURE__ */ new Set();
+  const stack = [
+    { node: program, parent: null, key: "", inType: false }
+  ];
+  while (stack.length > 0 && found.size < BROWSER_BUILD_GLOBALS.length) {
+    const entry = stack.pop();
+    if (!entry)
+      continue;
+    const record = entry.node;
+    const type = typeof record.type === "string" ? record.type : "";
+    if (type === "Identifier" && typeof record.name === "string") {
+      const name = record.name;
+      if ((name === "window" || name === "process") && !isPlainRead(entry))
+        found.add(name);
+    }
+    if (type === "AssignmentExpression" && assignsProcessEnv(record.left) || type === "UpdateExpression" && assignsProcessEnv(record.argument)) {
+      found.add("process");
+    }
+    const childInType = entry.inType || type === "TSInterfaceDeclaration" || type === "TSTypeAliasDeclaration";
+    for (const key of Object.keys(record)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc")
+        continue;
+      const value = record[key];
+      const inType = childInType || TYPE_POSITION_KEYS.has(key);
+      const children = Array.isArray(value) ? value : [value];
+      for (const child of children) {
+        if (child && typeof child === "object" && !Array.isArray(child)) {
+          stack.push({ node: child, parent: entry, key, inType });
+        }
+      }
+    }
+  }
+  return found;
+}
+var OWN_SCOPE_NODES = /* @__PURE__ */ new Set(["FunctionExpression", "ArrowFunctionExpression"]);
+function functionsDeclaredInBranch(branch) {
+  const found = [];
+  const stack = [branch];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object")
+      continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const record = current;
+    const type = String(record.type);
+    if (type === "FunctionDeclaration") {
+      if (typeof record.start === "number" && typeof record.end === "number") {
+        found.push([record.start, record.end]);
+      }
+      continue;
+    }
+    if (OWN_SCOPE_NODES.has(type))
+      continue;
+    if (type === "ClassDeclaration" || type === "ClassExpression") {
+      const members = record.body?.body ?? [];
+      for (const member of members) {
+        if (member?.type === "StaticBlock")
+          stack.push(member);
+      }
+      continue;
+    }
+    for (const key of Object.keys(record)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc")
+        continue;
+      stack.push(record[key]);
+    }
+  }
+  return found.sort((a, b) => a[0] - b[0]);
+}
+function rangesDroppedFromBrowserBuild(program, constants) {
+  const rebound = rebindsBrowserGlobals(program);
+  const fileConstants = {
+    typeofWindow: constants.typeofWindow && !rebound.has("window"),
+    nextRuntime: constants.nextRuntime && !rebound.has("process")
+  };
+  if (!fileConstants.typeofWindow && !fileConstants.nextRuntime)
+    return [];
+  const ranges = [];
+  const addRange = (branch) => {
+    const span = branch;
+    if (!span || typeof span.start !== "number" || typeof span.end !== "number")
+      return;
+    let from = span.start;
+    for (const [start, end] of functionsDeclaredInBranch(branch)) {
+      if (start > from)
+        ranges.push([from, start]);
+      from = Math.max(from, end);
+    }
+    if (span.end > from)
+      ranges.push([from, span.end]);
+  };
+  const addDeadBranch = (node) => {
+    const test = browserBuildValue(node.test, fileConstants);
+    if (!test.known)
+      return;
+    addRange(test.value ? node.alternate : node.consequent);
+  };
+  walkAst(program, {
+    IfStatement: addDeadBranch,
+    ConditionalExpression: addDeadBranch
+  });
+  return ranges;
+}
+var TYPE_SCRIPT_FILE_RE = /\.(?:ts|tsx|mts|cts)$/i;
+var TYPE_POSITION_KEYS = /* @__PURE__ */ new Set([
+  "typeAnnotation",
+  "returnType",
+  "typeParameters",
+  "typeArguments",
+  "superTypeArguments",
+  "superTypeParameters",
+  "implements"
+]);
+var TYPE_DECLARATION_NODES = /* @__PURE__ */ new Set([
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSDeclareFunction"
+]);
+var NON_REFERENCE_KEYS = {
+  MemberExpression: /* @__PURE__ */ new Set(["property"]),
+  Property: /* @__PURE__ */ new Set(["key"]),
+  PropertyDefinition: /* @__PURE__ */ new Set(["key"]),
+  MethodDefinition: /* @__PURE__ */ new Set(["key"]),
+  AccessorProperty: /* @__PURE__ */ new Set(["key"]),
+  TSAbstractPropertyDefinition: /* @__PURE__ */ new Set(["key"]),
+  TSAbstractMethodDefinition: /* @__PURE__ */ new Set(["key"]),
+  TSAbstractAccessorProperty: /* @__PURE__ */ new Set(["key"]),
+  ExportSpecifier: /* @__PURE__ */ new Set(["exported"]),
+  LabeledStatement: /* @__PURE__ */ new Set(["label"]),
+  BreakStatement: /* @__PURE__ */ new Set(["label"]),
+  ContinueStatement: /* @__PURE__ */ new Set(["label"]),
+  MetaProperty: /* @__PURE__ */ new Set(["meta", "property"]),
+  JSXAttribute: /* @__PURE__ */ new Set(["name"]),
+  JSXMemberExpression: /* @__PURE__ */ new Set(["property"])
+};
+function collectIdentifierUsage(program) {
+  const usage = { value: /* @__PURE__ */ new Set(), type: /* @__PURE__ */ new Set(), hasJsx: false };
+  const stack = [{ node: program, inType: false }];
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (!entry)
+      continue;
+    const { node, inType } = entry;
+    if (!node || typeof node !== "object")
+      continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        stack.push({ node: node[i], inType });
+      }
+      continue;
+    }
+    const record = node;
+    const nodeType2 = typeof record.type === "string" ? record.type : "";
+    if (nodeType2 === "Decorator")
+      return null;
+    if (nodeType2 === "JSXElement" || nodeType2 === "JSXFragment")
+      usage.hasJsx = true;
+    if (nodeType2 === "ImportDeclaration" || nodeType2 === "ExportAllDeclaration")
+      continue;
+    if (nodeType2 === "ExportNamedDeclaration" && record.source)
+      continue;
+    let childInType = inType;
+    if (TYPE_DECLARATION_NODES.has(nodeType2) || record.declare === true || record.exportKind === "type" || record.importKind === "type") {
+      childInType = true;
+    }
+    if (nodeType2 === "Identifier" || nodeType2 === "JSXIdentifier") {
+      const name = record.name;
+      if (typeof name === "string") {
+        (childInType ? usage.type : usage.value).add(name);
+      }
+    }
+    const skipKeys = NON_REFERENCE_KEYS[nodeType2];
+    const isComputed = record.computed === true;
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i];
+      if (!key || key === "type" || key === "start" || key === "end" || key === "loc")
+        continue;
+      if (skipKeys?.has(key) && !(isComputed && (key === "property" || key === "key")))
+        continue;
+      const val = record[key];
+      if (val && typeof val === "object") {
+        stack.push({ node: val, inType: childInType || TYPE_POSITION_KEYS.has(key) });
+      }
+    }
+  }
+  return usage;
 }
 function extractForeignKeyCallsFromThirdArg(expr, lineStarts, refs) {
   walkAst(expr, {
@@ -5849,7 +6474,12 @@ function detectTopLevelDirective(program) {
   }
   return void 0;
 }
-function extractModuleInfo(filePath, sourceText) {
+var DEFAULT_EMIT_OPTIONS = {
+  keepsValueImports: false,
+  jsxFactoryNames: ["React"]
+};
+var JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
+function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTIONS, browserBuild = { typeofWindow: true, nextRuntime: true }) {
   const lineStarts = buildLineStarts(sourceText);
   const loc = sourceText.length === 0 ? 0 : lineStarts.length;
   const parsed = parseSync2(filePath, sourceText, {
@@ -5864,6 +6494,18 @@ function extractModuleInfo(filePath, sourceText) {
       typeOnlyImportStarts.add(stmt.start);
     }
   }
+  const identifierUsage = TYPE_SCRIPT_FILE_RE.test(filePath) && !emitOptions.keepsValueImports ? collectIdentifierUsage(program) : null;
+  if (identifierUsage?.hasJsx) {
+    for (const name of emitOptions.jsxFactoryNames)
+      identifierUsage.value.add(name);
+    for (const comment of parsed.comments) {
+      for (const match of comment.value.matchAll(JSX_PRAGMA_RE)) {
+        if (match[1])
+          identifierUsage.value.add(match[1]);
+      }
+    }
+  }
+  const isUsedOnlyAsType = (localName) => identifierUsage?.type.has(localName) === true && !identifierUsage.value.has(localName);
   const imports = [];
   for (const imp of mod.staticImports) {
     const specifier = imp.moduleRequest.value;
@@ -5880,13 +6522,15 @@ function extractModuleInfo(filePath, sourceText) {
         bindings.push({
           importedName: "default",
           localName: entry.localName.value,
-          isType: entry.isType
+          isType: entry.isType,
+          ...!entry.isType && isUsedOnlyAsType(entry.localName.value) ? { usedOnlyAsType: true } : {}
         });
       } else if (kind === "Name" || kind === "Source") {
         bindings.push({
           importedName: entry.importName.name ?? entry.localName.value,
           localName: entry.localName.value,
-          isType: entry.isType
+          isType: entry.isType,
+          ...!entry.isType && isUsedOnlyAsType(entry.localName.value) ? { usedOnlyAsType: true } : {}
         });
       }
     }
@@ -5898,19 +6542,24 @@ function extractModuleInfo(filePath, sourceText) {
       bindings,
       isNamespace,
       ...namespaceLocalName ? { namespaceLocalName } : {},
+      ...namespaceLocalName !== void 0 && isUsedOnlyAsType(namespaceLocalName) ? { namespaceUsedOnlyAsType: true } : {},
       isSideEffect,
       isTypeOnly,
       line
     });
   }
   const dynamicImports = [];
+  const droppedRanges = mod.dynamicImports.length > 0 || sourceText.includes("require") ? rangesDroppedFromBrowserBuild(program, browserBuild) : [];
+  const isDroppedFromBrowserBuild = (node) => droppedRanges.some(([start, end]) => node.start >= start && node.end <= end);
   for (const dyn of mod.dynamicImports) {
     const rawReq = sourceText.slice(dyn.moduleRequest.start, dyn.moduleRequest.end);
     const specifier = unquoteStaticLiteral(rawReq);
     if (specifier) {
+      const dropped = isDroppedFromBrowserBuild(dyn);
       dynamicImports.push({
         specifier,
-        line: offsetToLine(lineStarts, dyn.start)
+        line: offsetToLine(lineStarts, dyn.start),
+        ...dropped ? { droppedFromBrowserBuild: true } : {}
       });
     }
   }
@@ -5985,6 +6634,12 @@ function extractModuleInfo(filePath, sourceText) {
   const envKeySet = /* @__PURE__ */ new Set();
   const prismaCalls = [];
   const drizzleTables = [];
+  const membersByObject = /* @__PURE__ */ new Map();
+  const addMember = (objectName, member) => {
+    const set = membersByObject.get(objectName) ?? /* @__PURE__ */ new Set();
+    set.add(member);
+    membersByObject.set(objectName, set);
+  };
   walkAst(program, {
     JSXElement() {
       hasJsx = true;
@@ -6002,6 +6657,9 @@ function extractModuleInfo(filePath, sourceText) {
       }
     },
     MemberExpression(node) {
+      if (!node.computed && node.object.type === "Identifier" && node.property.type === "Identifier") {
+        addMember(node.object.name, node.property.name);
+      }
       if (node.object.type === "MemberExpression" && !node.object.computed && node.object.object.type === "Identifier" && node.object.object.name === "process" && node.object.property.type === "Identifier" && node.object.property.name === "env") {
         if (!node.computed && node.property.type === "Identifier") {
           envKeySet.add(node.property.name);
@@ -6035,7 +6693,8 @@ function extractModuleInfo(filePath, sourceText) {
               isNamespace: false,
               isSideEffect: true,
               isTypeOnly: false,
-              line: offsetToLine(lineStarts, call.start)
+              line: offsetToLine(lineStarts, call.start),
+              ...isDroppedFromBrowserBuild(call) ? { droppedFromBrowserBuild: true } : {}
             });
           }
         }
@@ -6053,6 +6712,16 @@ function extractModuleInfo(filePath, sourceText) {
       }
     },
     VariableDeclarator(decl) {
+      if (decl.id.type === "ObjectPattern" && decl.init) {
+        const source = unwrapExpression(decl.init);
+        if (source.type === "Identifier") {
+          for (const prop of decl.id.properties) {
+            if (prop.type === "Property" && !prop.computed && prop.key.type === "Identifier") {
+              addMember(source.name, prop.key.name);
+            }
+          }
+        }
+      }
       if (decl.id.type !== "Identifier" || !decl.init) {
         return;
       }
@@ -6104,6 +6773,17 @@ function extractModuleInfo(filePath, sourceText) {
       });
     }
   });
+  for (const imp of imports) {
+    for (const binding of imp.bindings) {
+      const members = membersByObject.get(binding.localName);
+      if (members && members.size > 0)
+        binding.accessedMembers = [...members].sort();
+    }
+    const namespaceMembers = imp.namespaceLocalName && membersByObject.get(imp.namespaceLocalName);
+    if (namespaceMembers && namespaceMembers.size > 0) {
+      imp.namespaceAccessedMembers = [...namespaceMembers].sort();
+    }
+  }
   return {
     filePath,
     loc,
@@ -6450,6 +7130,42 @@ var EXTERNAL_SDK_REGISTRY = [
     packages: ["typeorm"]
   },
   {
+    id: "sdk:knex",
+    label: "Knex",
+    category: "database",
+    packages: ["knex"]
+  },
+  {
+    id: "sdk:sqlite",
+    label: "SQLite",
+    category: "database",
+    packages: ["better-sqlite3", "sqlite3", "sqlite"]
+  },
+  {
+    id: "sdk:sequelize",
+    label: "Sequelize",
+    category: "database",
+    packages: ["sequelize"]
+  },
+  {
+    id: "sdk:mssql",
+    label: "SQL Server",
+    category: "database",
+    packages: ["mssql", "tedious"]
+  },
+  {
+    id: "sdk:oracle",
+    label: "Oracle Database",
+    category: "database",
+    packages: ["oracledb"]
+  },
+  {
+    id: "sdk:clickhouse",
+    label: "ClickHouse",
+    category: "database",
+    packages: ["@clickhouse/client"]
+  },
+  {
     id: "sdk:convex",
     label: "Convex",
     category: "database",
@@ -6459,8 +7175,14 @@ var EXTERNAL_SDK_REGISTRY = [
     id: "sdk:firebase",
     label: "Firebase",
     category: "database",
-    packages: ["firebase", "firebase-admin"],
+    packages: ["firebase"],
     prefixes: ["@firebase/"]
+  },
+  {
+    id: "sdk:firebase-admin",
+    label: "Firebase Admin",
+    category: "database",
+    packages: ["firebase-admin"]
   },
   // Caching, Queues & Workflows
   {
@@ -6486,6 +7208,18 @@ var EXTERNAL_SDK_REGISTRY = [
     label: "BullMQ",
     category: "queue",
     packages: ["bullmq"]
+  },
+  {
+    id: "sdk:kafka",
+    label: "Kafka",
+    category: "queue",
+    packages: ["kafkajs"]
+  },
+  {
+    id: "sdk:amqp",
+    label: "RabbitMQ (AMQP)",
+    category: "queue",
+    packages: ["amqplib"]
   },
   {
     id: "sdk:inngest",
@@ -6768,6 +7502,7 @@ function matchExternalSdk(specifier) {
 }
 
 // ../packages/analyzer/dist/resolver.js
+var AUTOMATIC_JSX_MODES = /* @__PURE__ */ new Set(["react-jsx", "react-jsxdev"]);
 function toPosixPath(p) {
   return p.split(path3.sep).join("/");
 }
@@ -6920,6 +7655,23 @@ var ModuleResolver = class _ModuleResolver {
     ];
     return findEntryInCodeSet(ws.dirRel, candidates, this.codeFileSet);
   }
+  typeScriptEmitOptions(relPath) {
+    let options = {};
+    try {
+      const found = this.resolver.findTsconfigSync(path3.join(this.rootDir, relPath));
+      options = found?.tsconfig.compilerOptions ?? {};
+    } catch {
+      options = {};
+    }
+    const importsNotUsedAsValues = String(options.importsNotUsedAsValues ?? "").toLowerCase();
+    const keepsValueImports = options.verbatimModuleSyntax === true || options.preserveValueImports === true || importsNotUsedAsValues === "preserve" || importsNotUsedAsValues === "error";
+    const jsxMode = String(options.jsx ?? "").toLowerCase();
+    const jsxFactoryNames = AUTOMATIC_JSX_MODES.has(jsxMode) ? [] : [
+      String(options.jsxFactory ?? "React.createElement"),
+      String(options.jsxFragmentFactory ?? "React.Fragment")
+    ].map((name) => name.split(".")[0] ?? name);
+    return { keepsValueImports, jsxFactoryNames: [...new Set(jsxFactoryNames)] };
+  }
   resolve(fromRelPath, specifier) {
     if (specifier.startsWith("node:")) {
       return { kind: "builtin", name: specifier };
@@ -6970,6 +7722,18 @@ var IGNORED_DIRS = /* @__PURE__ */ new Set([
   "__pycache__",
   ".venv"
 ]);
+var BABEL_CONFIG_FILES = [
+  ".babelrc",
+  ".babelrc.json",
+  ".babelrc.js",
+  ".babelrc.mjs",
+  ".babelrc.cjs",
+  "babel.config.js",
+  "babel.config.json",
+  "babel.config.mjs",
+  "babel.config.cjs"
+];
+var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
 var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
 function compareLex4(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -7000,6 +7764,7 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
   const prismaFiles = [];
   const sqlFiles = [];
   const packageJsonFiles = [];
+  const babelConfigFiles = [];
   async function walk(currentDir) {
     const entries = await readdir(currentDir, { withFileTypes: true });
     entries.sort((a, b) => compareLex4(a.name, b.name));
@@ -7020,6 +7785,8 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
       }
       const rel = toPosixPath2(path4.relative(resolvedRoot, fullPath));
       const kind = mapInputKind(rel);
+      if (BABEL_CONFIG_NAMES.has(entry.name))
+        babelConfigFiles.push(rel);
       if (entry.name === "package.json") {
         packageJsonFiles.push(rel);
       } else if (kind === "prisma") {
@@ -7036,6 +7803,7 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
   prismaFiles.sort(compareLex4);
   sqlFiles.sort(compareLex4);
   packageJsonFiles.sort(compareLex4);
+  babelConfigFiles.sort(compareLex4);
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
   let truncated = false;
   if (maxFiles > 0 && codeFiles.length > maxFiles) {
@@ -7047,6 +7815,7 @@ async function scanRepositoryFiles(rootDir, maxFiles = 5e3) {
     prismaFiles,
     sqlFiles,
     packageJsonFiles,
+    babelConfigFiles,
     totalFilesDiscovered,
     truncated
   };
@@ -7285,6 +8054,7 @@ function addEdge(edges, params) {
   const existing = edges.get(id);
   if (existing) {
     existing.symbols.add(cleanSymbol);
+    existing.typeOnly = existing.typeOnly && params.typeOnly === true;
     if (params.confidence === "deterministic") {
       existing.confidence = "deterministic";
     }
@@ -7298,8 +8068,39 @@ function addEdge(edges, params) {
       kind: params.kind,
       confidence: params.confidence,
       symbols: /* @__PURE__ */ new Set([cleanSymbol]),
-      ...params.line !== void 0 ? { line: params.line } : {}
+      ...params.line !== void 0 ? { line: params.line } : {},
+      typeOnly: params.typeOnly === true
     });
+  }
+}
+function isRuntimeImport(imp) {
+  if (imp.isTypeOnly)
+    return false;
+  if (imp.isSideEffect)
+    return true;
+  if (imp.isNamespace && imp.namespaceUsedOnlyAsType !== true)
+    return true;
+  return imp.bindings.some((b) => !b.isType && b.usedOnlyAsType !== true);
+}
+function serverClientMembers(sdkId, members) {
+  const exports = serverClientExports(sdkId);
+  if (!exports || !members)
+    return [];
+  return members.filter((m) => exports.includes(m));
+}
+async function babelConfigAboveRoot(rootDir) {
+  const exists = (file) => access(file).then(() => true, () => false);
+  let dir = rootDir;
+  while (true) {
+    const parent = path5.dirname(dir);
+    if (await exists(path5.join(dir, ".git")))
+      return false;
+    if (parent === dir)
+      return false;
+    dir = parent;
+    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path5.join(dir, name))));
+    if (hits.some(Boolean))
+      return true;
   }
 }
 function buildEnvSummary(envKeys) {
@@ -7310,20 +8111,16 @@ function buildEnvSummary(envKeys) {
   const joined = `${prefix}${safeKeys.join(", ")}`;
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
-function hasRuntimePrismaSymbol(specifier, symbols) {
-  if (specifier !== "@prisma/client" && !specifier.startsWith("@prisma/client/")) {
-    return true;
-  }
-  return symbols.some((sym) => sym === "PrismaClient" || sym === "default" || sym === "*" || sym === "prisma" || sym.startsWith("@prisma/") || /(?:Client|Adapter|Extension|Accelerate|Pool|Driver|Engine)/.test(sym) || /^[a-z]/.test(sym));
-}
 async function analyzeRepository(options) {
   const resolvedInput = path5.resolve(options.rootDir);
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
+  const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
   const modules = /* @__PURE__ */ new Map();
+  const usesBabel = scanned.babelConfigFiles.length > 0 || await babelConfigAboveRoot(rootDir);
   for (const relPath of scanned.codeFiles) {
     const sourceText = await readFile2(path5.join(rootDir, relPath), "utf8");
-    const parsed = extractModuleInfo(relPath, sourceText);
+    const parsed = extractModuleInfo(relPath, sourceText, moduleResolver.typeScriptEmitOptions(relPath), { typeofWindow: !usesBabel, nextRuntime: !usesBabel });
     modules.set(relPath, parsed);
   }
   const allTables = /* @__PURE__ */ new Map();
@@ -7342,8 +8139,65 @@ async function analyzeRepository(options) {
       prismaDelegateToTableId.set(delegate, tableId);
     }
   }
-  const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
   const barrelResolver = new BarrelSymbolResolver(modules, moduleResolver);
+  const externalReExports = /* @__PURE__ */ new Map();
+  const externalStarExports = /* @__PURE__ */ new Map();
+  for (const [filePath, mod] of modules) {
+    for (const re of mod.reExports) {
+      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external")
+        continue;
+      const exportsOwnImport = mod.imports.some((imp) => imp.specifier === re.specifier && imp.bindings.some((b) => b.importedName === re.importedName));
+      if (exportsOwnImport)
+        continue;
+      const named = externalReExports.get(filePath) ?? /* @__PURE__ */ new Map();
+      named.set(re.exportedName, [re.specifier, re.importedName]);
+      externalReExports.set(filePath, named);
+    }
+    for (const star of mod.starExports) {
+      if (star.isType || moduleResolver.resolve(filePath, star.specifier).kind !== "external")
+        continue;
+      const stars = externalStarExports.get(filePath) ?? [];
+      stars.push({
+        specifier: star.specifier,
+        ...star.namespaceAlias ? { alias: star.namespaceAlias } : {}
+      });
+      externalStarExports.set(filePath, stars);
+    }
+  }
+  const findReExportedPackageExport = (filePath, name, visited = /* @__PURE__ */ new Set()) => {
+    const key = `${filePath}::${name}`;
+    if (visited.has(key))
+      return [];
+    visited.add(key);
+    const named = externalReExports.get(filePath)?.get(name);
+    if (named) {
+      const [specifier, importedName] = named;
+      const sdk = specifier ? matchExternalSdk(specifier) : void 0;
+      return sdk && importedName ? [{ sdk, importedName, viaFile: filePath }] : [];
+    }
+    const mod = modules.get(filePath);
+    const localReExport = mod?.reExports.find((re) => re.exportedName === name && !re.isType);
+    if (localReExport) {
+      const target = moduleResolver.resolve(filePath, localReExport.specifier);
+      return target.kind === "internal" ? findReExportedPackageExport(target.filePath, localReExport.importedName, visited) : [];
+    }
+    const found = [];
+    for (const star of externalStarExports.get(filePath) ?? []) {
+      if (star.alias !== void 0 ? star.alias !== name : name === "default")
+        continue;
+      const sdk = matchExternalSdk(star.specifier);
+      if (sdk)
+        found.push({ sdk, importedName: star.alias !== void 0 ? "*" : name, viaFile: filePath });
+    }
+    if (name !== "default") {
+      for (const star of barrelResolver.getEntry(filePath)?.starExports ?? []) {
+        if (star.isType || star.namespaceAlias)
+          continue;
+        found.push(...findReExportedPackageExport(star.targetFile, name, visited));
+      }
+    }
+    return found;
+  };
   const drizzleResult = extractDrizzleSchemas(modules, moduleResolver, barrelResolver);
   for (const table of drizzleResult.tables) {
     if (!allTables.has(table.id)) {
@@ -7369,6 +8223,7 @@ async function analyzeRepository(options) {
     const classification = classifyCodeFile(mod, isPureBarrel);
     const nodeId = `file:${filePath}`;
     const envSummary = buildEnvSummary(mod.envKeys);
+    const hasServerOnlyMark = mod.imports.some((imp) => imp.specifier === "server-only" && imp.isSideEffect || isNodeModuleWithoutBrowserBuild(imp.specifier) && isRuntimeImport(imp) && !imp.droppedFromBrowserBuild) || mod.dynamicImports.some((dyn) => !dyn.droppedFromBrowserBuild && isNodeModuleWithoutBrowserBuild(dyn.specifier)) || [...mod.reExports, ...mod.starExports].some((re) => !re.isType && isNodeModuleWithoutBrowserBuild(re.specifier));
     if (classification.kind === "server_action") {
       serverActionFileSet.add(filePath);
     }
@@ -7389,6 +8244,7 @@ async function analyzeRepository(options) {
       ...mod.directive ? { directive: mod.directive } : {},
       ...classification.kind === "api_route" && mod.httpMethods.length > 0 ? { httpMethods: mod.httpMethods } : {},
       ...classification.isUtility ? { isUtility: true } : {},
+      ...hasServerOnlyMark ? { serverOnly: true } : {},
       ...envSummary ? { summary: envSummary } : {}
     };
     nodeMap.set(nodeId, node);
@@ -7430,6 +8286,28 @@ async function analyzeRepository(options) {
   };
   for (const [filePath, mod] of modules) {
     const sourceNodeId = `file:${filePath}`;
+    const addServerClientUseThroughReExport = (source, linkedFile, originFile, originName, localName, accessedMembers, line) => {
+      for (const { sdk, importedName, viaFile } of findReExportedPackageExport(originFile, originName)) {
+        if (viaFile === linkedFile && serverClientExports(sdk.id) === void 0)
+          continue;
+        const base = importedName === "default" || importedName === "*" ? localName : importedName;
+        const symbols = [base, ...serverClientMembers(sdk.id, accessedMembers)];
+        if (!isServerClientUse(sdk.id, symbols))
+          continue;
+        ensureExternalSdkNode(sdk);
+        for (const symbol of symbols) {
+          addEdge(edges, {
+            source,
+            target: sdk.id,
+            kind: "sdk_call",
+            confidence: "deterministic",
+            symbol,
+            line,
+            typeOnly: false
+          });
+        }
+      }
+    };
     for (const imp of mod.imports) {
       if (imp.isTypeOnly) {
         continue;
@@ -7451,8 +8329,15 @@ async function analyzeRepository(options) {
               kind: edgeKind,
               confidence: "deterministic",
               symbol: imp.namespaceLocalName ?? "*",
-              line: imp.line
+              line: imp.line,
+              typeOnly: imp.namespaceUsedOnlyAsType === true
             });
+          }
+        }
+        if (imp.isNamespace && imp.namespaceUsedOnlyAsType !== true) {
+          for (const member of imp.namespaceAccessedMembers ?? []) {
+            const origin = barrelResolver.resolveSymbolOrigin(resolved.filePath, member);
+            addServerClientUseThroughReExport(sourceNodeId, resolved.filePath, origin.filePath, origin.symbolName, member, void 0, imp.line);
           }
         }
         for (const binding of runtimeBindings) {
@@ -7466,8 +8351,12 @@ async function analyzeRepository(options) {
               kind: edgeKind,
               confidence: "deterministic",
               symbol: binding.importedName === "default" ? binding.localName : binding.importedName,
-              line: imp.line
+              line: imp.line,
+              typeOnly: binding.usedOnlyAsType === true
             });
+          }
+          if (binding.usedOnlyAsType !== true) {
+            addServerClientUseThroughReExport(sourceNodeId, origin.filePath, origin.filePath, origin.symbolName, binding.localName, binding.accessedMembers, imp.line);
           }
           const drizzleTableId = drizzleResult.symbolToTableId.get(`${origin.filePath}::${origin.symbolName}`);
           if (drizzleTableId && nodeMap.has(drizzleTableId)) {
@@ -7477,17 +8366,33 @@ async function analyzeRepository(options) {
               kind: "db_query",
               confidence: "deterministic",
               symbol: origin.symbolName,
-              line: imp.line
+              line: imp.line,
+              typeOnly: binding.usedOnlyAsType === true
             });
           }
         }
       } else if (resolved.kind === "external") {
         const sdk = matchExternalSdk(imp.specifier);
         if (sdk) {
-          const symbols = runtimeBindings.length > 0 ? runtimeBindings.map((b) => b.importedName === "default" ? b.localName : b.importedName) : [imp.namespaceLocalName ?? resolved.packageName];
-          if (sdk.id === "sdk:prisma" && !imp.isNamespace && !imp.isSideEffect && mod.prismaCalls.length === 0 && !hasRuntimePrismaSymbol(imp.specifier, symbols)) {
-            continue;
-          }
+          const symbols = runtimeBindings.length > 0 ? runtimeBindings.flatMap((b) => [
+            {
+              name: b.importedName === "default" ? b.localName : b.importedName,
+              typeOnly: b.usedOnlyAsType === true
+            },
+            ...serverClientMembers(sdk.id, b.accessedMembers).map((name) => ({
+              name,
+              typeOnly: b.usedOnlyAsType === true
+            }))
+          ]) : [
+            {
+              name: imp.namespaceLocalName ?? resolved.packageName,
+              typeOnly: imp.namespaceUsedOnlyAsType === true
+            },
+            ...serverClientMembers(sdk.id, imp.namespaceAccessedMembers).map((name) => ({
+              name,
+              typeOnly: imp.namespaceUsedOnlyAsType === true
+            }))
+          ];
           ensureExternalSdkNode(sdk);
           for (const sym of symbols) {
             addEdge(edges, {
@@ -7495,12 +8400,33 @@ async function analyzeRepository(options) {
               target: sdk.id,
               kind: "sdk_call",
               confidence: "deterministic",
-              symbol: sym,
-              line: imp.line
+              symbol: sym.name,
+              line: imp.line,
+              typeOnly: sym.typeOnly
             });
           }
         }
       }
+    }
+    for (const re of [
+      ...mod.reExports.map((r) => ({ ...r, symbol: r.importedName })),
+      ...mod.starExports.map((r) => ({ ...r, symbol: "*" }))
+    ]) {
+      if (re.isType || moduleResolver.resolve(filePath, re.specifier).kind !== "external")
+        continue;
+      const sdk = matchExternalSdk(re.specifier);
+      if (!sdk || serverClientExports(sdk.id) !== void 0 || !isServerClientUse(sdk.id, []))
+        continue;
+      ensureExternalSdkNode(sdk);
+      addEdge(edges, {
+        source: sourceNodeId,
+        target: sdk.id,
+        kind: "sdk_call",
+        confidence: "deterministic",
+        symbol: re.symbol,
+        line: re.line,
+        typeOnly: false
+      });
     }
     for (const dyn of mod.dynamicImports) {
       const resolved = moduleResolver.resolve(filePath, dyn.specifier);
@@ -7603,7 +8529,8 @@ async function analyzeRepository(options) {
     kind: acc.kind,
     confidence: acc.confidence,
     symbols: [...acc.symbols],
-    ...acc.line !== void 0 ? { line: acc.line } : {}
+    ...acc.line !== void 0 ? { line: acc.line } : {},
+    ...acc.typeOnly ? { typeOnly: true } : {}
   }));
   const domains = buildDomains(nodes);
   let ir = {

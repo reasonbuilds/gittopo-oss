@@ -69,10 +69,9 @@ node ~/gittopo-oss/packages/cli/dist/cli.js analyze . --out gittopo.graph.json
 # Preview sanitized payload without writing to disk (or hash paths with --redact)
 node ~/gittopo-oss/packages/cli/dist/cli.js analyze . --dry-run --redact
 
-# 2. Compute N-hop upstream/downstream blast radius for changed files
+# 2. Find callers and dependencies of changed files
 node ~/gittopo-oss/packages/cli/dist/cli.js blast gittopo.graph.json \
-  --changed src/lib/auth.ts,src/db/schema.ts \
-  --hops 3
+  --changed src/lib/auth.ts,src/db/schema.ts
 
 # 3. Check domain boundary health & fail CI if circular dependencies exist
 node ~/gittopo-oss/packages/cli/dist/cli.js check . --fail-on-cycles
@@ -205,6 +204,14 @@ A pull request head checked out instead of GitHub’s test merge can be scored l
 
 Events such as `push` and `workflow_dispatch` always get `unknown`. The cycle count is separate from risk.
 The four local results are available even if the upload fails. Only a confirmed upload produces a map link.
+
+### How GitTopo finds affected files
+
+`blast` and the local `get_blast_radius` tool follow callers and dependencies until neither walk finds another node. The existing shared-helper filter still applies unless you request `--include-utilities` (or `include_utilities`). Use `--hops` to limit caller steps or `--downstream-hops` to limit dependency steps. In the tool, use `max_hops` or `downstream_hops`. Each limit applies only to its own direction. The report shows the limit and whether it stopped the walk before it followed all connections in that direction. In JSON, see `hopLimits`.
+
+An affected path raises risk to `high` if any slash-separated part starts with `auth`, `middleware`, `proxy`, `billing`, `payment`, `stripe`, `security`, `rbac` or `session`, ignoring case, unless its first word is on the [exception list](packages/graph-ir/src/blast-radius.ts): `author`, `authors`, `authoring`, `authored`, `authorship`, `stripes`, `striped` or `proxyquire`.
+`sessions-list` stays high so real session files are not missed; `auth-js.tsx`, `mailhog.ts`, `cube-settings.tsx` and the `session-lifecycle` files can also stay high through their own names or connected files.
+This is a guess from a name: it can flag unrelated code or miss real sign-in or payment code such as `login.ts` or `checkout.ts`.
 
 ---
 

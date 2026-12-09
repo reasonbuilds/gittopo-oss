@@ -58,7 +58,7 @@ Usage:
   ${command} score [dir] [--json] [--max-files n] [--fail-below n]
   ${command} context [dir] [--out path] [--max-files n]
   ${command} analyze [dir] [--out path] [--owner o] [--name n] [--sha s] [--branch b] [--redact] [--dry-run] [--max-files n]
-  ${command} blast <graph.json> --changed <file1,file2> [--hops 3] [--downstream-hops 1] [--include-utilities] [--json]
+  ${command} blast <graph.json> --changed <file1,file2> [--hops n] [--downstream-hops n] [--include-utilities] [--json]
   ${command} check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
 
 Options:
@@ -201,8 +201,8 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
       allowPositionals: true,
       options: {
         changed: { type: "string", multiple: true },
-        hops: { type: "string", default: "3" },
-        "downstream-hops": { type: "string", default: "1" },
+        hops: { type: "string" },
+        "downstream-hops": { type: "string" },
         "include-utilities": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -290,8 +290,8 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
 
   const result = computeBlastRadius(ir, {
     changedNodeIds: [...matchedIds],
-    maxUpstreamHops: hops,
-    maxDownstreamHops: downstreamHops,
+    ...(parsed.values.hops !== undefined && { maxUpstreamHops: hops }),
+    ...(parsed.values["downstream-hops"] !== undefined && { maxDownstreamHops: downstreamHops }),
     includeUtilities: Boolean(parsed.values["include-utilities"]),
   });
 
@@ -307,8 +307,13 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     `  Changed Nodes:      ${result.changedNodeIds.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ")}`,
   );
   io.stdout(
-    `  Impacted Subgraph:  ${result.subgraphNodeIds.length} nodes, ${result.subgraphEdgeIds.length} edges (upstream<=${hops}, downstream<=${downstreamHops})`,
+    `  Impacted Subgraph:  ${result.subgraphNodeIds.length} nodes, ${result.subgraphEdgeIds.length} edges`,
   );
+  for (const [direction, limit] of Object.entries(result.hopLimits ?? {})) {
+    io.stdout(
+      `  ${direction} step limit: ${limit.maxHops} (${limit.truncated ? "stopped before following all connections" : "no connections cut"})`,
+    );
+  }
   io.stdout(
     `  Impacted Routes:    ${result.impactedRoutes.length > 0 ? result.impactedRoutes.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ") : "none"}`,
   );

@@ -94,6 +94,24 @@ describe("@gittopo/mcp-local", () => {
     expect(serializeCompactToolOutput(first).length).toBeLessThan(8000);
   });
 
+  it("leaves omitted directions unlimited and reports the caller's actual step limits", () => {
+    const ctx = { ir: fixtureIr, publicGitHub: true };
+    const targets = ["app/checkout/page.tsx"];
+    const full = getBlastRadius(ctx, { targets });
+    expect(full.impactedTables.map((t) => t.id)).toContain("table:subscriptions");
+    expect(full.hopLimits).toBeUndefined();
+    expect(new URL(full.canvasUrl ?? "").searchParams.has("hops")).toBe(false);
+    const limited = getBlastRadius(ctx, { targets, max_hops: 7, downstream_hops: 0 });
+    expect(limited.impactedTables).toEqual([]);
+    expect(limited.hopLimits).toEqual({
+      upstream: { maxHops: 7, truncated: false },
+      downstream: { maxHops: 0, truncated: true },
+    });
+    expect(getBlastRadius(ctx, { targets, downstream_hops: 5 }).impactedTables).toEqual(
+      full.impactedTables,
+    );
+  });
+
   it("trace_path finds deterministic shortest directed path from checkout to stripe", () => {
     const trace = tracePath(
       { ir: fixtureIr, publicGitHub: true },

@@ -128,19 +128,64 @@ function detectCycles(ir, options = {}) {
 }
 
 // ../packages/graph-ir/dist/blast-radius.js
-var HIGH_SENSITIVITY_PATH = /(^|\/)(auth|middleware|proxy|billing|payments?|stripe|security|rbac|session)/i;
+var sensitivePrefixes = [
+  "auth",
+  // Checks identity and access.
+  "middleware",
+  // Applies request checks before handlers run.
+  "proxy",
+  // Forwards requests across trust boundaries.
+  "billing",
+  // Determines customer charges.
+  "payment",
+  // Handles money transfers, including payments modules.
+  "stripe",
+  // Integrates with the payment processor.
+  "security",
+  // Enforces security controls.
+  "rbac",
+  // Grants access based on roles.
+  "session"
+  // Maintains signed-in user state.
+];
+var sensitivePrefix = new RegExp(`^(${sensitivePrefixes.join("|")})`, "i");
+var firstWordExceptions = /* @__PURE__ */ new Set([
+  "author",
+  // A person who wrote something.
+  "authors",
+  // A list of writers.
+  "authoring",
+  // The activity of writing.
+  "authored",
+  // Describes who wrote something.
+  "authorship",
+  // Attribution of written work.
+  "stripes",
+  // A visual pattern.
+  "striped",
+  // Describes a striped appearance.
+  "proxyquire"
+  // A test helper for replacing dependencies.
+]);
+function hasSensitiveName(filePath) {
+  return filePath.split("/").some((part) => {
+    if (!sensitivePrefix.test(part))
+      return false;
+    const [firstWord] = part.split(new RegExp("[^\\p{L}]|(?<=\\p{Ll})(?=\\p{Lu})|(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})", "u"), 1);
+    return !firstWordExceptions.has(firstWord?.toLowerCase() ?? "");
+  });
+}
 function compareLex2(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function computeBlastRadius(ir, options) {
-  const maxUpstreamHops = options.maxUpstreamHops ?? 3;
-  const maxDownstreamHops = options.maxDownstreamHops ?? 1;
   const includeUtilities = options.includeUtilities ?? false;
   const nodeMap = /* @__PURE__ */ new Map();
   for (const node of ir.nodes) {
     nodeMap.set(node.id, node);
   }
   const changedNodeIds = [...new Set(options.changedNodeIds)].filter((id) => nodeMap.has(id)).sort(compareLex2);
+  const changed = new Set(changedNodeIds);
   const forwardAdj = /* @__PURE__ */ new Map();
   const reverseAdj = /* @__PURE__ */ new Map();
   for (const edge of ir.edges) {
@@ -151,7 +196,7 @@ function computeBlastRadius(ir, options) {
     if (!includeUtilities) {
       const srcIsUtil = srcNode.isUtility === true || srcNode.kind === "utility";
       const tgtIsUtil = tgtNode.isUtility === true || tgtNode.kind === "utility";
-      if ((srcIsUtil || tgtIsUtil) && !changedNodeIds.includes(edge.source) && !changedNodeIds.includes(edge.target)) {
+      if ((srcIsUtil || tgtIsUtil) && !changed.has(edge.source) && !changed.has(edge.target)) {
         continue;
       }
     }
@@ -162,59 +207,58 @@ function computeBlastRadius(ir, options) {
     rList.push(edge);
     reverseAdj.set(edge.target, rList);
   }
-  const impactByNodeId = {};
+  const impactByNodeId = /* @__PURE__ */ Object.create(null);
   const subgraphEdgeIdSet = /* @__PURE__ */ new Set();
   for (const id of changedNodeIds) {
     impactByNodeId[id] = { direction: "changed", hops: 0 };
   }
-  const upstreamQueue = changedNodeIds.map((id) => ({
-    id,
-    hops: 0
-  }));
-  const upstreamVisited = new Set(changedNodeIds);
-  while (upstreamQueue.length > 0) {
-    const current = upstreamQueue.shift();
-    if (!current)
-      break;
-    if (current.hops >= maxUpstreamHops)
-      continue;
-    const incoming = reverseAdj.get(current.id) ?? [];
-    for (const edge of incoming) {
-      subgraphEdgeIdSet.add(edge.id);
-      if (!upstreamVisited.has(edge.source)) {
-        upstreamVisited.add(edge.source);
-        const nextHops = current.hops + 1;
-        if (!impactByNodeId[edge.source]) {
-          impactByNodeId[edge.source] = { direction: "upstream", hops: nextHops };
-        }
-        upstreamQueue.push({ id: edge.source, hops: nextHops });
+  function walk(direction, maxHops) {
+    const adjacency = direction === "upstream" ? reverseAdj : forwardAdj;
+    const endpoint = direction === "upstream" ? "source" : "target";
+    const queue = changedNodeIds.map((id) => ({ id, hops: 0 }));
+    const visited = new Set(changedNodeIds);
+    const frontier = [];
+    for (const { id, hops } of queue) {
+      const edges = adjacency.get(id);
+      if (!edges)
+        continue;
+      if (maxHops !== void 0 && hops >= maxHops) {
+        frontier.push(edges);
+        continue;
+      }
+      for (const edge of edges) {
+        subgraphEdgeIdSet.add(edge.id);
+        const next = edge[endpoint];
+        if (visited.has(next))
+          continue;
+        visited.add(next);
+        impactByNodeId[next] ??= { direction, hops: hops + 1 };
+        queue.push({ id: next, hops: hops + 1 });
       }
     }
-  }
-  const downstreamQueue = changedNodeIds.map((id) => ({
-    id,
-    hops: 0
-  }));
-  const downstreamVisited = new Set(changedNodeIds);
-  while (downstreamQueue.length > 0) {
-    const current = downstreamQueue.shift();
-    if (!current)
-      break;
-    if (current.hops >= maxDownstreamHops)
-      continue;
-    const outgoing = forwardAdj.get(current.id) ?? [];
-    for (const edge of outgoing) {
-      subgraphEdgeIdSet.add(edge.id);
-      if (!downstreamVisited.has(edge.target)) {
-        downstreamVisited.add(edge.target);
-        const nextHops = current.hops + 1;
-        if (!impactByNodeId[edge.target]) {
-          impactByNodeId[edge.target] = { direction: "downstream", hops: nextHops };
+    return () => {
+      if (maxHops === void 0)
+        return void 0;
+      for (const edges of frontier) {
+        for (const edge of edges) {
+          if (!subgraphEdgeIdSet.has(edge.id))
+            return { maxHops, truncated: true };
+          const next = edge[endpoint];
+          if (visited.has(next))
+            continue;
+          visited.add(next);
+          const covered = adjacency.get(next);
+          if (covered)
+            frontier.push(covered);
         }
-        downstreamQueue.push({ id: edge.target, hops: nextHops });
       }
-    }
+      return { maxHops, truncated: false };
+    };
   }
+  const upstreamLimit = walk("upstream", options.maxUpstreamHops);
+  const downstreamLimit = walk("downstream", options.maxDownstreamHops);
+  const upstream = upstreamLimit();
+  const downstream = downstreamLimit();
   const subgraphNodeIds = Object.keys(impactByNodeId).sort(compareLex2);
   const impactedRoutes = [];
   const impactedApiRoutes = [];
@@ -229,7 +273,7 @@ function computeBlastRadius(ir, options) {
     if (node.domainId) {
       domainSet.add(node.domainId);
     }
-    if (node.filePath && HIGH_SENSITIVITY_PATH.test(node.filePath)) {
+    if (!touchesSensitivePath && node.filePath && hasSensitiveName(node.filePath)) {
       touchesSensitivePath = true;
     }
     if (node.kind === "route") {
@@ -251,6 +295,7 @@ function computeBlastRadius(ir, options) {
     riskLevel = "medium";
   }
   return {
+    ...upstream || downstream ? { hopLimits: { ...upstream && { upstream }, ...downstream && { downstream } } } : {},
     changedNodeIds,
     impactByNodeId,
     impactedRoutes: impactedRoutes.sort(compareLex2),

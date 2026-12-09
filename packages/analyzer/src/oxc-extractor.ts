@@ -831,8 +831,8 @@ const DEFAULT_EMIT_OPTIONS: TypeScriptEmitOptions = {
 const JSX_PRAGMA_RE = /@jsx(?:Frag)?\s+([A-Za-z_$][\w$]*)/g;
 
 /**
- * JavaScript files are read with JSX allowed, as Next.js and Babel's React preset build them.
- * JSX adds syntax only where plain JavaScript has none, so other JavaScript reads the same.
+ * Source: next 15.5.8 dist/build/swc/options.js (getParserOptions). Next.js parses every
+ * JavaScript file with JSX allowed, so GitTopo reads them the same way.
  */
 const JAVASCRIPT_FILE_RE = /\.[cm]?js$/i;
 

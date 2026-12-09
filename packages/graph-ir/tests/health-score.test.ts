@@ -2071,3 +2071,40 @@ describe("the rule that decides what proves server code", () => {
     expect(afterFirstLine).not.toMatch(/(wrapper around|imports|from) `prisma\/schema\.prisma`/);
   });
 });
+
+it("names the likely-only tables in the summary of a high-impact file", () => {
+  const store = codeNode("lib/store.ts", { domainId: "domain:billing" });
+  const orders: GraphNode = {
+    id: "table:orders",
+    label: "orders",
+    kind: "db_table",
+    lane: "data",
+    exportedSymbols: [],
+  };
+  const pages = ["app/a/page.tsx", "app/b/page.tsx", "app/c/page.tsx"].map((file) =>
+    codeNode(file, { kind: "route", lane: "ui" }),
+  );
+  const graph = graphWith(
+    [store, orders, ...pages],
+    [
+      edge(store.id, "table:subscriptions", "db_query", ["subscription.findMany"]),
+      edge(store.id, orders.id, "db_query", ["order.findMany"]),
+      ...pages.map((page) => edge(page.id, store.id, "import", ["load"])),
+    ],
+  );
+  const summary = (health: ReturnType<typeof scoreRepoHealth>) =>
+    health.issues.find((issue) => issue.id.includes("lib/store.ts"))?.summary;
+  const certain = scoreRepoHealth(graph);
+  expect(summary(certain)).toMatch(/2 database tables\)/);
+  expect(summary(certain)).not.toMatch(/likely/);
+  for (const link of graph.edges) {
+    if (link.target === "table:subscriptions") link.confidence = "inferred";
+  }
+  const likely = scoreRepoHealth(graph);
+  expect(summary(likely)).toMatch(
+    /2 database tables \(1 based only on likely queries, not proven\)/,
+  );
+  expect(likely.issues.map((i) => [i.id, i.pointsDeducted])).toEqual(
+    certain.issues.map((i) => [i.id, i.pointsDeducted]),
+  );
+});

@@ -334,3 +334,62 @@ it("counts unlinked relational queries on traced clients and links writes in Dri
     unlinked: 1,
   });
 });
+
+it.each([
+  [
+    "a callback forwarded to a transaction",
+    {
+      "db.ts": `${clientImport} const store = new PrismaClient();
+        export const run = (work) => store.$transaction(work);`,
+      "use.ts": `import { run } from "./db"; run(async (tx) => tx.parcel.findMany());`,
+    },
+  ],
+  [
+    "a named function given to a transaction",
+    {
+      "db.ts": `${clientImport} export const store = new PrismaClient();`,
+      "use.ts": `import { store } from "./db";
+        async function work(tx) { return tx.parcel.findMany(); }
+        store.$transaction(work);`,
+    },
+  ],
+  [
+    "a client passed in from another file",
+    {
+      "db.ts": `${clientImport} export const store = new PrismaClient();`,
+      "use.ts": "export function list(client) { return client.parcel.findMany(); }",
+      "run.ts": `import { store } from "./db"; import { list } from "./use"; list(store);`,
+    },
+  ],
+])("gives a likely link through %s", async (_, files) => {
+  const result = await analyze(files);
+  expect(result.links).toEqual([
+    {
+      source: "file:use.ts",
+      target: "table:parcel",
+      confidence: "inferred",
+      symbols: ["parcel.findMany"],
+    },
+  ]);
+});
+
+it.each([
+  ["a branch", "export const open = () => (process.env.TEST ? stub : drizzle());"],
+  ["a stored fallback", "export const open = () => globalThis.saved ?? drizzle();"],
+])("gives a likely Drizzle link when the client comes from %s", async (_, factory) => {
+  const result = await analyze({
+    "schema.ts": `import { pgTable } from "drizzle-orm/pg-core";
+      export const parcels = pgTable("parcels", {});`,
+    "db.ts": `import { drizzle } from "drizzle-orm/node-postgres"; const stub = {}; ${factory}`,
+    "use.ts": `import { open } from "./db"; import { parcels } from "./schema";
+      export const list = () => open().select().from(parcels);`,
+  });
+  expect(result.links).toEqual([
+    {
+      source: "file:use.ts",
+      target: "table:parcels",
+      confidence: "inferred",
+      symbols: ["parcels"],
+    },
+  ]);
+});

@@ -39,7 +39,11 @@ describe("@gittopo/mcp-local", () => {
       ...fixtureIr,
       nodes: fixtureIr.nodes
         .filter((n) => n.id === reader || n.id === table)
-        .map((n) => (n.id === reader ? { ...n, directive: "use_client" } : n)),
+        .map((n) =>
+          n.id === reader
+            ? { ...n, directive: "use_client" }
+            : { ...n, domainId: n.domainId ?? "domain:data" },
+        ),
       edges: fixtureIr.edges
         .filter((e) => e.source === reader && e.target === table)
         .map((e) => ({ ...e, confidence: "inferred" })),
@@ -56,14 +60,28 @@ describe("@gittopo/mcp-local", () => {
     expect(tracePath(ctx, { from: reader, to: table }).hops).toEqual([
       expect.objectContaining({ queryNote: expect.stringMatching(/likely.*not proven/i) }),
     ]);
-    expect(checkBoundaryHealth(ctx).clientToServerLeaks).toEqual([
+    const health = checkBoundaryHealth(ctx);
+    expect(health.clientToServerLeaks).toEqual([
       expect.objectContaining({ queryNote: expect.stringMatching(/likely/i) }),
     ]);
+    expect(health.likelyLeakNote).toBe(
+      "1 of 1 findings rely only on likely database queries, not proven queries.",
+    );
+    expect(getArchitectureOverview(ctx, { zoom_level: "L1" }).topSuperEdges).toContainEqual(
+      expect.objectContaining({ queryNote: "Includes a likely database query, not proven." }),
+    );
     for (const base of [{}, { base_ir: { ...ir, edges: [] } }]) {
       const diff = getPrArchitectureDiff(ctx, { changed_files: ["lib/billing.ts"], ...base });
       expect(diff.impactedSurfaces.tables.join(" ")).toMatch(/likely/i);
       expect(diff).toMatchObject({ riskNote: expect.stringMatching(/likely/i) });
     }
+    const fullDiff = getPrArchitectureDiff(ctx, {
+      changed_files: ["lib/billing.ts"],
+      base_ir: { ...ir, edges: [] },
+    });
+    expect(fullDiff).toMatchObject({
+      newCrossDomainEdges: [{ kind: "db_query", queryNote: "Likely database query, not proven." }],
+    });
   });
 
   it("get_architecture_overview projects L0, L1, and domain-focused L2 views with deep-links", () => {

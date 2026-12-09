@@ -816,7 +816,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     const { mkdir } = await import("node:fs/promises");
     // Each form, and whether any of the three production builds keeps its import (third check, guard-table.txt;
     // fourth check, builds-new-merged.txt for the nd_, nv_, nm_ and nq_ forms; babel_rt_nodejs is an extra
-    // form whose webpack builds fail with a Babel config).
+    // form whose webpack builds fail with a Babel config; fifth check, builds-g5.txt and builds-g5h.txt for the c5 forms; c6g forms built for this change).
     const forms: Record<string, { keptByABuild: boolean; babel?: boolean; source: string }> = {
       babel_rt_nodejs: {
         keptByABuild: true,
@@ -1129,6 +1129,56 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         source:
           '(globalThis as any).window = undefined;\nexport async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
       },
+      c5g_nested_fn_decl: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { function inner() { return import("fs"); } const fs = await inner(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c5h_block_fn_rt: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { function inner() { return import("fs"); } const fs = await inner(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c5h_else_fn_decl: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "undefined") { return 1; } else { function inner() { return import("fs"); } const fs = await inner(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c5h_toplevel_block_fn: {
+        keptByABuild: true,
+        source:
+          'if (typeof window === "undefined") { function inner() { return import("fs"); } (globalThis as any).__x = inner; }\nexport async function load(): Promise<unknown> { return null; }\n',
+      },
+      c5h_block_class_method: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { m() { return import("fs"); } } const fs = await new K().m(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c5h_block_var_arrow: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { var f = () => import("fs"); const fs = await f(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c5h_ternary_fn_expr: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  const p = typeof window === "undefined" ? (function () { return import("fs"); })() : null; return p;\n  return null;\n}\n',
+      },
+      c6g_fn_in_arrow: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const f = () => { function inner() { return import("fs"); } return inner(); }; const fs = await f(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6g_fn_in_method: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { m() { function inner() { return import("fs"); } return inner(); } } const fs = await new K().m(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6g_fn_plus_direct: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { function noop() { return 1; } noop(); const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
       gb_babelrc_guard: {
         keptByABuild: true,
         babel: true,
@@ -1178,7 +1228,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       }
     }
     expect(wrong).toEqual([]);
-    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(33);
+    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(39);
   });
 
   it("reads no guard in a run whose scanned folders, or the folders above it up to the repository root, hold a Babel config", async () => {

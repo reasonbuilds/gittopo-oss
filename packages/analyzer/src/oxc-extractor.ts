@@ -538,11 +538,52 @@ function rebindsBrowserGlobals(program: Program): Set<string> {
   return found;
 }
 
+const OWN_SCOPE_NODES = new Set([
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ClassDeclaration",
+  "ClassExpression",
+]);
+
+/**
+ * Ranges of the functions declared in a dropped branch outside any function or class of that
+ * branch, sorted by start. Next.js 16.5.1 Turbopack keeps these functions and the imports in them
+ * (fifth check, builds-g5h.txt), and all three builds drop a function declared in a nested
+ * function or class.
+ */
+function functionsDeclaredInBranch(branch: unknown): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  const stack: unknown[] = [branch];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    const type = String(record.type);
+    if (type === "FunctionDeclaration") {
+      if (typeof record.start === "number" && typeof record.end === "number") {
+        found.push([record.start, record.end]);
+      }
+      continue;
+    }
+    if (OWN_SCOPE_NODES.has(type)) continue;
+    for (const key of Object.keys(record)) {
+      if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      stack.push(record[key]);
+    }
+  }
+  return found.sort((a, b) => a[0] - b[0]);
+}
+
 /**
  * Source ranges the Next.js browser build drops: branches of `if` and `?:` whose test is a
  * constant there. Next.js 15.5.8 webpack, Next.js 16.5.1 webpack and Next.js 16.5.1 Turbopack
  * all drop these branches before they resolve their imports. Turbopack keeps the right side of
- * `&&` and `||`, so those are not dropped here.
+ * `&&` and `||`, so those are not dropped here. Turbopack also keeps a function declared inside
+ * a dropped branch, so those functions are left out of the dropped ranges.
  */
 function rangesDroppedFromBrowserBuild(
   program: Program,
@@ -557,9 +598,13 @@ function rangesDroppedFromBrowserBuild(
   const ranges: Array<[number, number]> = [];
   const addRange = (branch: unknown) => {
     const span = branch as { start?: number; end?: number } | null | undefined;
-    if (span && typeof span.start === "number" && typeof span.end === "number") {
-      ranges.push([span.start, span.end]);
+    if (!span || typeof span.start !== "number" || typeof span.end !== "number") return;
+    let from = span.start;
+    for (const [start, end] of functionsDeclaredInBranch(branch)) {
+      if (start > from) ranges.push([from, start]);
+      from = Math.max(from, end);
     }
+    if (span.end > from) ranges.push([from, span.end]);
   };
   const addDeadBranch = (node: { test: unknown; consequent: unknown; alternate?: unknown }) => {
     const test = browserBuildValue(node.test, fileConstants);

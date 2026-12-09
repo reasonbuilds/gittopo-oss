@@ -816,7 +816,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     const { mkdir } = await import("node:fs/promises");
     // Each form, and whether any of the three production builds keeps its import (third check, guard-table.txt;
     // fourth check, builds-new-merged.txt for the nd_, nv_, nm_ and nq_ forms; babel_rt_nodejs is an extra
-    // form whose webpack builds fail with a Babel config; fifth check, builds-g5.txt and builds-g5h.txt for the c5 forms; c6g forms built for this change).
+    // form whose webpack builds fail with a Babel config; fifth check, builds-g5.txt and builds-g5h.txt for the c5 forms; c6g forms built for this change; sixth check, builds-g6.txt and builds-g6b.txt for the c6_ and c6b_ forms).
     const forms: Record<string, { keptByABuild: boolean; babel?: boolean; source: string }> = {
       babel_rt_nodejs: {
         keptByABuild: true,
@@ -1179,6 +1179,86 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         source:
           'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { function noop() { return 1; } noop(); const fs = await import("fs"); return fs.existsSync("/x"); }\n  return null;\n}\n',
       },
+      c6_class_static_block_fn: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { static p = null; static { function inner() { return import("fs"); } K.p = inner(); } } const fs: any = await K.p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_top_static_block_fn: {
+        keptByABuild: true,
+        source:
+          'if (typeof window === "undefined") { class K { static { function inner() { return import("fs"); } (globalThis as any).__x = inner; } } }\nexport async function load(): Promise<unknown> { return (globalThis as any).__x ?? null; }\n',
+      },
+      c6b_static_block_fn_else: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window !== "undefined") { return 1; } else { class K { static p: any = null; static { function inner() { return import("fs"); } K.p = inner(); } } const fs: any = await K.p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_static_block_fn_rt: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (process.env.NEXT_RUNTIME === "nodejs") { class K { static p: any = null; static { function inner() { return import("fs"); } K.p = inner(); } } const fs: any = await K.p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_class_expr_static_block_fn: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const K: any = class { static p: any = null; static { function inner() { return import("fs"); } (globalThis as any).__p = inner(); } }; void K; const fs: any = await (globalThis as any).__p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_static_block_nested_block_fn: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { static p: any = null; static { { function inner() { return import("fs"); } K.p = inner(); } } } const fs: any = await K.p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_static_block_unreferenced_fn: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { static { function inner() { return import("fs"); } } } void K; return 1; }\n  return null;\n}\n',
+      },
+      c6b_nested_class_static_block_fn: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class O { static { class K { static { function inner() { return import("fs"); } (globalThis as any).__p = inner(); } } void K; } } void O; const fs: any = await (globalThis as any).__p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_ternary_class_static_block_fn: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  const K: any = typeof window === "undefined" ? class { static p: any = null; static { function inner() { return import("fs"); } (globalThis as any).__p = inner(); } } : null; void K; const fs: any = await (globalThis as any).__p; return fs?.existsSync("/x");\n  return null;\n}\n',
+      },
+      c6b_static_block_fn_in_fn_decl_kept: {
+        keptByABuild: true,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { function outer() { class K { static p: any = null; static { function inner() { return import("fs"); } K.p = inner(); } } return K.p; } const fs: any = await outer(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6_class_static_block: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { static p = null; static { K.p = import("fs"); } } const fs: any = await K.p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6_top_class_static_block: {
+        keptByABuild: false,
+        source:
+          'if (typeof window === "undefined") { class K { static { (globalThis as any).__x = () => import("fs"); } } }\nexport async function load(): Promise<unknown> { return (globalThis as any).__x ?? null; }\n',
+      },
+      c6b_class_decl_method_static_block: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { m() { class J { static p: any = null; static { function inner() { return import("fs"); } J.p = inner(); } } return J.p; } } const fs: any = await new K().m(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_static_block_in_arrow_fn: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const f = () => { class K { static p: any = null; static { function inner() { return import("fs"); } K.p = inner(); } } return K.p; }; const fs: any = await f(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_static_block_in_method_fn: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { const o = { m() { class K { static p: any = null; static { function inner() { return import("fs"); } K.p = inner(); } } return K.p; } }; const fs: any = await o.m(); return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
+      c6b_static_field_fn_expr_inner_fn: {
+        keptByABuild: false,
+        source:
+          'export async function load(): Promise<unknown> {\n  if (typeof window === "undefined") { class K { static p: any = (function () { function inner() { return import("fs"); } return inner(); })(); } const fs: any = await K.p; return fs.existsSync("/x"); }\n  return null;\n}\n',
+      },
       gb_babelrc_guard: {
         keptByABuild: true,
         babel: true,
@@ -1228,7 +1308,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       }
     }
     expect(wrong).toEqual([]);
-    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(39);
+    expect(Object.values(forms).filter((f) => !f.keptByABuild)).toHaveLength(45);
   });
 
   it("reads no guard in a run whose scanned folders, or the folders above it up to the repository root, hold a Babel config", async () => {

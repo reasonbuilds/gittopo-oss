@@ -538,18 +538,13 @@ function rebindsBrowserGlobals(program: Program): Set<string> {
   return found;
 }
 
-const OWN_SCOPE_NODES = new Set([
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-  "ClassDeclaration",
-  "ClassExpression",
-]);
+const OWN_SCOPE_NODES = new Set(["FunctionExpression", "ArrowFunctionExpression"]);
 
 /**
- * Ranges of the functions declared in a dropped branch outside any function or class of that
- * branch, sorted by start. Next.js 16.5.1 Turbopack keeps these functions and the imports in them
- * (fifth check, builds-g5h.txt), and all three builds drop a function declared in a nested
- * function or class.
+ * Ranges of the functions declared in a dropped branch outside any function of that branch,
+ * sorted by start. Next.js 16.5.1 Turbopack keeps these functions and the imports in them, also
+ * inside a class static block (fifth check, builds-g5h.txt; sixth check, builds-g6b.txt). All
+ * three builds drop a function declared inside a nested function, a method or a class field.
  */
 function functionsDeclaredInBranch(branch: unknown): Array<[number, number]> {
   const found: Array<[number, number]> = [];
@@ -570,6 +565,13 @@ function functionsDeclaredInBranch(branch: unknown): Array<[number, number]> {
       continue;
     }
     if (OWN_SCOPE_NODES.has(type)) continue;
+    if (type === "ClassDeclaration" || type === "ClassExpression") {
+      const members = (record.body as { body?: unknown[] } | undefined)?.body ?? [];
+      for (const member of members) {
+        if ((member as { type?: unknown } | null)?.type === "StaticBlock") stack.push(member);
+      }
+      continue;
+    }
     for (const key of Object.keys(record)) {
       if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
       stack.push(record[key]);

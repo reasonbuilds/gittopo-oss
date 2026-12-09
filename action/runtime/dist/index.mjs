@@ -610,6 +610,201 @@ function isNodeModuleWithoutBrowserBuild(specifier) {
   return NODE_MODULES_WITHOUT_BROWSER_BUILD.has(base) || NODE_MODULE_PATHS_WITHOUT_BROWSER_BUILD.has(name) || hasPrefix && PREFIX_ONLY_NODE_MODULES.has(base);
 }
 
+// ../packages/graph-ir/dist/health-score.js
+var TEST_OR_STORY_PATH_RE = /\.(?:test|spec|stories|story|e2e)\.[cm]?[tj]sx?$|(^|\/)(?:__tests__|__mocks__|tests?|e2e|cypress|playwright|fixtures?|mocks?|testcontainers?|test-server|app-tests|seeds?|stories|storybook)(\/|$)/i;
+function compareLex3(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function isTestOrStoryNode(node) {
+  const filePath = node.filePath ?? "";
+  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
+}
+var APP_ROUTER_ROUTE_FILE_RE = /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;
+var PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
+function isRouteFile(node) {
+  const segments = (node.filePath ?? "").split("/");
+  return segments.some((segment, index) => {
+    if (segment !== "app" && segment !== "pages")
+      return false;
+    const folder = segments.slice(0, index).join("/");
+    if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`))
+      return false;
+    const routePath = segments.slice(index).join("/");
+    return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
+  });
+}
+function formatNodeRef(node, fallbackId) {
+  if (!node)
+    return fallbackId;
+  return node.filePath ?? node.label ?? node.id;
+}
+function joinList(items) {
+  if (items.length === 0)
+    return "";
+  if (items.length === 1)
+    return items[0] ?? "";
+  if (items.length === 2)
+    return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+function isRuntimeServerClientUse(edge) {
+  return edge.kind === "sdk_call" && edge.typeOnly !== true && isServerClientUse(edge.target, edge.symbols);
+}
+function collectServerCodeEvidence(graph, nodeMap) {
+  const tablesBySource = /* @__PURE__ */ new Map();
+  const serverClientsBySource = /* @__PURE__ */ new Map();
+  for (const edge of graph.edges) {
+    if (edge.typeOnly === true)
+      continue;
+    if (edge.kind === "db_query") {
+      const tableLabel = nodeMap.get(edge.target)?.label ?? edge.target.replace(/^table:/, "");
+      const tables = tablesBySource.get(edge.source) ?? {
+        certain: /* @__PURE__ */ new Set(),
+        likely: /* @__PURE__ */ new Set()
+      };
+      tables[edge.confidence === "inferred" ? "likely" : "certain"].add(tableLabel);
+      tablesBySource.set(edge.source, tables);
+    } else if (isRuntimeServerClientUse(edge)) {
+      const set = serverClientsBySource.get(edge.source) ?? /* @__PURE__ */ new Set();
+      set.add(nodeMap.get(edge.target)?.label ?? edge.target);
+      serverClientsBySource.set(edge.source, set);
+    }
+  }
+  return { tablesBySource, serverClientsBySource };
+}
+function serverCodeConfidence(node, evidence) {
+  const tables = evidence.tablesBySource.get(node.id);
+  if (node.serverOnly || evidence.serverClientsBySource.has(node.id) || tables?.certain.size)
+    return "deterministic";
+  return tables?.likely.size ? "inferred" : void 0;
+}
+function marksTypeOnlyLinks(graph) {
+  return graph.schemaVersion !== "1.0.0";
+}
+function detectClientToServerLeaks(graph) {
+  const marked = marksTypeOnlyLinks(graph);
+  return collectClientToServerLeaks(graph).filter((found) => marked || found.isOwnDatabaseCall).map((found) => found.leak);
+}
+var DATABASE_CALL_SYMBOL_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/;
+function isOwnDatabaseCall(edge) {
+  return edge.kind === "db_query" && edge.symbols.some((s) => DATABASE_CALL_SYMBOL_RE.test(s));
+}
+function describeLikelyQueries(likely, certain) {
+  const note = likely.length === 1 ? `The query to ${likely[0]} is likely, not proven.` : `The queries to ${joinList(likely)} are likely, not proven.`;
+  const both = likely.filter((table) => certain?.has(table));
+  return both.length ? `${note} There is also a proven query to ${joinList(both)}.` : note;
+}
+function collectClientToServerLeaks(graph) {
+  const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+  const evidence = collectServerCodeEvidence(graph, nodeMap);
+  const leakByPair = /* @__PURE__ */ new Map();
+  for (const edge of graph.edges) {
+    if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
+      continue;
+    }
+    if (edge.typeOnly === true)
+      continue;
+    const src = nodeMap.get(edge.source);
+    const tgt = nodeMap.get(edge.target);
+    if (!src || !tgt)
+      continue;
+    if (src.directive !== "use_client" || isTestOrStoryNode(src) && !isRouteFile(src))
+      continue;
+    if (tgt.kind === "server_action" || tgt.directive === "use_client")
+      continue;
+    let reason = null;
+    if (edge.kind === "sdk_call") {
+      if (isRuntimeServerClientUse(edge)) {
+        reason = "server_sdk";
+      }
+    } else if (tgt.kind === "db_table") {
+      reason = "db_table";
+    } else if (tgt.kind === "api_route") {
+      reason = "api_route";
+    } else if (serverCodeConfidence(tgt, evidence)) {
+      reason = "server_module";
+    }
+    if (!reason)
+      continue;
+    const pairKey = `${src.id}->${tgt.id}`;
+    const found = leakByPair.get(pairKey);
+    const symbols = [...new Set(edge.symbols)].sort(compareLex3);
+    if (found) {
+      const existing = found.leak;
+      found.importsTable ||= reason === "db_table" && edge.kind === "import";
+      existing.symbols = [.../* @__PURE__ */ new Set([...existing.symbols, ...symbols])].sort(compareLex3);
+      if (edge.line !== void 0 && (existing.line === void 0 || edge.line < existing.line)) {
+        existing.line = edge.line;
+      }
+      found.isOwnDatabaseCall ||= isOwnDatabaseCall(edge);
+      continue;
+    }
+    const direct = tgt.kind === "db_table";
+    const queries = evidence.tablesBySource.get(direct ? src.id : tgt.id);
+    const targetTables = direct ? [tgt.label] : [.../* @__PURE__ */ new Set([...queries?.certain ?? [], ...queries?.likely ?? []])].sort(compareLex3);
+    const targetServerClients = [
+      ...evidence.serverClientsBySource.get(tgt.id) ?? /* @__PURE__ */ new Set()
+    ].sort(compareLex3);
+    leakByPair.set(pairKey, {
+      leak: {
+        sourceNodeId: src.id,
+        sourceRef: formatNodeRef(src, src.id),
+        targetNodeId: tgt.id,
+        targetRef: formatNodeRef(tgt, tgt.id),
+        edgeKind: edge.kind,
+        reason,
+        symbols,
+        ...edge.line !== void 0 ? { line: edge.line } : {},
+        targetTables,
+        targetServerClients,
+        targetServerOnlyMark: tgt.serverOnly === true
+      },
+      isOwnDatabaseCall: isOwnDatabaseCall(edge),
+      importsTable: reason === "db_table" && edge.kind === "import"
+    });
+  }
+  for (const { leak, importsTable } of leakByPair.values()) {
+    const direct = leak.reason === "db_table";
+    const queries = evidence.tablesBySource.get(direct ? leak.sourceNodeId : leak.targetNodeId);
+    if (!queries?.likely.size)
+      continue;
+    const likelyTargets = leak.targetTables.filter((table) => queries.likely.has(table));
+    if (!likelyTargets.length)
+      continue;
+    leak.likelyTargetTables = likelyTargets;
+    const provenImport = direct && importsTable && marksTypeOnlyLinks(graph);
+    leak.queryNote = describeLikelyQueries(likelyTargets, queries.certain);
+    if (provenImport)
+      leak.queryNote += " The file also imports the table at run time.";
+    const onlyLikely = direct ? !provenImport && !likelyTargets.some((table) => queries.certain.has(table)) : leak.reason === "server_module" && !leak.targetServerOnlyMark && !leak.targetServerClients.length && !queries.certain.size;
+    if (onlyLikely) {
+      leak.likelyOnly = true;
+      leak.queryNote += " This is the only evidence of a leak.";
+    } else if (leak.reason === "server_module") {
+      const proof = describeServerCodeProof(leak);
+      if (proof.length)
+        leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
+    }
+  }
+  return [...leakByPair.values()].sort((a, b) => compareLex3(a.leak.sourceRef, b.leak.sourceRef) || compareLex3(a.leak.targetRef, b.leak.targetRef));
+}
+function describeServerCodeProof(leak, limits = {}) {
+  const capped = (items, max) => max === void 0 ? items : items.slice(0, max);
+  const cappedWithCount = (items, max) => max === void 0 || items.length <= max ? items : [...items.slice(0, max), `${items.length - max} more`];
+  const proof = [];
+  const certainTables = leak.targetTables.filter((table) => !leak.likelyTargetTables?.includes(table));
+  if (certainTables.length > 0) {
+    proof.push(`queries ${joinList(capped(certainTables, limits.tables))}`);
+  }
+  if (leak.targetServerClients.length > 0) {
+    proof.push(`uses the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`);
+  }
+  if (leak.targetServerOnlyMark) {
+    proof.push(`can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide)`);
+  }
+  return proof;
+}
+
 // ../packages/graph-ir/dist/install-command.js
 var GITTOPO_SOURCE_URL = "https://github.com/reasonbuilds/gittopo-oss.git";
 var GITTOPO_CHECKOUT = "~/gittopo-oss";
@@ -4937,20 +5132,20 @@ function parseGraphIR(input) {
   }
   return ir;
 }
-function compareLex3(a, b) {
+function compareLex4(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function canonicalizeGraphIR(ir) {
-  const domains = [...ir.domains].sort((a, b) => compareLex3(a.id, b.id));
+  const domains = [...ir.domains].sort((a, b) => compareLex4(a.id, b.id));
   const nodes = [...ir.nodes].map((node) => ({
     ...node,
-    exportedSymbols: [...new Set(node.exportedSymbols)].sort(compareLex3),
-    ...node.httpMethods ? { httpMethods: [...new Set(node.httpMethods)].sort(compareLex3) } : {}
-  })).sort((a, b) => compareLex3(a.id, b.id));
+    exportedSymbols: [...new Set(node.exportedSymbols)].sort(compareLex4),
+    ...node.httpMethods ? { httpMethods: [...new Set(node.httpMethods)].sort(compareLex4) } : {}
+  })).sort((a, b) => compareLex4(a.id, b.id));
   const edges = [...ir.edges].map((edge) => ({
     ...edge,
-    symbols: [...new Set(edge.symbols)].sort(compareLex3)
-  })).sort((a, b) => compareLex3(a.id, b.id));
+    symbols: [...new Set(edge.symbols)].sort(compareLex4)
+  })).sort((a, b) => compareLex4(a.id, b.id));
   return {
     ...ir,
     domains,
@@ -7831,9 +8026,8 @@ import path3 from "node:path";
 function sha256Hex(salt, namespace, value, length) {
   return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, length);
 }
-function redactGraphIR(ir, saltOverride) {
+function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) {
   const salt = saltOverride ?? randomBytes(16).toString("hex");
-  const nodeIdMap = /* @__PURE__ */ new Map();
   const redactedNodes = ir.nodes.map((node) => {
     const hashSymbol = (sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;
     if (node.filePath) {
@@ -7942,7 +8136,7 @@ var BABEL_CONFIG_FILES = [
 ];
 var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
 var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
-function compareLex4(a, b) {
+function compareLex5(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function toPosixPath(relPath) {
@@ -7977,7 +8171,7 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
   const babelConfigFiles = [];
   async function walk(currentDir) {
     const entries = await readdir(currentDir, { withFileTypes: true });
-    entries.sort((a, b) => compareLex4(a.name, b.name));
+    entries.sort((a, b) => compareLex5(a.name, b.name));
     for (const entry of entries) {
       if (entry.isSymbolicLink()) {
         continue;
@@ -8009,11 +8203,11 @@ async function scanRepositoryFiles(rootDir, maxFiles) {
     }
   }
   await walk(resolvedRoot);
-  codeFiles.sort(compareLex4);
-  prismaFiles.sort(compareLex4);
-  sqlFiles.sort(compareLex4);
-  packageJsonFiles.sort(compareLex4);
-  babelConfigFiles.sort(compareLex4);
+  codeFiles.sort(compareLex5);
+  prismaFiles.sort(compareLex5);
+  sqlFiles.sort(compareLex5);
+  packageJsonFiles.sort(compareLex5);
+  babelConfigFiles.sort(compareLex5);
   const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
   const droppedCodeFiles = maxFiles === void 0 ? 0 : Math.max(0, codeFiles.length - maxFiles);
   if (maxFiles !== void 0 && droppedCodeFiles > 0)
@@ -10032,6 +10226,7 @@ async function requestGitHubOidcToken(options) {
 var DEFAULT_API_URL = "https://gittopo.com";
 var DEFAULT_WEB_URL = "https://gittopo.com";
 var UPLOAD_TIMEOUT_MS = 6e4;
+var SUMMARY_LIST_LIMIT = 10;
 var UploadResponseSchema = external_exports.object({ ok: external_exports.literal(true) });
 var MAP_TOO_LARGE_MESSAGE = "GitTopo upload failed with HTTP 413: the map is too large to upload. To upload a smaller map, set the max-files input to the number of code files you want to keep.";
 function isSizeRefusal(text) {
@@ -10101,7 +10296,11 @@ function computeActionRisk(ir, options) {
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
-  const statusLabel = failedCycleGate ? "FAILED (circular dependencies detected)" : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : params.localOnly ? "Local results only (upload skipped)" : "Upload failed";
+  const failures = [
+    ...failedCycleGate ? ["circular dependencies detected"] : [],
+    ...params.failedLeakGate ? ["client code uses server code"] : []
+  ];
+  const statusLabel = failures.length ? `FAILED (${failures.join("; ")})` : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : params.localOnly ? "Local results only (upload skipped)" : "Upload failed";
   const lines = [
     "## GitTopo Zero-Trust Architecture Sync",
     "",
@@ -10116,7 +10315,7 @@ function renderActionStepSummary(params) {
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : [],
-    ...!dryRun && !uploaded && !params.localOnly && failedCycleGate ? ["- Upload failed"] : [],
+    ...!dryRun && !uploaded && !params.localOnly && failures.length ? ["- Upload failed"] : [],
     "",
     "| Metric | Value |",
     "| --- | ---: |",
@@ -10127,10 +10326,33 @@ function renderActionStepSummary(params) {
   ];
   if (cycles.cycles.length > 0) {
     lines.push("", "### Detected Circular Dependencies", "");
-    for (const scc of cycles.cycles.slice(0, 10)) {
+    for (const scc of cycles.cycles.slice(0, SUMMARY_LIST_LIMIT)) {
       const formatted = scc.map((id) => `\`${nodeMap.get(id)?.filePath ?? id}\``).join(" <-> ");
       lines.push(`- ${formatted}`);
     }
+  }
+  if (params.leaks?.length) {
+    const fileName = (id) => {
+      const node = nodeMap.get(id);
+      return JSON.stringify(node?.filePath ?? node?.label ?? "Unknown").slice(1, -1).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    };
+    lines.push(
+      "",
+      params.leaks.every((leak) => leak.imports) ? "### Client code imports server code" : "### Client code uses server code",
+      ""
+    );
+    if (params.leaks.length > SUMMARY_LIST_LIMIT) {
+      lines.push(`Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections.`, "");
+    }
+    lines.push("<ul>");
+    for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
+      lines.push(
+        `<li><code>${fileName(leak.source)}</code> ${leak.imports ? "imports" : "uses"} <code>${fileName(leak.target)}</code></li>`
+      );
+    }
+    lines.push("</ul>");
+  } else if (params.leaks) {
+    lines.push("", "No confirmed uses of server code in client code.");
   }
   lines.push("");
   return lines.join("\n");
@@ -10255,8 +10477,16 @@ async function runZeroTrustAction(options) {
     fileLimitNotice(analyzed, droppedCodeFiles),
     baseLimit?.notice
   );
+  const redactedIds = /* @__PURE__ */ new Map();
   const prepared = prepareUploadPayload(
-    redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed
+    redact ? canonicalizeGraphIR(redactGraphIR(analyzed, void 0, redactedIds)) : analyzed
+  );
+  const leaks = detectClientToServerLeaks(analyzed).map(
+    ({ sourceNodeId, targetNodeId, edgeKind }) => ({
+      source: redactedIds.get(sourceNodeId) ?? sourceNodeId,
+      target: redactedIds.get(targetNodeId) ?? targetNodeId,
+      imports: edgeKind === "import"
+    })
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
   const risk = computeActionRisk(analyzed, options);
@@ -10311,6 +10541,7 @@ async function runZeroTrustAction(options) {
 `, "utf8");
   }
   const failedCycleGate = failOnCycles && cycles.hasCycles;
+  const failedLeakGate = options.failOnLeaks === true && leaks.length > 0;
   const unmapped = options.pullRequest && "unmappedRemoved" in options.pullRequest ? options.pullRequest.unmappedRemoved : [];
   const riskNote = [
     riskWarning,
@@ -10327,6 +10558,8 @@ async function runZeroTrustAction(options) {
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
+    failedLeakGate,
+    leaks,
     localOnly,
     fileLimitNotices,
     ...riskNote ? { riskNote } : {}
@@ -10336,6 +10569,7 @@ async function runZeroTrustAction(options) {
   }
   const failureReason = [
     failedCycleGate ? `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.` : void 0,
+    failedLeakGate ? "Client code uses server code and fail-on-leaks is enabled." : void 0,
     options.failOnUploadError !== false ? uploadFailure : void 0
   ].filter(Boolean).join(" ");
   return {
@@ -10418,6 +10652,7 @@ function readActionOptionsFromEnv(env) {
     redact,
     dryRun,
     failOnCycles,
+    failOnLeaks: parseBoolInput(readInput(env, "fail-on-leaks"), false),
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...workspaceToken ? { workspaceToken } : {},

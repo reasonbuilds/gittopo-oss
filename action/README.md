@@ -14,6 +14,16 @@ Use this with `pull_request`. If history is missing, no changed files match the 
 
 On `pull_request_target`, or when `pull_request` analyzes a plain folder or an unrelated checkout, the step writes the local counts and `risk-level=unknown` without uploading. Use the default `actions/checkout` ref and a working directory inside that checkout.
 
+The step summary lists where client code imports server code or uses a server service directly. By default this does not fail the step. To fail on a confirmed use, even in a dry run, set `fail-on-leaks`:
+
+```yaml
+- uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA
+  with:
+    fail-on-leaks: "true"
+```
+
+An import used only as a type does not run in the browser, so it does not fail the step.
+
 To send a GitTopo workspace token with the upload, store it as a GitHub secret and pass it to the optional `workspace-token` input:
 
 ```yaml

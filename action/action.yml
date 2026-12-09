@@ -34,6 +34,10 @@ inputs:
     description: "Exit non-zero if circular dependencies are detected."
     required: false
     default: "false"
+  fail-on-leaks:
+    description: "Fail the step when GitTopo confirms that client code uses server code."
+    required: false
+    default: "false"
   fail-on-upload-error:
     description: "Fail the step if the upload fails. Set to false for a warning instead. Both choices keep the local results."
     required: false

@@ -9,6 +9,7 @@ import {
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
   describeQueryRisk,
+  detectClientToServerLeaks,
   detectCycles,
   fileLimitNotice,
   parseGraphIR,
@@ -23,6 +24,7 @@ export const DEFAULT_API_URL = "https://gittopo.com";
 export const DEFAULT_WEB_URL = "https://gittopo.com";
 // Each attempt matches gittopo-cloud's apps/web/src/app/v1/oidc/upload/route.ts maxDuration.
 const UPLOAD_TIMEOUT_MS = 60_000;
+const SUMMARY_LIST_LIMIT = 10;
 
 export interface ZeroTrustActionOptions {
   workingDirectory: string;
@@ -37,6 +39,7 @@ export interface ZeroTrustActionOptions {
   redact?: boolean;
   dryRun?: boolean;
   failOnCycles?: boolean;
+  failOnLeaks?: boolean;
   failOnUploadError?: boolean;
   outFile?: string;
   workspaceToken?: string;
@@ -203,14 +206,20 @@ export function renderActionStepSummary(params: {
   rawBytes: number;
   gzipBytes: number;
   failedCycleGate: boolean;
+  failedLeakGate?: boolean;
+  leaks?: { source: string; target: string; imports: boolean }[];
   localOnly?: boolean;
   riskNote?: string;
   fileLimitNotices?: string[];
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
-  const statusLabel = failedCycleGate
-    ? "FAILED (circular dependencies detected)"
+  const failures = [
+    ...(failedCycleGate ? ["circular dependencies detected"] : []),
+    ...(params.failedLeakGate ? ["client code uses server code"] : []),
+  ];
+  const statusLabel = failures.length
+    ? `FAILED (${failures.join("; ")})`
     : dryRun
       ? "DRY RUN (offline, verified zero-source-code egress)"
       : uploaded
@@ -235,7 +244,7 @@ export function renderActionStepSummary(params: {
     `- **Redacted:** \`${ir.redacted ? "true" : "false"}\``,
     `- **Payload:** ${rawBytes} B JSON -> ${gzipBytes} B gzip`,
     ...(outputs.mapUrl ? [`- **Interactive Map:** [Explore on GitTopo](<${outputs.mapUrl}>)`] : []),
-    ...(!dryRun && !uploaded && !params.localOnly && failedCycleGate ? ["- Upload failed"] : []),
+    ...(!dryRun && !uploaded && !params.localOnly && failures.length ? ["- Upload failed"] : []),
     "",
     "| Metric | Value |",
     "| --- | ---: |",
@@ -247,10 +256,40 @@ export function renderActionStepSummary(params: {
 
   if (cycles.cycles.length > 0) {
     lines.push("", "### Detected Circular Dependencies", "");
-    for (const scc of cycles.cycles.slice(0, 10)) {
+    for (const scc of cycles.cycles.slice(0, SUMMARY_LIST_LIMIT)) {
       const formatted = scc.map((id) => `\`${nodeMap.get(id)?.filePath ?? id}\``).join(" <-> ");
       lines.push(`- ${formatted}`);
     }
+  }
+
+  if (params.leaks?.length) {
+    const fileName = (id: string) => {
+      const node = nodeMap.get(id);
+      return JSON.stringify(node?.filePath ?? node?.label ?? "Unknown")
+        .slice(1, -1)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    };
+    lines.push(
+      "",
+      params.leaks.every((leak) => leak.imports)
+        ? "### Client code imports server code"
+        : "### Client code uses server code",
+      "",
+    );
+    if (params.leaks.length > SUMMARY_LIST_LIMIT) {
+      lines.push(`Showing ${SUMMARY_LIST_LIMIT} of ${params.leaks.length} connections.`, "");
+    }
+    lines.push("<ul>");
+    for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
+      lines.push(
+        `<li><code>${fileName(leak.source)}</code> ${leak.imports ? "imports" : "uses"} <code>${fileName(leak.target)}</code></li>`,
+      );
+    }
+    lines.push("</ul>");
+  } else if (params.leaks) {
+    lines.push("", "No confirmed uses of server code in client code.");
   }
 
   lines.push("");
@@ -396,8 +435,16 @@ export async function runZeroTrustAction(
     fileLimitNotice(analyzed, droppedCodeFiles),
     baseLimit?.notice,
   );
+  const redactedIds = new Map<string, string>();
   const prepared = prepareUploadPayload(
-    redact ? canonicalizeGraphIR(redactGraphIR(analyzed)) : analyzed,
+    redact ? canonicalizeGraphIR(redactGraphIR(analyzed, undefined, redactedIds)) : analyzed,
+  );
+  const leaks = detectClientToServerLeaks(analyzed).map(
+    ({ sourceNodeId, targetNodeId, edgeKind }) => ({
+      source: redactedIds.get(sourceNodeId) ?? sourceNodeId,
+      target: redactedIds.get(targetNodeId) ?? targetNodeId,
+      imports: edgeKind === "import",
+    }),
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
   const risk = computeActionRisk(analyzed, options);
@@ -464,6 +511,7 @@ export async function runZeroTrustAction(
   }
 
   const failedCycleGate = failOnCycles && cycles.hasCycles;
+  const failedLeakGate = options.failOnLeaks === true && leaks.length > 0;
   const unmapped =
     options.pullRequest && "unmappedRemoved" in options.pullRequest
       ? options.pullRequest.unmappedRemoved
@@ -485,6 +533,8 @@ export async function runZeroTrustAction(
     rawBytes: prepared.rawBytes,
     gzipBytes: prepared.gzipped.byteLength,
     failedCycleGate,
+    failedLeakGate,
+    leaks,
     localOnly,
     fileLimitNotices,
     ...(riskNote ? { riskNote } : {}),
@@ -498,6 +548,7 @@ export async function runZeroTrustAction(
     failedCycleGate
       ? `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.`
       : undefined,
+    failedLeakGate ? "Client code uses server code and fail-on-leaks is enabled." : undefined,
     options.failOnUploadError !== false ? uploadFailure : undefined,
   ]
     .filter(Boolean)

@@ -78,6 +78,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     redact,
     dryRun,
     failOnCycles,
+    failOnLeaks: parseBoolInput(readInput(env, "fail-on-leaks"), false),
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(workspaceToken ? { workspaceToken } : {}),

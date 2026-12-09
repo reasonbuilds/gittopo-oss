@@ -225,6 +225,23 @@ function isTestOrStoryNode(node: GraphNode): boolean {
   return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
 }
 
+/**
+ * Route files that Next.js ships to the browser whatever folder they are in. App Router:
+ * layout, page, loading, not-found, error, global-error, template and default in an `app`
+ * folder (nextjs.org/docs/app/getting-started/project-structure, "Routing Files"; `route` is
+ * an API endpoint and never a client file). Pages Router: every .js, .jsx, .ts or .tsx file in
+ * a `pages` folder outside `pages/api`
+ * (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts).
+ */
+const APP_ROUTER_ROUTE_FILE_RE =
+  /(^|\/)app\/(?:.*\/)?(?:layout|page|loading|not-found|error|global-error|template|default)\.(?:js|jsx|tsx)$/;
+const PAGES_ROUTER_ROUTE_FILE_RE = /(^|\/)pages\/(?!api\/).*\.(?:js|jsx|ts|tsx)$/;
+
+function isRouteFile(node: GraphNode): boolean {
+  const filePath = node.filePath ?? "";
+  return APP_ROUTER_ROUTE_FILE_RE.test(filePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(filePath);
+}
+
 function isTestOrExampleNode(node: GraphNode): boolean {
   const filePath = node.filePath ?? "";
   return (
@@ -505,7 +522,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-    if (src.directive !== "use_client" || isTestOrStoryNode(src)) continue;
+    if (src.directive !== "use_client" || (isTestOrStoryNode(src) && !isRouteFile(src))) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;

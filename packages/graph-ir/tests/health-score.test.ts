@@ -1863,6 +1863,43 @@ describe("the rule that decides what proves server code", () => {
     expect(prompt).not.toMatch(/\bdirect(ly)? (runtime )?import/);
   });
 
+  it("checks a client route file in a test, story or fixture folder, because a route is shipped", () => {
+    const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const graph = graphWith(
+      [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        codeNode("lib/db.ts"),
+        codeNode("app/stories/page.tsx", client),
+        codeNode("app/test/layout.tsx", client),
+        codeNode("pages/fixtures/index.tsx", client),
+        codeNode("components/button.stories.tsx", client),
+        codeNode("tests/helpers/render.tsx", client),
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        ...[
+          "app/stories/page.tsx",
+          "app/test/layout.tsx",
+          "pages/fixtures/index.tsx",
+          "components/button.stories.tsx",
+          "tests/helpers/render.tsx",
+        ].map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "app/stories/page.tsx",
+      "app/test/layout.tsx",
+      "pages/fixtures/index.tsx",
+    ]);
+  });
+
   it("gives true repair steps for a client file's own database call", () => {
     const graph = graphWith(
       [

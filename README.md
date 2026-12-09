@@ -83,9 +83,15 @@ Replace the example paths after `--changed` with files from your map. Run `node 
 
 ### Large repositories and memory
 
-GitTopo reads every supported code file unless you choose a limit. The GitTopo fix author measured `check` on the audit's 8,457-file checkout of `vercel/ai` at commit `88a4b68`. On a Linux cloud machine with four CPUs, 15.6 GiB of RAM and Node 24.22.3, it took 6.59 seconds and 421 MiB of peak memory.
+GitTopo reads every supported code file unless you choose a limit. On December 9, 2026, GitTopo's maintainers measured the `check` command on `vercel/ai` at commit `88a4b68` and on larger trees made from copies of that checkout. All runs used Node 24.22.3 on Linux cloud machines with four CPUs and 15.6 GiB of RAM.
 
-An independent checker ran `check` on larger trees made from copies of that same checkout, also on Linux with four CPUs, 15.6 GiB of RAM and Node 24.22.3. Reading 169,140 code files took 144 seconds and 2.24 GiB of peak memory. Reading 338,280 took 284 seconds and 3.20 GiB. These are measurements, not limits or guarantees for other repositories.
+| Input | Code files | Time | Peak memory |
+| --- | ---: | ---: | ---: |
+| Original checkout | 8,457 | 6.59 seconds | 421 MiB |
+| 20 copies | 169,140 | 144 seconds | 2.24 GiB |
+| 40 copies | 338,280 | 284 seconds | 3.20 GiB |
+
+These are measurements, not limits or guarantees for other repositories.
 
 If Node runs out of JavaScript heap, it stops and prints a diagnostic containing `JavaScript heap out of memory`. To get a partial map, pass `--max-files N` to the CLI or local tool server, or set the Action's `max-files` input. To keep all files, use a machine with enough free memory and raise [Node's `--max-old-space-size` setting](https://nodejs.org/docs/latest-v22.x/api/cli.html#--max-old-space-sizesize-in-mib) through `NODE_OPTIONS`. Choose a size in MiB that leaves room for the rest of the process and the operating system.
 

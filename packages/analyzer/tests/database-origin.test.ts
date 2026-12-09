@@ -374,6 +374,37 @@ it.each([
   ]);
 });
 
+it("keeps both tables when two helpers that call each other query different tables", async () => {
+  const result = await analyze({
+    "schema.prisma": "model Parcel {\n id String @id\n}\nmodel Account {\n id String @id\n}\n",
+    "use.ts": `${clientImport}
+      function f(db, n) {
+        db.parcel.findMany();
+        if (n) g(db, n - 1);
+      }
+      function g(db, n) {
+        db.account.findFirst();
+        if (n) f(db, n - 1);
+      }
+      f(new PrismaClient(), 2);`,
+  });
+  expect(result.links).toEqual([
+    {
+      source: "file:use.ts",
+      target: "table:account",
+      confidence: "inferred",
+      symbols: ["account.findFirst"],
+    },
+    {
+      source: "file:use.ts",
+      target: "table:parcel",
+      confidence: "inferred",
+      symbols: ["parcel.findMany"],
+    },
+  ]);
+  expect(result.unlinked).toBe(0);
+});
+
 it("keeps a query in each of two helpers that call each other", async () => {
   const result = await analyze({
     "use.ts": `${clientImport}

@@ -558,6 +558,7 @@ describe("External SDK registry and route matcher", () => {
       "/api/users/[id]",
     );
     expect(extractApiRoutePattern("pages/api/webhooks/stripe.ts")).toBe("/api/webhooks/stripe");
+    expect(extractApiRoutePattern("app/route.ts")).toBe("/");
 
     expect(matchApiRouteUrl("/api/checkout", "/api/checkout")).toBe(true);
     expect(matchApiRouteUrl("/api/users/:param", "/api/users/[id]")).toBe(true);

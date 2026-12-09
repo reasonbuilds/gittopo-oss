@@ -117,10 +117,15 @@ function unwrapExpression(expr: Expression): Expression {
   return current;
 }
 
-function extractApiPathFromArg(arg: Expression): string | null {
+interface FetchTarget {
+  path: string;
+  host?: string;
+}
+
+function extractFetchTargetFromArg(arg: Expression): FetchTarget | null {
   const expr = unwrapExpression(arg);
   if (expr.type === "Literal" && typeof expr.value === "string") {
-    return normalizeApiPath(expr.value);
+    return normalizeFetchTarget(expr.value);
   }
   if (expr.type === "TemplateLiteral") {
     const parts: string[] = [];
@@ -131,33 +136,120 @@ function extractApiPathFromArg(arg: Expression): string | null {
         parts.push(":param");
       }
     }
-    return normalizeApiPath(parts.join(""));
+    return normalizeFetchTarget(parts.join(""));
   }
   return null;
 }
 
-function normalizeApiPath(rawUrl: string): string | null {
-  let candidate = rawUrl.trim();
-  if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+function cleanFetchPath(raw: string): string | null {
+  let candidate = raw;
+  const queryIdx = candidate.indexOf("?");
+  if (queryIdx !== -1) candidate = candidate.slice(0, queryIdx);
+  const hashIdx = candidate.indexOf("#");
+  if (hashIdx !== -1) candidate = candidate.slice(0, hashIdx);
+  if (!candidate.startsWith("/")) return null;
+  return candidate.replace(/\/+$/, "") || "/";
+}
+
+/**
+ * A root-relative path is a candidate for a route handler in this repository.
+ * An absolute address keeps its host. The caller links that path only when the
+ * repository names the host as this application's own origin. A path whose
+ * host is an expression, or that does not start at the root, is not a candidate.
+ */
+function normalizeFetchTarget(rawUrl: string): FetchTarget | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("//")) return normalizeFetchTarget(`https:${trimmed}`);
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    const schemeEnd = trimmed.indexOf("://") + 3;
+    const rest = trimmed.slice(schemeEnd);
+    const slash = rest.indexOf("/");
+    const hostAndSuffix = slash === -1 ? rest : rest.slice(0, slash);
+    const hostPart = hostAndSuffix.split("?")[0]?.split("#")[0] ?? "";
+    if (!hostPart || hostPart.includes(":param")) return null;
+    const path = cleanFetchPath(slash === -1 ? "/" : rest.slice(slash));
+    if (!path) return null;
     try {
-      const parsed = new URL(candidate);
-      candidate = parsed.pathname;
+      const host = new URL(`${trimmed.slice(0, schemeEnd)}${hostPart}/`).host.toLowerCase();
+      return { path, host };
     } catch {
       return null;
     }
   }
-  const queryIdx = candidate.indexOf("?");
-  if (queryIdx !== -1) {
-    candidate = candidate.slice(0, queryIdx);
+  if (!trimmed.startsWith("/")) return null;
+  const path = cleanFetchPath(trimmed);
+  return path ? { path } : null;
+}
+
+function isLayoutFile(filePath: string): boolean {
+  return /(?:^|\/)app\/(?:.*\/)?layout\.(?:t|j)sx?$/i.test(filePath);
+}
+
+function isNextConfigFile(filePath: string): boolean {
+  return /(?:^|\/)next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(filePath);
+}
+
+function isConfigExpression(value: unknown): value is Expression {
+  if (!value || typeof value !== "object" || !("type" in value)) return false;
+  const type = (value as { type?: unknown }).type;
+  return (
+    type === "Literal" ||
+    type === "Identifier" ||
+    type === "TemplateLiteral" ||
+    type === "NewExpression" ||
+    type === "ParenthesizedExpression" ||
+    type === "TSAsExpression" ||
+    type === "TSSatisfiesExpression" ||
+    type === "TSNonNullExpression"
+  );
+}
+
+function literalString(expr: Expression, bindings: ReadonlyMap<string, string>): string | null {
+  const node = unwrapExpression(expr);
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "Identifier") return bindings.get(node.name) ?? null;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("");
   }
-  const hashIdx = candidate.indexOf("#");
-  if (hashIdx !== -1) {
-    candidate = candidate.slice(0, hashIdx);
+  if (
+    node.type === "NewExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === "URL"
+  ) {
+    const first = node.arguments[0];
+    const second = node.arguments[1];
+    const firstLit =
+      first && first.type !== "SpreadElement" ? literalString(first, bindings) : null;
+    const secondLit =
+      second && second.type !== "SpreadElement" ? literalString(second, bindings) : null;
+    if (firstLit && /^https?:\/\//i.test(firstLit)) return firstLit;
+    if (firstLit && secondLit && /^https?:\/\//i.test(secondLit)) {
+      try {
+        return new URL(firstLit, secondLit).href;
+      } catch {
+        return null;
+      }
+    }
   }
-  if (!candidate.startsWith("/api/") && candidate !== "/api") {
+  return null;
+}
+
+function httpHost(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.host.toLowerCase();
+  } catch {
     return null;
   }
-  return candidate.replace(/\/+$/, "") || "/api";
+}
+
+function normalizeConfiguredBasePath(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.includes("://")) return undefined;
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || undefined;
 }
 
 function extractStringLiteral(node: Node | null | undefined): string | null {
@@ -250,6 +342,7 @@ interface AstHandlers {
   IfStatement?: (node: Extract<Node, { type: "IfStatement" }>) => void;
   ConditionalExpression?: (node: Extract<Node, { type: "ConditionalExpression" }>) => void;
   LogicalExpression?: (node: Extract<Node, { type: "LogicalExpression" }>) => void;
+  Property?: (node: Extract<Node, { type: "Property" }>) => void;
 }
 
 /**
@@ -1092,6 +1185,9 @@ export function extractModuleInfo(
     membersByObject.set(objectName, set);
   };
   const schemaFactoryRefs: DatabaseRef[] = [];
+  const stringBindings: { name: string; value: string; start: number }[] = [];
+  const originCandidates: Expression[] = [];
+  const basePathCandidates: Expression[] = [];
 
   walkAst(program, {
     JSXElement() {
@@ -1159,11 +1255,12 @@ export function extractModuleInfo(
       if (isFetchCall) {
         const firstArg = call.arguments[0];
         if (firstArg && firstArg.type !== "SpreadElement") {
-          const apiPath = extractApiPathFromArg(firstArg);
-          if (apiPath) {
+          const target = extractFetchTargetFromArg(firstArg);
+          if (target) {
             fetchCalls.push({
-              path: apiPath,
+              path: target.path,
               line: offsetToLine(lineStarts, call.start),
+              ...(target.host ? { host: target.host } : {}),
             });
           }
         }
@@ -1230,7 +1327,25 @@ export function extractModuleInfo(
         }
       }
     },
+    Property(prop) {
+      if (prop.computed || prop.kind === "get" || prop.kind === "set" || !prop.value) return;
+      const key =
+        prop.key.type === "Identifier"
+          ? prop.key.name
+          : prop.key.type === "Literal" && typeof prop.key.value === "string"
+            ? prop.key.value
+            : null;
+      if (!isConfigExpression(prop.value)) return;
+      if (key === "metadataBase" && isLayoutFile(filePath)) originCandidates.push(prop.value);
+      if (key === "basePath" && isNextConfigFile(filePath)) basePathCandidates.push(prop.value);
+    },
     VariableDeclarator(decl) {
+      if (decl.id.type === "Identifier" && decl.init) {
+        const bound = literalString(unwrapExpression(decl.init), new Map());
+        if (bound) {
+          stringBindings.push({ name: decl.id.name, value: bound, start: decl.start });
+        }
+      }
       if (decl.id.type === "ObjectPattern" && decl.init) {
         const source = unwrapExpression(decl.init);
         if (source.type === "Identifier") {
@@ -1334,6 +1449,23 @@ export function extractModuleInfo(
     },
   );
 
+  const bindingsByName = new Map<string, string>();
+  for (const binding of stringBindings.sort((a, b) => a.start - b.start)) {
+    bindingsByName.set(binding.name, binding.value);
+  }
+  const originHosts = [
+    ...new Set(
+      originCandidates
+        .map((candidate) => literalString(candidate, bindingsByName))
+        .map((value) => (value ? httpHost(value) : null))
+        .filter((host): host is string => host !== null),
+    ),
+  ].sort();
+  const configuredBasePath = basePathCandidates
+    .map((candidate) => literalString(candidate, bindingsByName))
+    .map((value) => (value ? normalizeConfiguredBasePath(value) : undefined))
+    .find((value): value is string => value !== undefined);
+
   return {
     filePath,
     loc,
@@ -1360,6 +1492,8 @@ export function extractModuleInfo(
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,
+    ...(originHosts.length > 0 ? { originHosts } : {}),
+    ...(configuredBasePath ? { configuredBasePath } : {}),
     ...(parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}),
   };
 }

@@ -5547,10 +5547,11 @@ function deriveAppAndInnerPath(filePath) {
   };
 }
 function extractApiRoutePattern(filePath) {
-  const appMatch = filePath.match(/(?:^|\/)app\/(.*)\/route\.(?:t|j)sx?$/i);
-  if (appMatch?.[1]) {
-    const segments = appMatch[1].split("/").filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
-    return `/${segments.join("/")}`;
+  const appMatch = filePath.match(/(?:^|\/)app\/(.*\/)?route\.(?:t|j)sx?$/i);
+  if (appMatch) {
+    const segments = (appMatch[1] ?? "").split("/").filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
+    const joined = segments.join("/");
+    return joined ? `/${joined}` : "/";
   }
   const pagesMatch = filePath.match(/(?:^|\/)pages\/(api\/.+)\.(?:t|j)sx?$/i);
   if (pagesMatch?.[1]) {
@@ -7533,10 +7534,10 @@ function unwrapExpression(expr) {
   }
   return current;
 }
-function extractApiPathFromArg(arg) {
+function extractFetchTargetFromArg(arg) {
   const expr = unwrapExpression(arg);
   if (expr.type === "Literal" && typeof expr.value === "string") {
-    return normalizeApiPath(expr.value);
+    return normalizeFetchTarget(expr.value);
   }
   if (expr.type === "TemplateLiteral") {
     const parts = [];
@@ -7547,32 +7548,105 @@ function extractApiPathFromArg(arg) {
         parts.push(":param");
       }
     }
-    return normalizeApiPath(parts.join(""));
+    return normalizeFetchTarget(parts.join(""));
   }
   return null;
 }
-function normalizeApiPath(rawUrl) {
-  let candidate = rawUrl.trim();
-  if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+function cleanFetchPath(raw) {
+  let candidate = raw;
+  const queryIdx = candidate.indexOf("?");
+  if (queryIdx !== -1)
+    candidate = candidate.slice(0, queryIdx);
+  const hashIdx = candidate.indexOf("#");
+  if (hashIdx !== -1)
+    candidate = candidate.slice(0, hashIdx);
+  if (!candidate.startsWith("/"))
+    return null;
+  return candidate.replace(/\/+$/, "") || "/";
+}
+function normalizeFetchTarget(rawUrl) {
+  const trimmed = rawUrl.trim();
+  if (!trimmed)
+    return null;
+  if (trimmed.startsWith("//"))
+    return normalizeFetchTarget(`https:${trimmed}`);
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    const schemeEnd = trimmed.indexOf("://") + 3;
+    const rest = trimmed.slice(schemeEnd);
+    const slash = rest.indexOf("/");
+    const hostAndSuffix = slash === -1 ? rest : rest.slice(0, slash);
+    const hostPart = hostAndSuffix.split("?")[0]?.split("#")[0] ?? "";
+    if (!hostPart || hostPart.includes(":param"))
+      return null;
+    const path11 = cleanFetchPath(slash === -1 ? "/" : rest.slice(slash));
+    if (!path11)
+      return null;
     try {
-      const parsed = new URL(candidate);
-      candidate = parsed.pathname;
+      const host = new URL(`${trimmed.slice(0, schemeEnd)}${hostPart}/`).host.toLowerCase();
+      return { path: path11, host };
     } catch {
       return null;
     }
   }
-  const queryIdx = candidate.indexOf("?");
-  if (queryIdx !== -1) {
-    candidate = candidate.slice(0, queryIdx);
+  if (!trimmed.startsWith("/"))
+    return null;
+  const path10 = cleanFetchPath(trimmed);
+  return path10 ? { path: path10 } : null;
+}
+function isLayoutFile(filePath) {
+  return /(?:^|\/)app\/(?:.*\/)?layout\.(?:t|j)sx?$/i.test(filePath);
+}
+function isNextConfigFile(filePath) {
+  return /(?:^|\/)next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(filePath);
+}
+function isConfigExpression(value) {
+  if (!value || typeof value !== "object" || !("type" in value))
+    return false;
+  const type = value.type;
+  return type === "Literal" || type === "Identifier" || type === "TemplateLiteral" || type === "NewExpression" || type === "ParenthesizedExpression" || type === "TSAsExpression" || type === "TSSatisfiesExpression" || type === "TSNonNullExpression";
+}
+function literalString(expr, bindings) {
+  const node = unwrapExpression(expr);
+  if (node.type === "Literal" && typeof node.value === "string")
+    return node.value;
+  if (node.type === "Identifier")
+    return bindings.get(node.name) ?? null;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("");
   }
-  const hashIdx = candidate.indexOf("#");
-  if (hashIdx !== -1) {
-    candidate = candidate.slice(0, hashIdx);
+  if (node.type === "NewExpression" && node.callee.type === "Identifier" && node.callee.name === "URL") {
+    const first = node.arguments[0];
+    const second = node.arguments[1];
+    const firstLit = first && first.type !== "SpreadElement" ? literalString(first, bindings) : null;
+    const secondLit = second && second.type !== "SpreadElement" ? literalString(second, bindings) : null;
+    if (firstLit && /^https?:\/\//i.test(firstLit))
+      return firstLit;
+    if (firstLit && secondLit && /^https?:\/\//i.test(secondLit)) {
+      try {
+        return new URL(firstLit, secondLit).href;
+      } catch {
+        return null;
+      }
+    }
   }
-  if (!candidate.startsWith("/api/") && candidate !== "/api") {
+  return null;
+}
+function httpHost(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:")
+      return null;
+    return url.host.toLowerCase();
+  } catch {
     return null;
   }
-  return candidate.replace(/\/+$/, "") || "/api";
+}
+function normalizeConfiguredBasePath(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.includes("://"))
+    return void 0;
+  const stripped = trimmed.replace(/\/+$/, "");
+  return stripped || void 0;
 }
 function extractStringLiteral(node) {
   if (!node)
@@ -8285,6 +8359,9 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     membersByObject.set(objectName, set);
   };
   const schemaFactoryRefs = [];
+  const stringBindings = [];
+  const originCandidates = [];
+  const basePathCandidates = [];
   walkAst(program, {
     JSXElement() {
       hasJsx = true;
@@ -8322,11 +8399,12 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       if (isFetchCall) {
         const firstArg = call.arguments[0];
         if (firstArg && firstArg.type !== "SpreadElement") {
-          const apiPath = extractApiPathFromArg(firstArg);
-          if (apiPath) {
+          const target = extractFetchTargetFromArg(firstArg);
+          if (target) {
             fetchCalls.push({
-              path: apiPath,
-              line: offsetToLine(lineStarts, call.start)
+              path: target.path,
+              line: offsetToLine(lineStarts, call.start),
+              ...target.host ? { host: target.host } : {}
             });
           }
         }
@@ -8386,7 +8464,24 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
         }
       }
     },
+    Property(prop) {
+      if (prop.computed || prop.kind === "get" || prop.kind === "set" || !prop.value)
+        return;
+      const key = prop.key.type === "Identifier" ? prop.key.name : prop.key.type === "Literal" && typeof prop.key.value === "string" ? prop.key.value : null;
+      if (!isConfigExpression(prop.value))
+        return;
+      if (key === "metadataBase" && isLayoutFile(filePath))
+        originCandidates.push(prop.value);
+      if (key === "basePath" && isNextConfigFile(filePath))
+        basePathCandidates.push(prop.value);
+    },
     VariableDeclarator(decl) {
+      if (decl.id.type === "Identifier" && decl.init) {
+        const bound = literalString(unwrapExpression(decl.init), /* @__PURE__ */ new Map());
+        if (bound) {
+          stringBindings.push({ name: decl.id.name, value: bound, start: decl.start });
+        }
+      }
       if (decl.id.type === "ObjectPattern" && decl.init) {
         const source = unwrapExpression(decl.init);
         if (source.type === "Identifier") {
@@ -8481,6 +8576,14 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
       }
     ] : [];
   });
+  const bindingsByName = /* @__PURE__ */ new Map();
+  for (const binding of stringBindings.sort((a, b) => a.start - b.start)) {
+    bindingsByName.set(binding.name, binding.value);
+  }
+  const originHosts = [
+    ...new Set(originCandidates.map((candidate) => literalString(candidate, bindingsByName)).map((value) => value ? httpHost(value) : null).filter((host) => host !== null))
+  ].sort();
+  const configuredBasePath = basePathCandidates.map((candidate) => literalString(candidate, bindingsByName)).map((value) => value ? normalizeConfiguredBasePath(value) : void 0).find((value) => value !== void 0);
   return {
     filePath,
     loc,
@@ -8507,6 +8610,8 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,
+    ...originHosts.length > 0 ? { originHosts } : {},
+    ...configuredBasePath ? { configuredBasePath } : {},
     ...parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}
   };
 }
@@ -10429,12 +10534,70 @@ function compareSqlMigrationOrder(a, b) {
   return 0;
 }
 var LIVE_SECRET_GUARD = /\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+function maskSecretDisplayName(symbol) {
+  const masked = symbol.replace(/(?:\b(?:sk_live_|rk_live_|gh[pousr]_|github_pat_|AIza[0-9A-Za-z_-]{20}|AKIA[0-9A-Z]{16})[A-Za-z0-9_+/=-]*)|-----BEGIN [A-Z ]*PRIVATE KEY-----/g, "[redacted]");
+  const cleaned = masked.trim();
+  return cleaned.length > 0 ? cleaned : "[redacted]";
+}
+function directoryOf(filePath) {
+  const slash = filePath.lastIndexOf("/");
+  return slash === -1 ? "" : filePath.slice(0, slash);
+}
+function nearestBasePath(routeFile, configs) {
+  let dir = directoryOf(routeFile);
+  for (; ; ) {
+    const found = configs.get(dir);
+    if (found !== void 0)
+      return found;
+    if (dir === "")
+      return void 0;
+    const slash = dir.lastIndexOf("/");
+    dir = slash === -1 ? "" : dir.slice(0, slash);
+  }
+}
+function withBasePath(basePath, pattern) {
+  if (!basePath)
+    return pattern;
+  const rest = pattern === "/" ? "" : pattern;
+  return `${basePath}${rest}`;
+}
+function rootLayoutProject(layoutFile) {
+  const src = layoutFile.match(/^(?:(.+)\/)?src\/app\/layout\.(?:t|j)sx?$/i);
+  if (src)
+    return src[1] ?? "";
+  const root = layoutFile.match(/^(?:(.+)\/)?app\/layout\.(?:t|j)sx?$/i);
+  if (root)
+    return root[1] ?? "";
+  return null;
+}
+function routeCoveredByLayout(routeFile, layoutFile) {
+  const project = rootLayoutProject(layoutFile);
+  if (project !== null) {
+    if (project === "") {
+      return !routeFile.startsWith("apps/") && !routeFile.startsWith("packages/");
+    }
+    return routeFile === project || routeFile.startsWith(`${project}/`);
+  }
+  const dir = directoryOf(layoutFile);
+  const routeDir = directoryOf(routeFile);
+  return routeDir === dir || routeDir.startsWith(`${dir}/`);
+}
+function routeClaimsHost(routeFile, host, layouts) {
+  for (const layout of layouts) {
+    if (!routeCoveredByLayout(routeFile, layout.filePath))
+      continue;
+    if (layout.hosts.has(host))
+      return true;
+  }
+  return false;
+}
 function addEdge(edges, params) {
   if (params.source === params.target)
     return;
-  const cleanSymbol = params.symbol.trim();
-  if (!cleanSymbol || LIVE_SECRET_GUARD.test(cleanSymbol))
+  const rawSymbol = params.symbol.trim();
+  if (!rawSymbol)
     return;
+  const cleanSymbol = maskSecretDisplayName(rawSymbol);
   const id = `${params.source}->${params.target}:${params.kind}`;
   const existing = edges.get(id);
   if (existing) {
@@ -10662,9 +10825,15 @@ async function analyzeRepositoryWithCoverage(options) {
       serverActionFileSet.add(filePath);
     }
     if (classification.kind === "api_route" && classification.apiRoutePattern) {
-      apiRoutes.push({ nodeId, pattern: classification.apiRoutePattern });
+      apiRoutes.push({
+        nodeId,
+        pattern: classification.apiRoutePattern,
+        filePath
+      });
     }
-    const exportedSymbols = mod.allExportedSymbols.filter((s) => s.length > 0 && !LIVE_SECRET_GUARD.test(s));
+    const exportedSymbols = [
+      ...new Set(mod.allExportedSymbols.filter((s) => s.length > 0).map((s) => maskSecretDisplayName(s)))
+    ].sort();
     const node = {
       id: nodeId,
       label: classification.label,
@@ -10719,6 +10888,16 @@ async function analyzeRepositoryWithCoverage(options) {
       });
     }
   };
+  const basePaths = /* @__PURE__ */ new Map();
+  const layoutHosts = [];
+  for (const [configPath, configMod] of modules) {
+    if (configMod.configuredBasePath) {
+      basePaths.set(directoryOf(configPath), configMod.configuredBasePath);
+    }
+    if (configMod.originHosts && configMod.originHosts.length > 0) {
+      layoutHosts.push({ filePath: configPath, hosts: new Set(configMod.originHosts) });
+    }
+  }
   const databaseOrigins = new DatabaseOrigins(modules, moduleResolver, generatedEntries);
   databaseOrigins.connectImportedCalls();
   let unlinkedDatabaseCalls = 0;
@@ -10753,22 +10932,18 @@ async function analyzeRepositoryWithCoverage(options) {
         possible.add(call.start);
       if (table) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
-        if (!LIVE_SECRET_GUARD.test(symbol)) {
-          linked.add(call.start);
-          addEdge(edges, {
-            source: sourceNodeId,
-            target: table,
-            kind: "db_query",
-            confidence: origin?.conditional ? "inferred" : "deterministic",
-            symbol,
-            line: call.line
-          });
-        }
+        linked.add(call.start);
+        addEdge(edges, {
+          source: sourceNodeId,
+          target: table,
+          kind: "db_query",
+          confidence: origin?.conditional ? "inferred" : "deterministic",
+          symbol,
+          line: call.line
+        });
       }
       for (const relationalTable of relationalTables) {
         const symbol = call.operation ? `${model}.${call.operation}` : model;
-        if (LIVE_SECRET_GUARD.test(symbol))
-          continue;
         linked.add(call.start);
         addEdge(edges, {
           source: sourceNodeId,
@@ -11005,7 +11180,11 @@ async function analyzeRepositoryWithCoverage(options) {
     }
     for (const fetchCall of mod.fetchCalls) {
       for (const apiRoute of apiRoutes) {
-        if (matchApiRouteUrl(fetchCall.path, apiRoute.pattern)) {
+        if (fetchCall.host && !routeClaimsHost(apiRoute.filePath, fetchCall.host, layoutHosts)) {
+          continue;
+        }
+        const pattern = withBasePath(nearestBasePath(apiRoute.filePath, basePaths), apiRoute.pattern);
+        if (matchApiRouteUrl(fetchCall.path, pattern)) {
           addEdge(edges, {
             source: sourceNodeId,
             target: apiRoute.nodeId,

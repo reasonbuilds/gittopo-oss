@@ -61,6 +61,11 @@ export interface ParsedStarExport {
 export interface ParsedFetchCall {
   path: string;
   line: number;
+  /**
+   * Set when the call used an absolute http(s) address. Absent for a path that
+   * starts at the site root. The host is not treated as this app's own host here.
+   */
+  host?: string;
 }
 
 export interface ParsedPrismaCall {
@@ -146,6 +151,16 @@ export interface ParsedModule {
   }[];
   drizzleTables: ParsedDrizzleTable[];
   schemaFactoryRefs: DatabaseRef[];
+  /**
+   * Hosts a layout file names as this application's own origin, from a literal
+   * `metadataBase` value. Absent unless this file is a layout that sets one.
+   */
+  originHosts?: string[];
+  /**
+   * Path prefix from a literal `basePath` in a next.config file. Absent for every
+   * other file, and when the value is not a literal path.
+   */
+  configuredBasePath?: string;
   /** Number of syntax errors; the file was then read only as far as the parser could recover. */
   parseErrors?: number;
 }

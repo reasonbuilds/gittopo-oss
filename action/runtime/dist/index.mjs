@@ -5,14 +5,8 @@ var __export = (target, all) => {
 };
 
 // src/main.ts
-import path8 from "node:path";
+import path9 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-
-// src/pr-risk.ts
-import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
-import os from "node:os";
-import path6 from "node:path";
 
 // ../packages/graph-ir/dist/cycles.js
 var SOURCE_IMPORT_KINDS = [
@@ -748,8 +742,8 @@ function getErrorMap() {
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path9, errorMaps, issueData } = params;
-  const fullPath = [...path9, ...issueData.path || []];
+  const { data, path: path10, errorMaps, issueData } = params;
+  const fullPath = [...path10, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -865,11 +859,11 @@ var errorUtil;
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path9, key) {
+  constructor(parent, value, path10, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path9;
+    this._path = path10;
     this._key = key;
   }
   get path() {
@@ -4517,30 +4511,30 @@ var GraphIRValidationError = class extends Error {
     this.name = "GraphIRValidationError";
   }
 };
-function assertZeroSourceCodeEgress(payload, path9 = "$") {
+function assertZeroSourceCodeEgress(payload, path10 = "$") {
   if (payload === null || payload === void 0) {
     return;
   }
   if (typeof payload === "string") {
     for (const pattern of SECRET_VALUE_PATTERNS) {
       if (pattern.regex.test(payload)) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path9}: detected secret pattern (${pattern.name})`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path10}: detected secret pattern (${pattern.name})`);
       }
     }
     return;
   }
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
-      assertZeroSourceCodeEgress(payload[i], `${path9}[${i}]`);
+      assertZeroSourceCodeEgress(payload[i], `${path10}[${i}]`);
     }
     return;
   }
   if (typeof payload === "object") {
     for (const [key, value] of Object.entries(payload)) {
       if (FORBIDDEN_EGRESS_KEYS.has(key.toLowerCase())) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path9}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path10}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
       }
-      assertZeroSourceCodeEgress(value, `${path9}.${key}`);
+      assertZeroSourceCodeEgress(value, `${path10}.${key}`);
     }
   }
 }
@@ -7625,7 +7619,101 @@ async function analyzeRepository(options) {
   return parseGraphIR(ir);
 }
 
+// ../packages/analyzer/dist/git-meta.js
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path6 from "node:path";
+function git(cwd, ...args) {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trimEnd();
+  } catch {
+    return void 0;
+  }
+}
+function parseRemote(address) {
+  let url;
+  try {
+    const scp = !address.includes("://") && address.match(/^(?:[^@/:\s]+@)?([^/:\s]+):(.+)$/);
+    if (/^[a-z]:[/\\]/i.test(address))
+      return;
+    url = new URL(scp ? `ssh://${scp[1]}/${scp[2]}` : address);
+  } catch {
+    return;
+  }
+  if (!["ssh:", "git:", "https:", "http:"].includes(url.protocol))
+    return;
+  const segments = url.pathname.split("/").filter(Boolean);
+  const name = segments.pop()?.replace(/\.git$/, "");
+  if (url.hostname === "dev.azure.com" && segments.at(-1) === "_git")
+    segments.pop();
+  if (name && segments.length)
+    return { owner: segments.join("/"), name, remoteHost: url.hostname.toLowerCase() };
+}
+function eventFacts(env, slug) {
+  if (!env.GITHUB_EVENT_PATH || env.GITHUB_REPOSITORY?.toLowerCase() !== slug.toLowerCase())
+    return;
+  try {
+    const { repository } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    if (repository?.full_name?.toLowerCase() !== slug.toLowerCase())
+      return;
+    return {
+      defaultBranch: typeof repository.default_branch === "string" ? repository.default_branch.trim() : void 0,
+      publicGitHub: typeof repository.visibility === "string" ? repository.visibility === "public" : void 0
+    };
+  } catch {
+    return;
+  }
+}
+function gitHubHost(env) {
+  try {
+    return new URL(env.GITHUB_SERVER_URL ?? "https://github.com").hostname.toLowerCase();
+  } catch {
+    return void 0;
+  }
+}
+function detectRepoMetadata(targetDir, env = process.env) {
+  const cwd = path6.resolve(targetDir);
+  const local = { owner: "local", name: path6.basename(cwd) || "repo", commitSha: "0000000" };
+  if (git(cwd, "rev-parse", "--show-prefix") !== "")
+    return local;
+  const commitSha = git(cwd, "rev-parse", "--verify", "HEAD") || local.commitSha;
+  const origin = git(cwd, "config", "--get", "remote.origin.url");
+  const remote = parseRemote(origin ?? "");
+  const head = origin && git(cwd, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD");
+  const prefix = "refs/remotes/origin/";
+  const event = remote && remote.remoteHost === gitHubHost(env) ? eventFacts(env, `${remote.owner}/${remote.name}`) : void 0;
+  const defaultBranch = event?.defaultBranch || (head?.startsWith(prefix) ? head.slice(prefix.length) : void 0);
+  return {
+    ...local,
+    ...remote,
+    commitSha,
+    ...defaultBranch ? { defaultBranch } : {},
+    ...remote?.remoteHost === "github.com" && event?.publicGitHub !== void 0 ? { publicGitHub: event.publicGitHub } : {}
+  };
+}
+function detectActionDefaultBranch(cwd, env) {
+  const slug = env.GITHUB_REPOSITORY;
+  if (!slug)
+    return void 0;
+  const fromEvent = eventFacts(env, slug)?.defaultBranch;
+  if (fromEvent)
+    return fromEvent;
+  const root = git(cwd, "rev-parse", "--show-toplevel");
+  if (!root)
+    return void 0;
+  const meta = detectRepoMetadata(root, env);
+  return meta.remoteHost && meta.remoteHost === gitHubHost(env) && `${meta.owner}/${meta.name}`.toLowerCase() === slug.toLowerCase() ? meta.defaultBranch : void 0;
+}
+
 // src/pr-risk.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { mkdir, mkdtemp, readFile as readFile3, rm } from "node:fs/promises";
+import os from "node:os";
+import path7 from "node:path";
 function changedFileRisk(ir, changedFiles) {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes.filter(
@@ -7633,8 +7721,8 @@ function changedFileRisk(ir, changedFiles) {
   ).map((n) => n.id);
   return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }).riskLevel : void 0;
 }
-function git(cwd, args, env) {
-  return execFileSync("git", args, {
+function git2(cwd, args, env) {
+  return execFileSync2("git", args, {
     cwd,
     encoding: "utf8",
     maxBuffer: Number.POSITIVE_INFINITY,
@@ -7649,7 +7737,7 @@ function git(cwd, args, env) {
   });
 }
 function changes(cwd, base, head) {
-  const fields = git(cwd, [
+  const fields = git2(cwd, [
     "diff",
     "--raw",
     "-z",
@@ -7678,15 +7766,15 @@ function changes(cwd, base, head) {
 }
 async function scoreAncestor(options, base, removed, files) {
   const cwd = options.workingDirectory;
-  const root = git(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
-  const prefix = git(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
-  const tmp = await mkdtemp(path6.join(os.tmpdir(), "gittopo-base-"));
-  const snapshot = path6.join(tmp, "snapshot");
-  const env = { GIT_INDEX_FILE: path6.join(tmp, "index") };
+  const root = git2(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
+  const prefix = git2(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
+  const tmp = await mkdtemp(path7.join(os.tmpdir(), "gittopo-base-"));
+  const snapshot = path7.join(tmp, "snapshot");
+  const env = { GIT_INDEX_FILE: path7.join(tmp, "index") };
   try {
     await mkdir(snapshot);
-    git(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
-    git(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path6.sep, "/")}/`], env);
+    git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
+    git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path7.sep, "/")}/`], env);
     const graph = await analyzeRepository({
       rootDir: snapshot,
       owner: options.owner,
@@ -7718,8 +7806,8 @@ async function readPullRequestChanges(eventPath, options) {
   const cwd = options.workingDirectory;
   let checkout;
   try {
-    git(cwd, ["rev-parse", "--show-toplevel"]);
-    checkout = git(cwd, ["rev-parse", "--verify", "HEAD"]).trim();
+    git2(cwd, ["rev-parse", "--show-toplevel"]);
+    checkout = git2(cwd, ["rev-parse", "--verify", "HEAD"]).trim();
   } catch {
     return {
       warning: "Pull request risk is unknown because the working directory is not a Git checkout. Use actions/checkout and set working-directory to a folder inside that checkout.",
@@ -7727,7 +7815,7 @@ async function readPullRequestChanges(eventPath, options) {
     };
   }
   if (!checkout.startsWith(head.toLowerCase())) {
-    const header = git(cwd, ["cat-file", "-p", checkout]).split("\n\n", 1)[0] ?? "";
+    const header = git2(cwd, ["cat-file", "-p", checkout]).split("\n\n", 1)[0] ?? "";
     const parents = [...header.matchAll(/^parent ([a-f\d]+)$/gm)].map((match) => match[1]);
     if (checkout !== options.commitSha.toLowerCase() || parents.length !== 2 || !parents[0]?.startsWith(base.toLowerCase()) || !parents[1]?.startsWith(head.toLowerCase())) {
       return {
@@ -7739,7 +7827,7 @@ async function readPullRequestChanges(eventPath, options) {
   const uploadGuard = checkout === options.commitSha.toLowerCase() ? {} : { skipUpload: true };
   let ancestor;
   try {
-    ancestor = git(cwd, ["merge-base", base, head]).trim();
+    ancestor = git2(cwd, ["merge-base", base, head]).trim();
   } catch {
     let detail;
     try {
@@ -7763,7 +7851,7 @@ async function readPullRequestChanges(eventPath, options) {
 
 // src/runner.ts
 import { appendFile, mkdir as mkdir2, writeFile } from "node:fs/promises";
-import path7 from "node:path";
+import path8 from "node:path";
 import { gzipSync } from "node:zlib";
 
 // src/response.ts
@@ -8085,7 +8173,7 @@ async function runZeroTrustAction(options) {
   const dryRun = options.dryRun ?? false;
   const failOnCycles = options.failOnCycles ?? false;
   const analyzed = await analyzeRepository({
-    rootDir: path7.resolve(options.workingDirectory),
+    rootDir: path8.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
     commitSha: options.commitSha,
@@ -8101,8 +8189,8 @@ async function runZeroTrustAction(options) {
   const riskWarning = options.pullRequest && "warning" in options.pullRequest ? options.pullRequest.warning : riskLevel !== "unknown" ? void 0 : !options.pullRequest && !options.changedFiles ? "Risk is unknown because there is no pull request change list. Run on the pull_request event to score changes." : "Risk is unknown because none of the changed files matched the map.";
   let writtenOutFile;
   if (options.outFile && options.outFile.trim().length > 0) {
-    const resolvedOut = path7.resolve(options.outFile.trim());
-    await mkdir2(path7.dirname(resolvedOut), { recursive: true });
+    const resolvedOut = path8.resolve(options.outFile.trim());
+    await mkdir2(path8.dirname(resolvedOut), { recursive: true });
     if (resolvedOut.endsWith(".gz")) {
       await writeFile(resolvedOut, prepared.gzipped);
     } else {
@@ -8219,13 +8307,13 @@ function readActionOptionsFromEnv(env) {
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
-  const name = slugName?.trim() || path8.basename(path8.resolve(workingDirectory)) || "repo";
+  const name = slugName?.trim() || path9.basename(path9.resolve(workingDirectory)) || "repo";
   const rawSha = env.GITHUB_SHA?.trim() ?? "";
   const commitSha = rawSha.length >= 7 ? rawSha : "0000000";
   const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
   const oidcRequestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
   const ref = env.GITHUB_REF?.trim();
-  const defaultBranch = env.GITHUB_REF_NAME?.trim();
+  const defaultBranch = detectActionDefaultBranch(workingDirectory, env);
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY?.trim();
   const githubOutputPath = env.GITHUB_OUTPUT?.trim();
   return {
@@ -8264,7 +8352,7 @@ async function runMain(env = process.env, fetchImpl) {
     ...fetchImpl ? { fetchImpl } : {}
   });
 }
-var isEntrypoint = process.argv[1] !== void 0 && path8.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var isEntrypoint = process.argv[1] !== void 0 && path9.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 function annotate(level, message) {
   const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
   process.stderr.write(`::${level}::${escaped}

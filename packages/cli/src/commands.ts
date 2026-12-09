@@ -121,7 +121,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
     owner,
     name,
     commitSha,
-    defaultBranch,
+    ...(defaultBranch ? { defaultBranch } : {}),
     redact,
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
@@ -352,7 +352,7 @@ export async function runCheckCommand(args: string[], io: CliIO = DEFAULT_IO): P
     owner: detected.owner,
     name: detected.name,
     commitSha: detected.commitSha,
-    defaultBranch: detected.defaultBranch,
+    ...(detected.defaultBranch ? { defaultBranch: detected.defaultBranch } : {}),
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
   const elapsedMs = Date.now() - startedAt;
@@ -461,7 +461,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
     owner: detected.owner,
     name: detected.name,
     commitSha: detected.commitSha,
-    defaultBranch: detected.defaultBranch,
+    ...(detected.defaultBranch ? { defaultBranch: detected.defaultBranch } : {}),
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
   const elapsedMs = Date.now() - startedAt;
@@ -586,7 +586,7 @@ export async function runContextCommand(args: string[], io: CliIO = DEFAULT_IO):
     owner: detected.owner,
     name: detected.name,
     commitSha: detected.commitSha,
-    defaultBranch: detected.defaultBranch,
+    ...(detected.defaultBranch ? { defaultBranch: detected.defaultBranch } : {}),
     ...(maxFiles !== undefined ? { maxFiles } : {}),
   });
 

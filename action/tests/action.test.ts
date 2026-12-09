@@ -42,6 +42,47 @@ afterEach(async () => {
 });
 
 describe("@gittopo/action", () => {
+  it("uses origin's recorded default only for a matching Action checkout", async () => {
+    const dir = await makeTempDir();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
+    git("init", "-q", "-b", "feature/x");
+    git("remote", "add", "origin", "git@github.com:owner/repo.git");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/releases/stable");
+    const env = {
+      INPUT_WORKING_DIRECTORY: dir,
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_REF_NAME: "feature/x",
+    };
+    expect(readActionOptionsFromEnv(env).defaultBranch).toBe("releases/stable");
+    expect(readActionOptionsFromEnv({ ...env, GITHUB_REPOSITORY: "fork/repo" })).not.toHaveProperty(
+      "defaultBranch",
+    );
+  });
+
+  it("records the event repository's default, not the pull request or its target", async () => {
+    const dir = await makeTempDir();
+    const eventPath = path.join(dir, "event.json");
+    const env = {
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_REF_NAME: "7/merge",
+      GITHUB_BASE_REF: "maintenance",
+      GITHUB_EVENT_PATH: eventPath,
+      INPUT_WORKING_DIRECTORY: dir,
+    };
+    await writeFile(
+      eventPath,
+      JSON.stringify({ repository: { full_name: "owner/repo", default_branch: "stable" } }),
+    );
+    expect(readActionOptionsFromEnv(env).defaultBranch).toBe("stable");
+    await writeFile(
+      eventPath,
+      JSON.stringify({ repository: { full_name: "fork/repo", default_branch: "other" } }),
+    );
+    expect(readActionOptionsFromEnv(env)).not.toHaveProperty("defaultBranch");
+    await rm(eventPath);
+    expect(readActionOptionsFromEnv(env)).not.toHaveProperty("defaultBranch");
+  });
+
   it("enforces zero-source-code egress and hard-fails on forbidden keys or leaked secrets", () => {
     expect(() =>
       prepareUploadPayload({

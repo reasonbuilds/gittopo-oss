@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -77,6 +77,34 @@ function expectInitializeReply(stdout: string): void {
 }
 
 describe("gittopo-mcp built file", () => {
+  it("does not link a local folder or label it with the parent repository", async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), "gittopo-repo-"));
+    tempDirs.push(parent);
+    const folder = path.join(parent, "app");
+    await mkdir(folder);
+    await writeFile(path.join(folder, "index.ts"), "export const greeting = 'hi';");
+    execFileSync("git", ["init", "-q"], { cwd: parent });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:owner/repo.git"], {
+      cwd: parent,
+    });
+    const request = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "get_architecture_overview", arguments: {} },
+    };
+    const { stdout, code } = await run(
+      process.execPath,
+      [DIST_BIN, "--dir", folder],
+      `${JSON.stringify(request)}\n`,
+    );
+    expect(code).toBe(0);
+    const answer = JSON.parse(JSON.parse(stdout).result.content[0].text);
+    expect(answer.repo).toEqual({ owner: "local", name: "app", commitSha: "0000000" });
+    expect(answer.stats.totalFiles).toBe(1);
+    expect(answer).not.toHaveProperty("canvasUrl");
+  });
+
   it("answers an initialize request when started through a symbolic link", async () => {
     const link = await makeLink();
     const result = await run(process.execPath, [link, "--dir", FIXTURE_DIR], INITIALIZE_REQUEST);

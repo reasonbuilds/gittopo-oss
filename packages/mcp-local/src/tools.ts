@@ -24,6 +24,7 @@ export const MAX_TOOL_OUTPUT_CHARS = 7600;
 export interface ToolContext {
   ir: GraphIR;
   baseUrl?: string;
+  publicGitHub?: boolean;
 }
 
 export const GetArchitectureOverviewInputSchema = z.object({
@@ -83,7 +84,7 @@ export interface ArchitectureOverviewResult {
   }>;
   utilityCount: number;
   hiddenNodeCount: number;
-  canvasUrl: string;
+  canvasUrl?: string;
 }
 
 export interface BlastRadiusHopEntry {
@@ -121,7 +122,7 @@ export interface BlastRadiusToolResult {
   impactedExternals: Array<{ id: string; label: string; hops: number }>;
   crossedDomains: Array<{ id: string; label: string }>;
   hopBreakdown: Record<string, BlastRadiusHopEntry[]>;
-  canvasUrl: string;
+  canvasUrl?: string;
 }
 
 export interface TracePathHop {
@@ -152,7 +153,7 @@ export interface TracePathResult {
   hopCount: number | null;
   hops: TracePathHop[];
   reason?: string;
-  canvasUrl: string;
+  canvasUrl?: string;
 }
 
 export interface PrArchitectureDiffToolResult {
@@ -178,8 +179,8 @@ export interface PrArchitectureDiffToolResult {
     externals: string[];
     crossedDomains: string[];
   };
-  prUrl: string;
-  canvasUrl: string;
+  prUrl?: string;
+  canvasUrl?: string;
 }
 
 export interface ClientToServerLeak {
@@ -210,7 +211,7 @@ export interface BoundaryHealthResult {
   clientToServerLeakCount: number;
   clientToServerLeaks: ClientToServerLeak[];
   topCoupledNodes: CoupledNodeMetric[];
-  canvasUrl: string;
+  canvasUrl?: string;
 }
 
 const NODE_RESOLUTION_PRIORITY: Record<NodeKind, number> = {
@@ -235,9 +236,18 @@ function normalizeBaseUrl(baseUrl?: string): string {
   return (baseUrl ?? DEFAULT_GITTOPO_BASE_URL).replace(/\/+$/, "");
 }
 
-function buildRepoBaseUrl(ir: GraphIR, baseUrl?: string): string {
-  const root = normalizeBaseUrl(baseUrl);
-  return `${root}/${encodeURIComponent(ir.repo.owner)}/${encodeURIComponent(ir.repo.name)}`;
+function mapLinks(ctx: ToolContext, canvasPath: string, prPath?: string) {
+  const { owner, name } = ctx.ir.repo;
+  if (
+    !ctx.publicGitHub ||
+    !/^[a-z0-9-]+$/i.test(owner) ||
+    !/^[a-z0-9_.-]+$/i.test(name) ||
+    name === "." ||
+    name === ".."
+  )
+    return {};
+  const root = `${normalizeBaseUrl(ctx.baseUrl)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+  return { canvasUrl: root + canvasPath, ...(prPath ? { prUrl: root + prPath } : {}) };
 }
 
 function normalizePathQuery(raw: string): string {
@@ -355,7 +365,6 @@ export function getArchitectureOverview(
 ): ArchitectureOverviewResult {
   const input = GetArchitectureOverviewInputSchema.parse(rawInput);
   const requestedZoom = input.zoom_level ?? "L1";
-  const repoUrl = buildRepoBaseUrl(ctx.ir, ctx.baseUrl);
 
   const focusDomainId = input.domain
     ? (resolveDomainId(ctx.ir, input.domain) ??
@@ -412,9 +421,9 @@ export function getArchitectureOverview(
         }))
     : undefined;
 
-  const canvasUrl = focusDomainId
-    ? `${repoUrl}?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
-    : `${repoUrl}?zoom=${requestedZoom}`;
+  const canvasPath = focusDomainId
+    ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
+    : `?zoom=${requestedZoom}`;
 
   return {
     repo: {
@@ -432,7 +441,7 @@ export function getArchitectureOverview(
     topSuperEdges,
     utilityCount: projected.utilityDock.length,
     hiddenNodeCount: projected.hiddenNodeCount,
-    canvasUrl,
+    ...mapLinks(ctx, canvasPath),
   };
 }
 
@@ -493,8 +502,7 @@ export function getBlastRadius(
   const primaryFocusId = blast.changedNodeIds[0] ?? input.targets[0] ?? "";
   const primaryFocusNode = nodeMap.get(primaryFocusId);
   const focusParam = primaryFocusNode?.filePath ?? primaryFocusId;
-  const repoUrl = buildRepoBaseUrl(ctx.ir, ctx.baseUrl);
-  const canvasUrl = `${repoUrl}?focus=${encodeURIComponent(focusParam)}&hops=${maxHops}`;
+  const canvasPath = `?focus=${encodeURIComponent(focusParam)}&hops=${maxHops}`;
 
   return {
     repo: {
@@ -549,7 +557,7 @@ export function getBlastRadius(
       label: domainMap.get(id) ?? id,
     })),
     hopBreakdown,
-    canvasUrl,
+    ...mapLinks(ctx, canvasPath),
   };
 }
 
@@ -566,12 +574,11 @@ function toEndpoint(query: string, node: GraphNode): TracePathEndpoint {
 export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePathResult {
   const input = TracePathInputSchema.parse(rawInput);
   const maxDepth = input.max_depth ?? 8;
-  const repoUrl = buildRepoBaseUrl(ctx.ir, ctx.baseUrl);
 
   const fromNode = resolvePrimaryNode(ctx.ir, input.from);
   const toNode = resolvePrimaryNode(ctx.ir, input.to);
 
-  const canvasUrl = `${repoUrl}?traceFrom=${encodeURIComponent(fromNode?.filePath ?? fromNode?.id ?? input.from)}&traceTo=${encodeURIComponent(toNode?.filePath ?? toNode?.id ?? input.to)}`;
+  const canvasPath = `?traceFrom=${encodeURIComponent(fromNode?.filePath ?? fromNode?.id ?? input.from)}&traceTo=${encodeURIComponent(toNode?.filePath ?? toNode?.id ?? input.to)}`;
 
   if (!fromNode || !toNode) {
     const missing: string[] = [];
@@ -589,7 +596,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
       hopCount: null,
       hops: [],
       reason: `Could not resolve endpoint(s): ${missing.join(", ")}`,
-      canvasUrl,
+      ...mapLinks(ctx, canvasPath),
     };
   }
 
@@ -605,7 +612,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
       to: toEndpoint(input.to, toNode),
       hopCount: 0,
       hops: [],
-      canvasUrl,
+      ...mapLinks(ctx, canvasPath),
     };
   }
 
@@ -662,7 +669,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
       hopCount: null,
       hops: [],
       reason: `No directed path found within ${maxDepth} hops`,
-      canvasUrl,
+      ...mapLinks(ctx, canvasPath),
     };
   }
 
@@ -699,7 +706,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
     to: toEndpoint(input.to, toNode),
     hopCount: hops.length,
     hops,
-    canvasUrl,
+    ...mapLinks(ctx, canvasPath),
   };
 }
 
@@ -709,7 +716,6 @@ export function getPrArchitectureDiff(
 ): PrArchitectureDiffToolResult {
   const input = GetPrArchitectureDiffInputSchema.parse(rawInput);
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
-  const repoUrl = buildRepoBaseUrl(ctx.ir, ctx.baseUrl);
 
   if (input.base_ir) {
     const baseIr = parseGraphIR(input.base_ir);
@@ -718,14 +724,12 @@ export function getPrArchitectureDiff(
       formatNodeRef(nodeMap.get(diff.changedNodeIds[0] ?? ""), diff.changedNodeIds[0] ?? "") ||
       input.changed_files[0] ||
       "";
-    const prUrl =
+    const prPath =
       input.pr_number !== undefined
-        ? `${repoUrl}/pull/${input.pr_number}`
-        : `${repoUrl}/compare/${encodeURIComponent(diff.baseCommitSha)}...${encodeURIComponent(diff.headCommitSha)}`;
-    const canvasUrl =
-      input.pr_number !== undefined
-        ? prUrl
-        : `${repoUrl}?focus=${encodeURIComponent(primaryFocus)}&hops=3`;
+        ? `/pull/${input.pr_number}`
+        : `/compare/${encodeURIComponent(diff.baseCommitSha)}...${encodeURIComponent(diff.headCommitSha)}`;
+    const canvasPath =
+      input.pr_number !== undefined ? prPath : `?focus=${encodeURIComponent(primaryFocus)}&hops=3`;
 
     return {
       repo: {
@@ -766,8 +770,7 @@ export function getPrArchitectureDiff(
           .map((id) => nodeMap.get(id)?.label ?? id),
         crossedDomains: diff.blastRadius.crossedDomains.slice(0, 20),
       },
-      prUrl,
-      canvasUrl,
+      ...mapLinks(ctx, canvasPath, prPath),
     };
   }
 
@@ -789,10 +792,10 @@ export function getPrArchitectureDiff(
     formatNodeRef(nodeMap.get(blast.changedNodeIds[0] ?? ""), blast.changedNodeIds[0] ?? "") ||
     input.changed_files[0] ||
     "";
-  const prUrl =
+  const prPath =
     input.pr_number !== undefined
-      ? `${repoUrl}/pull/${input.pr_number}`
-      : `${repoUrl}?focus=${encodeURIComponent(primaryFocus)}&hops=3`;
+      ? `/pull/${input.pr_number}`
+      : `?focus=${encodeURIComponent(primaryFocus)}&hops=3`;
 
   return {
     repo: {
@@ -818,8 +821,7 @@ export function getPrArchitectureDiff(
       externals: blast.impactedExternals.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
       crossedDomains: blast.crossedDomains.slice(0, 20),
     },
-    prUrl,
-    canvasUrl: prUrl,
+    ...mapLinks(ctx, prPath, prPath),
   };
 }
 
@@ -929,7 +931,6 @@ export function checkBoundaryHealth(
     size: scc.length,
   }));
 
-  const repoUrl = buildRepoBaseUrl(ctx.ir, ctx.baseUrl);
   const status =
     cycleReport.cycles.length > 0 || clientToServerLeaks.length > 0 ? "unhealthy" : "healthy";
 
@@ -946,7 +947,7 @@ export function checkBoundaryHealth(
     clientToServerLeakCount: clientToServerLeaks.length,
     clientToServerLeaks: clientToServerLeaks.slice(0, 20),
     topCoupledNodes,
-    canvasUrl: `${repoUrl}?view=health`,
+    ...mapLinks(ctx, "?view=health"),
   };
 }
 

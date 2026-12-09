@@ -33,7 +33,7 @@ describe("@gittopo/mcp-local", () => {
   });
 
   it("get_architecture_overview projects L0, L1, and domain-focused L2 views with deep-links", () => {
-    const l1 = getArchitectureOverview({ ir: fixtureIr }, { zoom_level: "L1" });
+    const l1 = getArchitectureOverview({ ir: fixtureIr, publicGitHub: true }, { zoom_level: "L1" });
 
     expect(l1.zoomLevel).toBe("L1");
     expect(l1.domains.length).toBeGreaterThan(0);
@@ -44,12 +44,15 @@ describe("@gittopo/mcp-local", () => {
     expect(l1.canvasUrl).toBe("https://gittopo.com/acme/next-saas-demo?zoom=L1");
     expect(serializeCompactToolOutput(l1).length).toBeLessThan(8000);
 
-    const l0 = getArchitectureOverview({ ir: fixtureIr }, { zoom_level: "L0" });
+    const l0 = getArchitectureOverview({ ir: fixtureIr, publicGitHub: true }, { zoom_level: "L0" });
     expect(l0.zoomLevel).toBe("L0");
     expect(l0.canvasUrl).toBe("https://gittopo.com/acme/next-saas-demo?zoom=L0");
     expect(serializeCompactToolOutput(l0).length).toBeLessThan(8000);
 
-    const billingDomain = getArchitectureOverview({ ir: fixtureIr }, { domain: "billing" });
+    const billingDomain = getArchitectureOverview(
+      { ir: fixtureIr, publicGitHub: true },
+      { domain: "billing" },
+    );
     expect(billingDomain.zoomLevel).toBe("L2");
     expect(billingDomain.focusDomain).toBe("domain:billing");
     expect(billingDomain.domainNodes?.length).toBeGreaterThan(0);
@@ -60,9 +63,12 @@ describe("@gittopo/mcp-local", () => {
   });
 
   it("get_blast_radius resolves file paths deterministically with risk level, surfaces, hop breakdown, and deep-link", () => {
-    const first = getBlastRadius({ ir: fixtureIr }, { targets: ["lib/billing.ts"], max_hops: 3 });
+    const first = getBlastRadius(
+      { ir: fixtureIr, publicGitHub: true },
+      { targets: ["lib/billing.ts"], max_hops: 3 },
+    );
     const second = getBlastRadius(
-      { ir: fixtureIr },
+      { ir: fixtureIr, publicGitHub: true },
       { targets: ["file:lib/billing.ts"], max_hops: 3 },
     );
 
@@ -80,7 +86,7 @@ describe("@gittopo/mcp-local", () => {
     expect(first.hopBreakdown["0"]?.[0]?.id).toBe("file:lib/billing.ts");
     expect(first.hopBreakdown["1"]?.length).toBeGreaterThan(0);
 
-    const parsedUrl = new URL(first.canvasUrl);
+    const parsedUrl = new URL(first.canvasUrl ?? "");
     expect(parsedUrl.origin).toBe("https://gittopo.com");
     expect(parsedUrl.pathname).toBe("/acme/next-saas-demo");
     expect(parsedUrl.searchParams.get("focus")).toBe("lib/billing.ts");
@@ -89,7 +95,10 @@ describe("@gittopo/mcp-local", () => {
   });
 
   it("trace_path finds deterministic shortest directed path from checkout to stripe", () => {
-    const trace = tracePath({ ir: fixtureIr }, { from: "checkout", to: "stripe" });
+    const trace = tracePath(
+      { ir: fixtureIr, publicGitHub: true },
+      { from: "checkout", to: "stripe" },
+    );
 
     expect(trace.found).toBe(true);
     expect(trace.from?.nodeId).toBe("file:app/checkout/page.tsx");
@@ -128,7 +137,7 @@ describe("@gittopo/mcp-local", () => {
     baseIr.stats = { ...baseIr.stats, totalEdges: baseIr.edges.length };
 
     const fullDiff = getPrArchitectureDiff(
-      { ir: fixtureIr },
+      { ir: fixtureIr, publicGitHub: true },
       {
         changed_files: ["lib/cycle-b.ts", "lib/billing.ts"],
         base_ir: baseIr,
@@ -147,7 +156,7 @@ describe("@gittopo/mcp-local", () => {
     expect(serializeCompactToolOutput(fullDiff).length).toBeLessThan(8000);
 
     const blastOnly = getPrArchitectureDiff(
-      { ir: fixtureIr },
+      { ir: fixtureIr, publicGitHub: true },
       { changed_files: ["lib/billing.ts"] },
     );
     expect(blastOnly.mode).toBe("blast_radius_only");
@@ -157,7 +166,10 @@ describe("@gittopo/mcp-local", () => {
   });
 
   it("check_boundary_health detects cycle-a <-> cycle-b, client-to-server leaks, and top 10 coupled nodes", () => {
-    const health = checkBoundaryHealth({ ir: fixtureIr }, { exclude_utilities: true });
+    const health = checkBoundaryHealth(
+      { ir: fixtureIr, publicGitHub: true },
+      { exclude_utilities: true },
+    );
 
     expect(health.status).toBe("unhealthy");
     expect(health.cycleCount).toBe(1);
@@ -199,7 +211,7 @@ describe("@gittopo/mcp-local", () => {
   });
 
   it("wires all 5 tools onto McpServer and responds cleanly over MCP transport", async () => {
-    const server = createLocalMcpServer({ ir: fixtureIr });
+    const server = createLocalMcpServer({ ir: fixtureIr, publicGitHub: true });
     const client = new Client({ name: "test-client", version: "0.1.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
@@ -251,14 +263,17 @@ describe("@gittopo/mcp-local", () => {
   });
 
   it("handles unresolved targets, missing trace paths, and strict output compaction", () => {
-    const missingTrace = tracePath({ ir: fixtureIr }, { from: "sdk:stripe", to: "checkout" });
+    const missingTrace = tracePath(
+      { ir: fixtureIr, publicGitHub: true },
+      { from: "sdk:stripe", to: "checkout" },
+    );
     expect(missingTrace.found).toBe(false);
     expect(missingTrace.hopCount).toBeNull();
     expect(missingTrace.hops).toEqual([]);
     expect(missingTrace.reason).toContain("No directed path");
 
     const unknownBlast = getBlastRadius(
-      { ir: fixtureIr },
+      { ir: fixtureIr, publicGitHub: true },
       { targets: ["nonexistent/file.ts"], max_hops: 2 },
     );
     expect(unknownBlast.targets).toEqual([]);
@@ -268,6 +283,21 @@ describe("@gittopo/mcp-local", () => {
     const compacted = serializeCompactToolOutput(oversized, 1000);
     expect(compacted.length).toBeLessThanOrEqual(1000);
     expect(JSON.parse(compacted).truncated).toBe(true);
+  });
+
+  it("omits public map and pull request links when visibility is unknown", () => {
+    const ctx = { ir: fixtureIr };
+    for (const answer of [
+      getArchitectureOverview(ctx),
+      getBlastRadius(ctx, { targets: ["lib/billing.ts"] }),
+      tracePath(ctx, { from: "app/checkout/page.tsx", to: "sdk:stripe" }),
+      getPrArchitectureDiff(ctx, { changed_files: ["lib/billing.ts"], pr_number: 7 }),
+      getPrArchitectureDiff(ctx, { changed_files: ["lib/billing.ts"], base_ir: fixtureIr }),
+      checkBoundaryHealth(ctx),
+    ]) {
+      expect(answer).not.toHaveProperty("canvasUrl");
+      expect(answer).not.toHaveProperty("prUrl");
+    }
   });
 
   it("parses bin CLI arguments cleanly", () => {

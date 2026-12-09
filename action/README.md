@@ -10,7 +10,7 @@ steps:
   - uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA
 ```
 
-Use this with `pull_request`. If history is missing, `risk-level` is `unknown` and the step warns rather than guessing. The [repository README](../README.md) explains each risk level.
+Use this with `pull_request`. If history is missing, no changed files match the map, or the run has no pull request change list, `risk-level` is `unknown` and the step warns rather than guessing. The [repository README](../README.md) explains each risk level.
 
 GitHub starts the file named in `action.yml` without installing packages. Commit the generated JavaScript and the parser and import resolver for each GitHub runner platform together.
 

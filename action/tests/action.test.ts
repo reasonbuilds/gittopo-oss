@@ -108,8 +108,10 @@ describe("@gittopo/action", () => {
     expect(result.outputs.nodeCount).toBeGreaterThan(10);
     expect(result.outputs.edgeCount).toBeGreaterThan(10);
     expect(result.outputs.cycleCount).toBe(1);
-    expect(result.outputs.riskLevel).toBe("high");
-    expect(result.outputs.mapUrl).toBe("https://gittopo.com/acme/next-saas-demo?run=run_123");
+    expect(result.outputs.riskLevel).toBe("unknown");
+    expect(result.outputs.mapUrl).toBe(
+      "https://gittopo.com/acme/next-saas-demo?sha=abcdef1234567890",
+    );
 
     // Verify OIDC request
     expect(requests).toHaveLength(2);
@@ -143,7 +145,7 @@ describe("@gittopo/action", () => {
     const outputsRaw = await readFile(outputFile, "utf8");
     expect(outputsRaw).toContain(`node-count=${result.outputs.nodeCount}`);
     expect(outputsRaw).toContain("cycle-count=1");
-    expect(outputsRaw).toContain("map-url=https://gittopo.com/acme/next-saas-demo?run=run_123");
+    expect(outputsRaw).toContain(`map-url=${result.outputs.mapUrl}`);
 
     const summaryRaw = await readFile(summaryFile, "utf8");
     expect(summaryRaw).toContain("## GitTopo Zero-Trust Architecture Sync");
@@ -174,6 +176,8 @@ describe("@gittopo/action", () => {
     const parsed = parseGraphIR(written);
     expect(parsed.repo.owner).toBe("acme");
     expect(result.stepSummary).toContain("DRY RUN");
+    expect(result.stepSummary).not.toContain("Explore on GitTopo");
+    expect(result.outputs.mapUrl).toBe("");
   });
 
   it("redacts file paths and internal symbol names when redact is enabled", async () => {
@@ -212,7 +216,7 @@ describe("@gittopo/action", () => {
     expect(result.ok).toBe(false);
     expect(result.exitCode).toBe(1);
     expect(result.outputs.cycleCount).toBe(1);
-    expect(result.outputs.riskLevel).toBe("high");
+    expect(result.outputs.riskLevel).toBe("unknown");
     expect(result.failureReason).toContain("Circular dependencies detected");
     expect(result.stepSummary).toContain("FAILED");
   });
@@ -241,6 +245,60 @@ describe("@gittopo/action", () => {
     ).rejects.toThrow(OidcTokenError);
   });
 
+  it("gives the final per-attempt deadline after two stalled uploads", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    let posts = 0;
+    try {
+      const result = await runZeroTrustAction({
+        workingDirectory: FIXTURE_DIR,
+        owner: "acme",
+        name: "demo",
+        commitSha: "1234567",
+        oidcRequestUrl: "https://identity.example/identity",
+        oidcRequestToken: "local-request",
+        fetchImpl: async (_, init) => {
+          if (init?.method === "GET") return Response.json({ value: "local-identity" });
+          posts++;
+          init?.signal?.throwIfAborted();
+          throw new Error("Expected the deadline to expire.");
+        },
+      });
+      expect(posts).toBe(2);
+      expect(result.failureReason).toMatch(/two attempts.*final attempt.*60-second/i);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("resets GitHub's three-minute identity deadline as response data arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      let writer!: ReadableStreamDefaultController<Uint8Array>;
+      const requested = requestGitHubOidcToken({
+        requestUrl: "https://identity.example/identity",
+        requestToken: "local-request",
+        audience: "https://gittopo.com",
+        fetchImpl: async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                writer = controller;
+              },
+            }),
+          ),
+      });
+      const outcome = requested.catch((err: Error) => err.message);
+      await vi.advanceTimersByTimeAsync(120_000);
+      writer.enqueue(new TextEncoder().encode("{"));
+      await vi.advanceTimersByTimeAsync(120_000);
+      writer.enqueue(new TextEncoder().encode(" "));
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(await outcome).toContain("GitHub sent no identity response data for three minutes");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads INPUT_* and GITHUB_* environment variables in runMain", async () => {
     const env: NodeJS.ProcessEnv = {
       "INPUT_WORKING-DIRECTORY": FIXTURE_DIR,
@@ -264,6 +322,19 @@ describe("@gittopo/action", () => {
     expect(result.redacted).toBe(true);
     expect(result.uploaded).toBe(false);
   });
+
+  it.each(["push", "workflow_dispatch", "schedule"])(
+    "does not guess a risk for %s",
+    async (event) => {
+      const result = await runMain({
+        INPUT_WORKING_DIRECTORY: FIXTURE_DIR,
+        INPUT_DRY_RUN: "true",
+        GITHUB_EVENT_NAME: event,
+      });
+      expect(result.outputs.riskLevel).toBe("unknown");
+      expect(result.warnings.join(" ")).toContain("pull request");
+    },
+  );
 
   it("rates the pull request's billing change before hiding file names", async () => {
     const cwd = await makeTempDir();

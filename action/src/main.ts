@@ -96,6 +96,11 @@ export async function runMain(
 const isEntrypoint =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
+function annotate(level: "warning" | "error", message: string) {
+  const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  process.stderr.write(`::${level}::${escaped}\n`);
+}
+
 if (isEntrypoint) {
   runMain()
     .then((result) => {
@@ -103,20 +108,17 @@ if (isEntrypoint) {
         `GitTopo sync: nodes=${result.outputs.nodeCount} edges=${result.outputs.edgeCount} cycles=${result.outputs.cycleCount} risk=${result.outputs.riskLevel} uploaded=${result.uploaded}\n`,
       );
       for (const warning of result.warnings) {
-        const escaped = warning
-          .replaceAll("%", "%25")
-          .replaceAll("\r", "%0D")
-          .replaceAll("\n", "%0A");
-        process.stderr.write(`::warning::${escaped}\n`);
+        annotate("warning", warning);
       }
       if (!result.ok) {
-        process.stderr.write(`::error::${result.failureReason ?? "GitTopo action failed"}\n`);
+        annotate("error", result.failureReason ?? "GitTopo action failed");
         process.exitCode = result.exitCode;
       }
     })
     .catch((err: unknown) => {
-      process.stderr.write(
-        `::error::GitTopo action failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      annotate(
+        "error",
+        `GitTopo action failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       process.exitCode = 1;
     });

@@ -35,7 +35,7 @@ inputs:
     required: false
     default: "false"
   fail-on-upload-error:
-    description: "Fail the step if the upload fails. Set to false to warn and keep the local results."
+    description: "Fail the step if the upload fails. Set to false for a warning instead. Both choices keep the local results."
     required: false
     default: "true"
   out-file:
@@ -51,9 +51,9 @@ outputs:
   cycle-count:
     description: "Number of circular dependency SCCs detected."
   risk-level:
-    description: "Risk level (low, medium, high, or unknown if pull request history is missing)."
+    description: "Pull request risk is low, medium, or high. It is unknown outside a pull request, with missing history, or when no changed file matches the map."
   map-url:
-    description: "Clickable GitTopo interactive map URL for this repository commit."
+    description: "Map link for the uploaded repository commit. Absent on dry runs and failed uploads."
 
 runs:
   using: "node24"

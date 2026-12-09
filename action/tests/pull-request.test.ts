@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,14 +11,20 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function history(caller: boolean, shallow?: "head" | "both") {
+async function history(
+  caller: boolean,
+  shallow?: "head" | "both",
+  change: "deletion" | "mixed" | "docs" | "sql" = "deletion",
+  sha256 = false,
+) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-pr-risk-"));
   dirs.push(tmp);
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const source = path.join(tmp, "source");
-  git(tmp, "init", "-q", source);
+  git(tmp, "init", "-q", ...(sha256 ? ["--object-format=sha256"] : []), source);
   const module = "export const value = true;\n";
+  const otherPage = 'import { value } from "../../lib/solo";\nexport default () => value;\n';
   const page = caller
     ? 'import { value } from "../lib/feature";\nexport default () => value;\n'
     : "export default () => null;\n";
@@ -38,13 +44,24 @@ async function history(caller: boolean, shallow?: "head" | "both") {
       "M 100644 inline project/app/page.tsx",
       `data ${page.length}`,
       page,
+      "M 100644 inline project/lib/solo.ts",
+      `data ${module.length}`,
+      module,
+      "M 100644 inline project/app/other/page.tsx",
+      `data ${otherPage.length}`,
+      otherPage,
       "commit refs/heads/head",
       "committer GitTopo <> 1 +0000",
       "data 4",
       "head",
       "from refs/heads/base",
-      "D project/lib/feature.ts",
-      "D project/empty.sql",
+      ...(change === "docs"
+        ? ["M 100644 inline project/guide.md", "data 4", "docs"]
+        : ["D project/empty.sql"]),
+      ...(["deletion", "mixed"].includes(change) ? ["D project/lib/feature.ts"] : []),
+      ...(change === "mixed"
+        ? ["M 100644 inline project/lib/solo.ts", "data 27", "export const value = false;"]
+        : []),
       "done\n",
     ].join("\n"),
   });
@@ -97,4 +114,39 @@ it("refuses the base-branch pull_request_target event", async () => {
   await expect(
     runMain({ ...(await history(true)), GITHUB_EVENT_NAME: "pull_request_target" }),
   ).rejects.toThrow("pull_request_target");
+});
+
+it.each(["docs", "sql"] as const)(
+  "reports unknown for a %s-only change that matches no map nodes",
+  async (change) => {
+    const result = await runMain(await history(false, undefined, change));
+    expect(result.outputs.riskLevel).toBe("unknown");
+    expect(result.warnings.join(" ")).toContain("matched");
+  },
+);
+
+it("scores the combined former impact of a deletion and a modification", async () => {
+  const result = await runMain(await history(true, undefined, "mixed"));
+  expect(result.outputs.riskLevel).toBe("high");
+});
+
+it.each([7, 64])("resolves a %d-character event commit ID", async (length) => {
+  const env = await history(true, undefined, "deletion", length === 64);
+  const file = env.GITHUB_EVENT_PATH;
+  const event = JSON.parse(await readFile(file, "utf8"));
+  for (const ref of ["base", "head"])
+    event.pull_request[ref].sha = event.pull_request[ref].sha.slice(0, length);
+  await writeFile(file, JSON.stringify(event));
+  expect((await runMain(env)).outputs.riskLevel).toBe("medium");
+});
+
+it("distinguishes a plain directory from a shallow checkout", async () => {
+  const env = await history(true);
+  const result = await runMain({
+    ...env,
+    INPUT_WORKING_DIRECTORY: path.dirname(env.GITHUB_EVENT_PATH),
+  });
+  expect(result.outputs.riskLevel).toBe("unknown");
+  expect(result.stepSummary).toContain("not a Git checkout");
+  expect(result.stepSummary).not.toContain("fetch-depth");
 });

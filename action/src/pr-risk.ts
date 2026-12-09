@@ -7,10 +7,10 @@ import { type GraphIR, type RiskLevel, computeBlastRadius } from "@gittopo/graph
 import type { ZeroTrustActionOptions } from "./runner.js";
 
 export type PullRequestChanges =
-  | { files: string[]; removedRisk: RiskLevel; unmappedRemoved: string[] }
+  | { files: string[]; ancestorRisk?: RiskLevel; unmappedRemoved: string[] }
   | { warning: string };
 
-export function changedFileRisk(ir: GraphIR, changedFiles: string[]): RiskLevel {
+export function changedFileRisk(ir: GraphIR, changedFiles: string[]): RiskLevel | undefined {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes
     .filter(
@@ -18,7 +18,7 @@ export function changedFileRisk(ir: GraphIR, changedFiles: string[]): RiskLevel 
         paths.has(n.id) || (n.filePath !== undefined && paths.has(n.filePath.replace(/^\/+/, ""))),
     )
     .map((n) => n.id);
-  return computeBlastRadius(ir, { changedNodeIds }).riskLevel;
+  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }).riskLevel : undefined;
 }
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
@@ -66,7 +66,12 @@ function changes(cwd: string, base: string, head: string) {
   return { files, removed, deletedPaths };
 }
 
-async function scoreRemoved(options: ZeroTrustActionOptions, base: string, removed: string[]) {
+async function scoreAncestor(
+  options: ZeroTrustActionOptions,
+  base: string,
+  removed: string[],
+  files: string[],
+) {
   const cwd = options.workingDirectory;
   const root = git(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
   const prefix = git(cwd, ["rev-parse", "--show-prefix"])
@@ -87,8 +92,9 @@ async function scoreRemoved(options: ZeroTrustActionOptions, base: string, remov
       ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
+    const ancestorRisk = changedFileRisk(graph, [...removed, ...files]);
     return {
-      removedRisk: changedFileRisk(graph, removed),
+      ...(ancestorRisk ? { ancestorRisk } : {}),
       unmappedRemoved: removed.filter((p) => !mapped.has(p)),
     };
   } finally {
@@ -103,10 +109,18 @@ export async function readPullRequestChanges(
   const { pull_request: pr } = JSON.parse(await readFile(eventPath, "utf8"));
   const base = pr?.base?.sha;
   const head = pr?.head?.sha;
-  if (![base, head].every((value) => typeof value === "string" && /^[a-f\d]{40}$/i.test(value))) {
+  if (![base, head].every((value) => typeof value === "string" && /^[a-f\d]{7,64}$/i.test(value))) {
     throw new Error("The pull request event is missing its base or head commit.");
   }
   const cwd = options.workingDirectory;
+  try {
+    git(cwd, ["rev-parse", "--show-toplevel"]);
+  } catch {
+    return {
+      warning:
+        "Pull request risk is unknown because the working directory is not a Git checkout. Use actions/checkout and set working-directory to a folder inside that checkout.",
+    };
+  }
   let ancestor: string;
   try {
     ancestor = git(cwd, ["merge-base", base, head]).trim();
@@ -127,7 +141,8 @@ export async function readPullRequestChanges(
   const [checkout, , mergedHead] = git(cwd, ["rev-list", "--parents", "-1", "HEAD"])
     .trim()
     .split(" ");
-  if (checkout !== head && mergedHead !== head) {
+  const fullHead = git(cwd, ["rev-parse", "--verify", `${head}^{commit}`]).trim();
+  if (checkout !== fullHead && mergedHead !== fullHead) {
     throw new Error(
       "The checkout does not contain the pull request head or its test merge. Use the default pull_request checkout.",
     );
@@ -136,7 +151,7 @@ export async function readPullRequestChanges(
   return {
     files,
     ...(removed.length
-      ? await scoreRemoved(options, ancestor, removed)
-      : { removedRisk: "low" as const, unmappedRemoved: [] }),
+      ? await scoreAncestor(options, ancestor, removed, files)
+      : { unmappedRemoved: [] }),
   };
 }

@@ -36,6 +36,12 @@ jobs:
         env:
           CYCLES: ${{ steps.analysis.outputs.cycle-count }}
         run: test "$CYCLES" = 1
+      - name: Verify that a push does not report pull request risk
+        shell: bash
+        run: |
+          export GITHUB_EVENT_NAME=push GITHUB_OUTPUT="$RUNNER_TEMP/push-outputs"
+          INPUT_WORKING_DIRECTORY=fixtures/next-saas-demo INPUT_DRY_RUN=true node action/runtime/dist/index.mjs
+          grep -Fx 'risk-level=unknown' "$GITHUB_OUTPUT"
 
   installed-packages:
     name: Installed packages (${{ matrix.os }}, Node ${{ matrix.node }})

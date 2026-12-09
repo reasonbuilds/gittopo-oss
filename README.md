@@ -153,21 +153,23 @@ jobs:
           working-directory: "."
           redact: "false" # Set "true" to SHA-256 hash file paths & symbol names
           fail-on-cycles: "false" # Set "true" to gate PRs on circular dependencies
-          fail-on-upload-error: "true" # Set "false" to warn and keep local results during an outage
+          fail-on-upload-error: "false"
           dry-run: "false" # Set "true" to audit payload offline with zero network calls
 ```
 
 **Action outputs:** `node-count`, `edge-count`, `cycle-count`, `risk-level`, and `map-url`.
+
+With `fail-on-upload-error: "false"` an upload failure warns and the build can continue; the default `"true"` fails the step.
 
 On `pull_request`, `risk-level` measures the files changed inside `working-directory`. For a deleted file it includes the code that used the file before deletion. Use `pull_request`, not `pull_request_target`, which checks out the base branch.
 
 * `high` means the change reaches a sensitive file or table, or spans several areas or routes.
 * `medium` means the change reaches a route or external service, or crosses two areas.
 * `low` means the mapped change reaches none of those.
-* `unknown` means GitTopo could not score the change because the checkout lacks the common ancestor. Set `fetch-depth: 0` on `actions/checkout`. GitTopo never fetches missing commits.
+* `unknown` means GitTopo could not score a change. It warns when no changed file matches the map, when history is missing, or when the run has no pull request change list. For missing history, set `fetch-depth: 0` on `actions/checkout`. GitTopo never fetches missing commits.
 
-Outside a pull request, `risk-level` is `high` if the map has a circular dependency and `low` otherwise.
-The four local results are available even if the upload fails. A failed upload does not produce a map link.
+Events such as `push` and `workflow_dispatch` always get `unknown`. The cycle count is separate from risk.
+The four local results are available even if the upload fails. Only a confirmed upload produces a map link.
 
 ---
 

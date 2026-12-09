@@ -96,6 +96,87 @@ describe("names that look like key prefixes", () => {
 });
 
 describe("fetch calls and route handlers", () => {
+  it("stops a parent path prefix at an app that has its own config", async () => {
+    const empty = await writeRepo({
+      "next.config.ts": "export default { basePath: '/docs' };\n",
+      "apps/web/next.config.ts": "export default { basePath: '' };\n",
+      "apps/web/app/api/users/route.ts": "export function GET(){ return Response.json([]) }\n",
+      "apps/web/lib/load.ts": "export const load = () => fetch('/api/users');\n",
+      "apps/web/lib/prefixed.ts": "export const load = () => fetch('/docs/api/users');\n",
+      "app/api/users/route.ts": "export function GET(){ return Response.json([]) }\n",
+      "lib/root.ts": "export const load = () => fetch('/docs/api/users');\n",
+    });
+    const absent = await writeRepo({
+      "next.config.ts": "export default { basePath: '/docs' };\n",
+      "apps/web/next.config.ts": "export default {};\n",
+      "apps/web/app/api/users/route.ts": "export function GET(){ return Response.json([]) }\n",
+      "apps/web/lib/load.ts": "export const load = () => fetch('/api/users');\n",
+    });
+
+    expect(routeCalls(await analyze(empty))).toEqual([
+      "file:apps/web/lib/load.ts -> file:apps/web/app/api/users/route.ts",
+      "file:apps/web/lib/prefixed.ts -> file:app/api/users/route.ts",
+      "file:lib/root.ts -> file:app/api/users/route.ts",
+    ]);
+    expect(routeCalls(await analyze(absent))).toEqual([
+      "file:apps/web/lib/load.ts -> file:apps/web/app/api/users/route.ts",
+    ]);
+  });
+
+  it("reads an origin from the declaration in scope, not a later nested one", async () => {
+    const dir = await writeRepo({
+      "app/layout.tsx": [
+        'const origin = "https://app.example";',
+        "export const metadata = { metadataBase: new URL(origin) };",
+        "function Widget(){ const origin = 'https://cdn.example'; return origin; }",
+        "",
+      ].join("\n"),
+      "app/api/users/route.ts": "export function GET(){ return Response.json([]) }\n",
+      "lib/own.ts": "export const load = () => fetch('https://app.example/api/users');\n",
+      "lib/cdn.ts": "export const load = () => fetch('https://cdn.example/api/users');\n",
+    });
+
+    expect(routeCalls(await analyze(dir))).toEqual([
+      "file:lib/own.ts -> file:app/api/users/route.ts",
+    ]);
+  });
+
+  it("reads path prefixes and origins only from the exported config", async () => {
+    const dir = await writeRepo({
+      "next.config.ts": "const clientOptions = { basePath: '/v1' };\nexport default {};\n",
+      "app/layout.tsx": [
+        'const extra = { metadataBase: new URL("https://cdn.example") };',
+        'export const metadata = { metadataBase: new URL("https://app.example") };',
+        "",
+      ].join("\n"),
+      "app/api/users/route.ts": "export function GET(){ return Response.json([]) }\n",
+      "lib/plain.ts": "export const load = () => fetch('/api/users');\n",
+      "lib/v1.ts": "export const load = () => fetch('/v1/api/users');\n",
+      "lib/cdn.ts": "export const load = () => fetch('https://cdn.example/api/users');\n",
+      "lib/own.ts": "export const load = () => fetch('https://app.example/api/users');\n",
+    });
+
+    expect(routeCalls(await analyze(dir))).toEqual([
+      "file:lib/own.ts -> file:app/api/users/route.ts",
+      "file:lib/plain.ts -> file:app/api/users/route.ts",
+    ]);
+  });
+
+  it("uses the pathname of an absolute address, not a slash inside the query", async () => {
+    const dir = await writeRepo({
+      "app/layout.tsx":
+        'export const metadata = { metadataBase: new URL("https://app.example") };\n',
+      "app/api/users/route.ts": "export function GET(){ return Response.json([]) }\n",
+      "app/health/route.ts": "export function GET(){ return Response.json({ ok: true }) }\n",
+      "lib/query.ts": "export const load = () => fetch('https://app.example?next=/api/users');\n",
+      "lib/dots.ts": "export const load = () => fetch('https://app.example/api/../health');\n",
+    });
+
+    expect(routeCalls(await analyze(dir))).toEqual([
+      "file:lib/dots.ts -> file:app/health/route.ts",
+    ]);
+  });
+
   it("does not link an absolute address unless the repository names that host", async () => {
     const dir = await writeRepo({
       "app/layout.tsx":

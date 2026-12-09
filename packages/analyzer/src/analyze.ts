@@ -551,8 +551,8 @@ export async function analyzeRepositoryWithCoverage(
   const basePaths = new Map<string, string>();
   const layoutHosts: { filePath: string; hosts: ReadonlySet<string> }[] = [];
   for (const [configPath, configMod] of modules) {
-    if (configMod.configuredBasePath) {
-      basePaths.set(directoryOf(configPath), configMod.configuredBasePath);
+    if (configMod.hasNextConfig) {
+      basePaths.set(directoryOf(configPath), configMod.configuredBasePath ?? "");
     }
     if (configMod.originHosts && configMod.originHosts.length > 0) {
       layoutHosts.push({ filePath: configPath, hosts: new Set(configMod.originHosts) });

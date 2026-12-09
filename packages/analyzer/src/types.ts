@@ -156,9 +156,11 @@ export interface ParsedModule {
    * `metadataBase` value. Absent unless this file is a layout that sets one.
    */
   originHosts?: string[];
+  /** True for a next.config file. That file is the boundary for path prefixes. */
+  hasNextConfig?: boolean;
   /**
-   * Path prefix from a literal `basePath` in a next.config file. Absent for every
-   * other file, and when the value is not a literal path.
+   * Proven path prefix from the exported next.config object. Absent when that
+   * object sets no prefix. An empty string is not used; a missing prefix is "".
    */
   configuredBasePath?: string;
   /** Number of syntax errors; the file was then read only as far as the parser could recover. */

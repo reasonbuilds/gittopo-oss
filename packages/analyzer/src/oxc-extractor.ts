@@ -157,6 +157,8 @@ function cleanFetchPath(raw: string): string | null {
  * repository names the host as this application's own origin. A path whose
  * host is an expression, or that does not start at the root, is not a candidate.
  */
+const FETCH_PARAM = "__gittopo_param__";
+
 function normalizeFetchTarget(rawUrl: string): FetchTarget | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
@@ -164,15 +166,18 @@ function normalizeFetchTarget(rawUrl: string): FetchTarget | null {
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
     const schemeEnd = trimmed.indexOf("://") + 3;
     const rest = trimmed.slice(schemeEnd);
-    const slash = rest.indexOf("/");
-    const hostAndSuffix = slash === -1 ? rest : rest.slice(0, slash);
-    const hostPart = hostAndSuffix.split("?")[0]?.split("#")[0] ?? "";
+    let hostEnd = rest.length;
+    for (const mark of ["/", "?", "#"]) {
+      const at = rest.indexOf(mark);
+      if (at !== -1 && at < hostEnd) hostEnd = at;
+    }
+    const hostPart = rest.slice(0, hostEnd);
     if (!hostPart || hostPart.includes(":param")) return null;
-    const path = cleanFetchPath(slash === -1 ? "/" : rest.slice(slash));
-    if (!path) return null;
     try {
-      const host = new URL(`${trimmed.slice(0, schemeEnd)}${hostPart}/`).host.toLowerCase();
-      return { path, host };
+      const parsed = new URL(trimmed.replaceAll(":param", FETCH_PARAM));
+      const path = cleanFetchPath(parsed.pathname.replaceAll(FETCH_PARAM, ":param"));
+      if (!path) return null;
+      return { path, host: parsed.host.toLowerCase() };
     } catch {
       return null;
     }
@@ -190,27 +195,99 @@ function isNextConfigFile(filePath: string): boolean {
   return /(?:^|\/)next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(filePath);
 }
 
-function isConfigExpression(value: unknown): value is Expression {
-  if (!value || typeof value !== "object" || !("type" in value)) return false;
-  const type = (value as { type?: unknown }).type;
+interface ConfigScope {
+  parent?: ConfigScope;
+  start: number;
+  end: number;
+  bindings: { name: string; init: Expression; start: number }[];
+}
+
+function isScopeNode(type: string): boolean {
   return (
-    type === "Literal" ||
-    type === "Identifier" ||
-    type === "TemplateLiteral" ||
-    type === "NewExpression" ||
-    type === "ParenthesizedExpression" ||
-    type === "TSAsExpression" ||
-    type === "TSSatisfiesExpression" ||
-    type === "TSNonNullExpression"
+    type === "BlockStatement" ||
+    type === "StaticBlock" ||
+    type === "CatchClause" ||
+    type === "FunctionDeclaration" ||
+    type === "FunctionExpression" ||
+    type === "ArrowFunctionExpression"
   );
 }
 
-function literalString(expr: Expression, bindings: ReadonlyMap<string, string>): string | null {
+function collectConfigScopes(program: Program): ConfigScope[] {
+  const scopes: ConfigScope[] = [];
+  const root: ConfigScope = { start: program.start, end: program.end, bindings: [] };
+  scopes.push(root);
+
+  const visit = (node: unknown, scope: ConfigScope): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, scope);
+      return;
+    }
+    const rec = node as { type?: string; start?: number; end?: number };
+    if (typeof rec.type !== "string" || rec.start === undefined || rec.end === undefined) return;
+    let next = scope;
+    if (isScopeNode(rec.type) && rec.type !== "Program") {
+      next = { parent: scope, start: rec.start, end: rec.end, bindings: [] };
+      scopes.push(next);
+    }
+    if (rec.type === "VariableDeclarator") {
+      const decl = node as {
+        id?: { type?: string; name?: string };
+        init?: Expression | null;
+        start: number;
+      };
+      if (decl.id?.type === "Identifier" && decl.id.name && decl.init) {
+        scope.bindings.push({ name: decl.id.name, init: decl.init, start: decl.start });
+      }
+    }
+    for (const value of Object.values(node as object)) visit(value, next);
+  };
+  visit(program, root);
+  return scopes;
+}
+
+function scopeAt(scopes: ConfigScope[], pos: number): ConfigScope {
+  let best = scopes[0];
+  if (!best) return { start: 0, end: 0, bindings: [] };
+  for (const scope of scopes) {
+    if (scope.start <= pos && pos <= scope.end && scope.start >= best.start) best = scope;
+  }
+  return best;
+}
+
+function lookupBinding(scope: ConfigScope, name: string, at: number): Expression | null {
+  let current: ConfigScope | undefined = scope;
+  while (current) {
+    let found: Expression | null = null;
+    let foundAt = -1;
+    for (const binding of current.bindings) {
+      if (binding.name === name && binding.start < at && binding.start >= foundAt) {
+        found = binding.init;
+        foundAt = binding.start;
+      }
+    }
+    if (found) return found;
+    current = current.parent;
+  }
+  return null;
+}
+
+function literalConfigString(
+  expr: Expression,
+  scopes: ConfigScope[],
+  seen = new Set<Expression>(),
+): string | null {
+  if (seen.has(expr)) return null;
+  seen.add(expr);
   const node = unwrapExpression(expr);
   if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "Identifier") return bindings.get(node.name) ?? null;
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
     return node.quasis.map((quasi) => quasi.value.cooked ?? "").join("");
+  }
+  if (node.type === "Identifier") {
+    const init = lookupBinding(scopeAt(scopes, node.start), node.name, node.start);
+    return init ? literalConfigString(init, scopes, seen) : null;
   }
   if (
     node.type === "NewExpression" &&
@@ -220,9 +297,9 @@ function literalString(expr: Expression, bindings: ReadonlyMap<string, string>):
     const first = node.arguments[0];
     const second = node.arguments[1];
     const firstLit =
-      first && first.type !== "SpreadElement" ? literalString(first, bindings) : null;
+      first && first.type !== "SpreadElement" ? literalConfigString(first, scopes, seen) : null;
     const secondLit =
-      second && second.type !== "SpreadElement" ? literalString(second, bindings) : null;
+      second && second.type !== "SpreadElement" ? literalConfigString(second, scopes, seen) : null;
     if (firstLit && /^https?:\/\//i.test(firstLit)) return firstLit;
     if (firstLit && secondLit && /^https?:\/\//i.test(secondLit)) {
       try {
@@ -233,6 +310,160 @@ function literalString(expr: Expression, bindings: ReadonlyMap<string, string>):
     }
   }
   return null;
+}
+
+function propertyName(prop: { key: Node; computed: boolean }): string | null {
+  if (prop.computed) return null;
+  if (prop.key.type === "Identifier") return prop.key.name;
+  if (prop.key.type === "Literal" && typeof prop.key.value === "string") return prop.key.value;
+  return null;
+}
+
+function objectFromValue(
+  expr: Expression,
+  scopes: ConfigScope[],
+  seen = new Set<Expression>(),
+): Expression[] {
+  if (seen.has(expr)) return [];
+  seen.add(expr);
+  const node = unwrapExpression(expr);
+  if (node.type === "ObjectExpression") return [node];
+  if (node.type === "Identifier") {
+    const init = lookupBinding(scopeAt(scopes, node.start), node.name, node.start);
+    return init ? objectFromValue(init, scopes, seen) : [];
+  }
+  if (node.type === "ArrowFunctionExpression" && node.body.type !== "BlockStatement") {
+    return objectFromValue(node.body, scopes, seen);
+  }
+  const body =
+    node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression"
+      ? node.body
+      : null;
+  if (!body || body.type !== "BlockStatement") return [];
+  return directReturnObjects(body, scopes, seen);
+}
+
+function directReturnObjects(
+  body: { body: unknown[] },
+  scopes: ConfigScope[],
+  seen: Set<Expression>,
+): Expression[] {
+  const returns: Expression[] = [];
+  const stack: unknown[] = [...body.body];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const rec = current as { type?: string; argument?: Expression | null };
+    if (
+      rec.type === "FunctionDeclaration" ||
+      rec.type === "FunctionExpression" ||
+      rec.type === "ArrowFunctionExpression"
+    ) {
+      continue;
+    }
+    if (rec.type === "ReturnStatement" && rec.argument) {
+      returns.push(...objectFromValue(rec.argument, scopes, seen));
+      continue;
+    }
+    for (const value of Object.values(current as object)) {
+      if (value && typeof value === "object") stack.push(value);
+    }
+  }
+  return returns;
+}
+
+function extractAppConfig(
+  program: Program,
+  filePath: string,
+): { hosts: string[]; basePath?: string } {
+  const scopes = collectConfigScopes(program);
+  const hosts = new Set<string>();
+  const prefixes = new Set<string>();
+  const wantHosts = isLayoutFile(filePath);
+  const wantBase = isNextConfigFile(filePath);
+
+  const readObject = (expr: Expression) => {
+    if (expr.type !== "ObjectExpression") return;
+    for (const prop of expr.properties) {
+      if (prop.type !== "Property" || prop.kind === "get" || prop.kind === "set" || !prop.value) {
+        continue;
+      }
+      const key = propertyName(prop);
+      const raw = literalConfigString(prop.value, scopes);
+      if (key === "metadataBase" && wantHosts) {
+        const host = raw ? httpHost(raw) : null;
+        if (host) hosts.add(host);
+      }
+      if (key === "basePath" && wantBase) {
+        const prefix = raw ? normalizeConfiguredBasePath(raw) : undefined;
+        if (prefix) prefixes.add(prefix);
+      }
+    }
+  };
+
+  const readValue = (expr: Expression) => {
+    for (const object of objectFromValue(expr, scopes)) readObject(object);
+  };
+
+  for (const stmt of program.body) {
+    if (wantBase && stmt.type === "ExportDefaultDeclaration") {
+      const declaration = stmt.declaration;
+      if (declaration.type === "FunctionDeclaration" && declaration.body) {
+        for (const object of directReturnObjects(declaration.body, scopes, new Set())) {
+          readObject(object);
+        }
+      } else if (
+        declaration.type !== "FunctionDeclaration" &&
+        declaration.type !== "ClassDeclaration" &&
+        !declaration.type.startsWith("TS")
+      ) {
+        readValue(declaration as Expression);
+      }
+    }
+    if (wantHosts && stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+      const declaration = stmt.declaration;
+      if (declaration.type === "VariableDeclaration") {
+        for (const decl of declaration.declarations) {
+          if (decl.id.type === "Identifier" && decl.id.name === "metadata" && decl.init) {
+            readValue(decl.init);
+          }
+        }
+      }
+      if (
+        declaration.type === "FunctionDeclaration" &&
+        declaration.id?.name === "generateMetadata" &&
+        declaration.body
+      ) {
+        for (const object of directReturnObjects(declaration.body, scopes, new Set())) {
+          readObject(object);
+        }
+      }
+    }
+    if (
+      wantBase &&
+      stmt.type === "ExpressionStatement" &&
+      stmt.expression.type === "AssignmentExpression"
+    ) {
+      const left = stmt.expression.left;
+      if (
+        left.type === "MemberExpression" &&
+        !left.computed &&
+        left.object.type === "Identifier" &&
+        left.object.name === "module" &&
+        left.property.type === "Identifier" &&
+        left.property.name === "exports"
+      ) {
+        readValue(stmt.expression.right);
+      }
+    }
+  }
+
+  const basePath = prefixes.size === 1 ? [...prefixes][0] : undefined;
+  return { hosts: [...hosts].sort(), ...(basePath ? { basePath } : {}) };
 }
 
 function httpHost(raw: string): string | null {
@@ -342,7 +573,6 @@ interface AstHandlers {
   IfStatement?: (node: Extract<Node, { type: "IfStatement" }>) => void;
   ConditionalExpression?: (node: Extract<Node, { type: "ConditionalExpression" }>) => void;
   LogicalExpression?: (node: Extract<Node, { type: "LogicalExpression" }>) => void;
-  Property?: (node: Extract<Node, { type: "Property" }>) => void;
 }
 
 /**
@@ -1185,9 +1415,6 @@ export function extractModuleInfo(
     membersByObject.set(objectName, set);
   };
   const schemaFactoryRefs: DatabaseRef[] = [];
-  const stringBindings: { name: string; value: string; start: number }[] = [];
-  const originCandidates: Expression[] = [];
-  const basePathCandidates: Expression[] = [];
 
   walkAst(program, {
     JSXElement() {
@@ -1327,25 +1554,7 @@ export function extractModuleInfo(
         }
       }
     },
-    Property(prop) {
-      if (prop.computed || prop.kind === "get" || prop.kind === "set" || !prop.value) return;
-      const key =
-        prop.key.type === "Identifier"
-          ? prop.key.name
-          : prop.key.type === "Literal" && typeof prop.key.value === "string"
-            ? prop.key.value
-            : null;
-      if (!isConfigExpression(prop.value)) return;
-      if (key === "metadataBase" && isLayoutFile(filePath)) originCandidates.push(prop.value);
-      if (key === "basePath" && isNextConfigFile(filePath)) basePathCandidates.push(prop.value);
-    },
     VariableDeclarator(decl) {
-      if (decl.id.type === "Identifier" && decl.init) {
-        const bound = literalString(unwrapExpression(decl.init), new Map());
-        if (bound) {
-          stringBindings.push({ name: decl.id.name, value: bound, start: decl.start });
-        }
-      }
       if (decl.id.type === "ObjectPattern" && decl.init) {
         const source = unwrapExpression(decl.init);
         if (source.type === "Identifier") {
@@ -1449,22 +1658,10 @@ export function extractModuleInfo(
     },
   );
 
-  const bindingsByName = new Map<string, string>();
-  for (const binding of stringBindings.sort((a, b) => a.start - b.start)) {
-    bindingsByName.set(binding.name, binding.value);
-  }
-  const originHosts = [
-    ...new Set(
-      originCandidates
-        .map((candidate) => literalString(candidate, bindingsByName))
-        .map((value) => (value ? httpHost(value) : null))
-        .filter((host): host is string => host !== null),
-    ),
-  ].sort();
-  const configuredBasePath = basePathCandidates
-    .map((candidate) => literalString(candidate, bindingsByName))
-    .map((value) => (value ? normalizeConfiguredBasePath(value) : undefined))
-    .find((value): value is string => value !== undefined);
+  const appConfig =
+    isLayoutFile(filePath) || isNextConfigFile(filePath)
+      ? extractAppConfig(program, filePath)
+      : undefined;
 
   return {
     filePath,
@@ -1492,8 +1689,9 @@ export function extractModuleInfo(
     drizzleCalls,
     drizzleTables,
     schemaFactoryRefs,
-    ...(originHosts.length > 0 ? { originHosts } : {}),
-    ...(configuredBasePath ? { configuredBasePath } : {}),
+    ...(appConfig && appConfig.hosts.length > 0 ? { originHosts: appConfig.hosts } : {}),
+    ...(appConfig?.basePath ? { configuredBasePath: appConfig.basePath } : {}),
+    ...(isNextConfigFile(filePath) ? { hasNextConfig: true } : {}),
     ...(parsed.errors.length > 0 ? { parseErrors: parsed.errors.length } : {}),
   };
 }

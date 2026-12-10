@@ -45,7 +45,7 @@ The Action sends the value in the `x-gittopo-workspace-token` header of the uplo
 
 By default every code file is read. To cap the work, set `max-files` to a whole number, for example `max-files: 2000`. Code files are kept in alphabetical order and the rest are dropped; `0` keeps none. A value that is not a whole number, such as `3abc` or `1.9`, fails the step with `max-files must be a non-negative whole number` before anything is analyzed or uploaded.
 
-When the current map is cut, the warning and step summary say how many code files were dropped. The `dropped-files` output gives that count. If a pull request base comparison drops files, the warning and summary explain that too, and `base-dropped-files` gives the base count. Each output is absent when no files were dropped from that map. Uploads follow the same rules as before. A saved partial map made by this version records that files were dropped, but not how many.
+When the current map is cut, the warning and step summary say how many code files were dropped. The `dropped-files` output gives that count. If a pull request base comparison drops files, the warning and summary explain that too, and `base-dropped-files` gives the base count. Each output is absent when no files were dropped from that map. Uploads follow the same rules as before. New partial maps record the number of omitted files. Older partial maps say that files were dropped but do not record how many.
 
 GitHub starts the file named in `action.yml` without installing packages. Commit the generated JavaScript and the parser and import resolver for each GitHub runner platform together.
 

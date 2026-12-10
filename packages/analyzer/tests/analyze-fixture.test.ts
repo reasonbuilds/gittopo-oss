@@ -337,7 +337,8 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(truncated.stats.truncated).toBe(true);
     expect(truncated.stats.totalFiles).toBe(1);
     expect(droppedCodeFiles).toBe(1);
-    expect(truncated.stats).not.toHaveProperty("droppedCodeFiles");
+    expect(truncated.stats.droppedCodeFiles).toBe(1);
+    expect(ir.stats).not.toHaveProperty("droppedCodeFiles");
   });
 
   it("retains every code file by default and counts only code files removed by a limit", async () => {

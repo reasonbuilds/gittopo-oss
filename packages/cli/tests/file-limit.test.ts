@@ -71,13 +71,17 @@ describe("file limit notice in every command", () => {
     const raw = await readFile(outFile, "utf8");
     const written = JSON.parse(raw) as { stats: Record<string, unknown> };
     expect(Object.keys(written.stats).sort()).toEqual([
+      "droppedCodeFiles",
       "totalEdges",
       "totalFiles",
       "totalNodes",
       "truncated",
     ]);
     expect(raw).not.toContain("File limit");
-    expect(parseGraphIR(written).stats.truncated).toBe(true);
+    expect(parseGraphIR(written).stats).toMatchObject({
+      truncated: true,
+      droppedCodeFiles: DROPPED,
+    });
   });
 
   it("`analyze --out -` keeps a valid map on stdout and puts the notice on stderr", async () => {
@@ -180,6 +184,12 @@ describe("file limit notice in every command", () => {
     const changed = ir.nodes.find((n) => n.filePath)?.filePath;
     expect(changed).toBeTruthy();
 
+    const counted = createCaptureIO();
+    expect(await runCli(["blast", outFile, "--changed", String(changed)], counted.io)).toBe(0);
+    expect(counted.stdout).toContain(NOTICE);
+    const { droppedCodeFiles, ...legacyStats } = ir.stats;
+    expect(droppedCodeFiles).toBe(DROPPED);
+    await writeFile(outFile, JSON.stringify({ ...ir, stats: legacyStats }));
     const text = createCaptureIO();
     expect(await runCli(["blast", outFile, "--changed", String(changed)], text.io)).toBe(0);
     expect(text.stdout).toContain(UNKNOWN_COUNT_NOTICE);

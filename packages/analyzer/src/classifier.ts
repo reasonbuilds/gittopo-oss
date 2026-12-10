@@ -55,26 +55,71 @@ function stripExtension(fileName: string): string {
   return fileName.replace(/\.(?:[cm]?[tj]sx?)$/i, "");
 }
 
+function isCodeFileName(name: string): boolean {
+  return /\.(?:[cm]?[tj]sx?)$/i.test(name);
+}
+
+function isAppDirectoryName(name: string): boolean {
+  return name === "app" || /^app\.[^/]+$/i.test(name);
+}
+
+const APP_ROOTS = new Set(["apps", "packages", "services"]);
+
 function deriveAppAndInnerPath(filePath: string): {
   appId: string;
+  appKey: string;
   monorepoPackage: string | null;
   innerPath: string;
 } {
   const parts = filePath.split("/");
-  if ((parts[0] === "apps" || parts[0] === "packages") && parts[1]) {
-    const pkgSlug = slugify(parts[1]);
+  const root = parts[0] ?? "";
+  const name = parts[1] ?? "";
+  if (APP_ROOTS.has(root) && name && !isCodeFileName(name)) {
+    const nameSlug = slugify(name);
+    const appKey = `${root}:${nameSlug}`;
     const rest = parts.slice(2).join("/");
     return {
-      appId: `app:${pkgSlug}`,
-      monorepoPackage: parts[0] === "packages" ? pkgSlug : null,
+      appId: `app:${appKey}`,
+      appKey,
+      monorepoPackage: root === "packages" ? nameSlug : null,
       innerPath: rest.replace(/^src\//, ""),
     };
   }
   return {
     appId: "app:main",
+    appKey: "main",
     monorepoPackage: null,
     innerPath: filePath.replace(/^src\//, ""),
   };
+}
+
+function areaNameFromDomainId(domainId: string): string {
+  const rest = domainId.startsWith("domain:") ? domainId.slice("domain:".length) : domainId;
+  const colon = rest.lastIndexOf(":");
+  return colon === -1 ? rest : rest.slice(colon + 1);
+}
+
+function appDirectoryAreaSlug(afterAppDir: readonly string[]): string {
+  const rest = afterAppDir.filter((segment) => !(segment.startsWith("(") && segment.endsWith(")")));
+  let index = 0;
+  while (rest[index] && /^app\.[^/]+$/i.test(rest[index] ?? "")) {
+    index += 1;
+  }
+  const seg = rest[index];
+  if (seg === "api") {
+    const apiSeg = rest[index + 1];
+    if (apiSeg && !isCodeFileName(apiSeg)) {
+      return slugify(apiSeg.replace(/^\[+|\]+$/g, ""));
+    }
+    return "api";
+  }
+  if (seg === "actions" && rest[index + 1]) {
+    return slugify(stripExtension(rest[index + 1] ?? ""));
+  }
+  if (seg && !isCodeFileName(seg)) {
+    return slugify(seg.replace(/^\[+|\]+$/g, ""));
+  }
+  return "core";
 }
 
 export function extractApiRoutePattern(filePath: string): string | undefined {
@@ -153,7 +198,7 @@ function deriveDomainSlug(
   // Monorepo library packages (e.g. packages/graph-ir/src/...) group cleanly by package name
   if (
     monorepoPackage &&
-    first !== "app" &&
+    !isAppDirectoryName(first) &&
     first !== "pages" &&
     first !== "features" &&
     first !== "modules"
@@ -161,23 +206,8 @@ function deriveDomainSlug(
     return monorepoPackage;
   }
 
-  if (first === "app") {
-    const rest = parts.slice(1).filter((s) => !(s.startsWith("(") && s.endsWith(")")));
-    if (rest[0] === "api") {
-      const seg = rest[1];
-      if (seg && !/^route\.(t|j)sx?$/i.test(seg)) {
-        return slugify(seg.replace(/^\[+|\]+$/g, ""));
-      }
-      return "api";
-    }
-    if (rest[0] === "actions" && rest[1]) {
-      return slugify(stripExtension(rest[1]));
-    }
-    const seg = rest[0];
-    if (seg && !/^(page|layout|route|loading|error|template)\.(t|j)sx?$/i.test(seg)) {
-      return slugify(seg.replace(/^\[+|\]+$/g, ""));
-    }
-    return "core";
+  if (isAppDirectoryName(first)) {
+    return appDirectoryAreaSlug(parts.slice(1));
   }
 
   if (first === "pages") {
@@ -256,7 +286,7 @@ function buildNodeLabel(filePath: string, kind: NodeKind): string {
 
 export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): FileClassification {
   const { filePath } = mod;
-  const { appId, monorepoPackage, innerPath } = deriveAppAndInnerPath(filePath);
+  const { appId, appKey, monorepoPackage, innerPath } = deriveAppAndInnerPath(filePath);
 
   let kind: NodeKind;
   let lane: ArchLane;
@@ -316,7 +346,7 @@ export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): File
     lane,
     label: buildNodeLabel(filePath, kind),
     appId,
-    domainId: `domain:${domainSlug}`,
+    domainId: `domain:${appKey}:${domainSlug}`,
     ...(isUtility ? { isUtility: true } : {}),
     ...(apiRoutePattern ? { apiRoutePattern } : {}),
   };
@@ -372,7 +402,7 @@ export function buildDomains(nodes: GraphNode[]): GraphDomain[] {
       }
     }
 
-    const slug = domainId.replace(/^domain:/, "");
+    const slug = areaNameFromDomainId(domainId);
     domains.push({
       id: domainId,
       label: formatDomainLabel(slug),

@@ -2182,3 +2182,72 @@ it("names the likely-only tables in the summary of a high-impact file", () => {
     certain.issues.map((i) => [i.id, i.pointsDeducted]),
   );
 });
+
+describe("area ids that include the app", () => {
+  function peerGraph(leftId: string, rightId: string): GraphIR {
+    const nodes: GraphIR["nodes"] = [leftId, rightId].flatMap((domainId, domainIndex) =>
+      [0, 1].map((index) => ({
+        id: `file:apps/web/features/peer-${domainIndex}/m${index}.ts`,
+        label: `m${index}.ts`,
+        kind: "service" as const,
+        lane: "domain" as const,
+        filePath: `apps/web/features/peer-${domainIndex}/m${index}.ts`,
+        domainId,
+        exportedSymbols: [`m${domainIndex}${index}`],
+      })),
+    );
+    const edges: GraphIR["edges"] = [
+      ["file:apps/web/features/peer-0/m0.ts", "file:apps/web/features/peer-1/m0.ts"],
+      ["file:apps/web/features/peer-0/m1.ts", "file:apps/web/features/peer-1/m1.ts"],
+      ["file:apps/web/features/peer-1/m0.ts", "file:apps/web/features/peer-0/m0.ts"],
+      ["file:apps/web/features/peer-1/m1.ts", "file:apps/web/features/peer-0/m1.ts"],
+    ].map(([source, target], index) => ({
+      id: `e-${index}`,
+      source: source ?? "",
+      target: target ?? "",
+      kind: "import" as const,
+      confidence: "deterministic" as const,
+      symbols: ["value"],
+    }));
+    return {
+      schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+      repo: {
+        owner: "acme",
+        name: "areas",
+        commitSha: "6666666666666666666666666666666666666666",
+      },
+      generatedAt: "2026-12-09T00:00:00.000Z",
+      analyzerVersion: "0.1.0",
+      redacted: false,
+      stats: { totalFiles: 4, totalNodes: 4, totalEdges: 4, truncated: false },
+      domains: [
+        { id: leftId, label: "Left", lane: "domain", nodeCount: 2 },
+        { id: rightId, label: "Right", lane: "domain", nodeCount: 2 },
+      ],
+      nodes,
+      edges,
+    };
+  }
+
+  it("keeps shared-foundation and peer-area scores when the area id includes the app", () => {
+    const sharedOld = scoreRepoHealth(peerGraph("domain:ui", "domain:checkout"));
+    const sharedNew = scoreRepoHealth(peerGraph("domain:apps:web:ui", "domain:apps:web:checkout"));
+    expect(sharedOld.issues.filter((issue) => issue.category === "cross_domain_tangle")).toEqual(
+      [],
+    );
+    expect(sharedNew.score).toBe(sharedOld.score);
+    expect(sharedNew.issues.map((issue) => issue.category)).toEqual(
+      sharedOld.issues.map((issue) => issue.category),
+    );
+
+    const peerOld = scoreRepoHealth(peerGraph("domain:billing", "domain:invoices"));
+    const peerNew = scoreRepoHealth(
+      peerGraph("domain:apps:web:billing", "domain:apps:web:invoices"),
+    );
+    expect(peerOld.issues.some((issue) => issue.category === "cross_domain_tangle")).toBe(true);
+    expect(peerNew.score).toBe(peerOld.score);
+    expect(peerNew.issues.map((issue) => issue.category)).toEqual(
+      peerOld.issues.map((issue) => issue.category),
+    );
+  });
+});

@@ -160,10 +160,10 @@ describe("@gittopo/mcp-local", () => {
       { domain: "billing" },
     );
     expect(billingDomain.zoomLevel).toBe("L2");
-    expect(billingDomain.focusDomain).toBe("domain:billing");
+    expect(billingDomain.focusDomain).toBe("domain:main:billing");
     expect(billingDomain.domainNodes?.length).toBeGreaterThan(0);
     expect(billingDomain.canvasUrl).toBe(
-      "https://gittopo.com/acme/next-saas-demo?zoom=L2&domain=domain%3Abilling",
+      "https://gittopo.com/acme/next-saas-demo?zoom=L2&domain=domain%3Amain%3Abilling",
     );
     expect(serializeCompactToolOutput(billingDomain).length).toBeLessThan(8000);
   });

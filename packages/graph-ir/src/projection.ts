@@ -14,6 +14,12 @@ import {
 } from "./schema.js";
 import { scoreUtilities } from "./utility-scorer.js";
 
+function areaNameFromDomainId(domainId: string): string {
+  const rest = domainId.startsWith("domain:") ? domainId.slice("domain:".length) : domainId;
+  const colon = rest.lastIndexOf(":");
+  return colon === -1 ? rest : rest.slice(colon + 1);
+}
+
 const KIND_PRIORITY: Record<NodeKind, number> = {
   app: 100,
   domain: 95,
@@ -222,7 +228,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
       const lane = meta?.lane ?? "domain";
       candidates.push({
         id: domainId,
-        label: meta?.label ?? domainId.replace(/^domain:/, ""),
+        label: meta?.label ?? areaNameFromDomainId(domainId),
         kind: "domain",
         lane,
         partition: ARCH_LANE_PARTITION[lane],
@@ -286,7 +292,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
 
     const parentContainer: ProjectedNode = {
       id: focusDomainId,
-      label: domainMeta?.label ?? focusDomainId.replace(/^domain:/, ""),
+      label: domainMeta?.label ?? areaNameFromDomainId(focusDomainId),
       kind: "domain",
       lane: domainLane,
       partition: ARCH_LANE_PARTITION[domainLane],

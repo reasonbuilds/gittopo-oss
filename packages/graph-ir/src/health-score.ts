@@ -283,16 +283,21 @@ function isTestOrExampleNode(node: GraphNode): boolean {
   );
 }
 
+function areaNameFromDomainId(domainId: string): string {
+  const rest = domainId.startsWith("domain:") ? domainId.slice("domain:".length) : domainId;
+  const colon = rest.lastIndexOf(":");
+  return colon === -1 ? rest : rest.slice(colon + 1);
+}
+
 function isSharedFoundationDomain(domainId: string): boolean {
-  const slug = domainId.replace(/^domain:/, "");
-  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(slug);
+  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(areaNameFromDomainId(domainId));
 }
 
 function isExemptHotspotModule(helpers: ReadonlySet<string>, node: GraphNode): boolean {
   if (isUtilityNode(helpers, node)) return true;
   if (node.kind === "component" || node.lane === "ui") return true;
   if (isTestOrExampleNode(node)) return true;
-  const domainSlug = node.domainId?.replace(/^domain:/, "") ?? "";
+  const domainSlug = node.domainId ? areaNameFromDomainId(node.domainId) : "";
   if (EXEMPT_HOTSPOT_DOMAIN_SLUGS.has(domainSlug)) return true;
   const candidatePath = node.filePath ?? node.label ?? "";
   if (REACT_HOOK_FILE_RE.test(candidatePath)) return true;
@@ -924,9 +929,9 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
 
     tangles.push({
       domainAId: pairA,
-      domainALabel: domainLabelMap.get(pairA) ?? pairA.replace(/^domain:/, ""),
+      domainALabel: domainLabelMap.get(pairA) ?? areaNameFromDomainId(pairA),
       domainBId: pairB,
-      domainBLabel: domainLabelMap.get(pairB) ?? pairB.replace(/^domain:/, ""),
+      domainBLabel: domainLabelMap.get(pairB) ?? areaNameFromDomainId(pairB),
       bidirectional,
       edgeCount: totalEdges,
       edges: formattedEdges,

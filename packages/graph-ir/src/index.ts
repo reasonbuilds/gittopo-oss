@@ -30,6 +30,7 @@ export {
   detectAiSdks,
   detectClientToServerLeaks,
   describeUnconfirmedClientToServerLeaks,
+  describeTestFilesLeftOut,
   detectUnconfirmedClientToServerLeaks,
   marksTypeOnlyLinks,
   detectCrossDomainTangles,
@@ -93,6 +94,7 @@ export {
   RepoMetaSchema,
   type RiskLevel,
   type TableQueryEvidence,
+  type TestImpact,
   type ZoomLevel,
   type ZoomQuery,
 } from "./schema.js";

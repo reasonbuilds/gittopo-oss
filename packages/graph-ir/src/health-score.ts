@@ -45,6 +45,8 @@ export interface RepoHealthMetrics {
   totalRoutes: number;
   totalTables: number;
   aiSdksDetected: string[];
+  /** Test files that import other files and were not counted as importers. */
+  testFilesLeftOut?: number;
 }
 
 export interface RepoHealthScore {
@@ -672,24 +674,29 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   );
 }
 
-export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDetail[] {
-  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
-  const totalFiles = Math.max(1, graph.stats.totalFiles);
-  const directThreshold = Math.max(8, Math.round(Math.sqrt(totalFiles) * 1.5));
-  const minCandidateInDegree = totalFiles <= 250 ? 3 : directThreshold;
+export function describeTestFilesLeftOut(count: number): string {
+  return `${count} test ${count === 1 ? "file was" : "files were"} left out of importer counts.`;
+}
 
-  const helpers = sharedHelperIds(graph);
+function tallyImporters(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+  helpers: ReadonlySet<string>,
+) {
   const inDegree = new Map<string, number>();
   const outDegree = new Map<string, number>();
   const directCallersByTarget = new Map<string, Set<string>>();
+  const leftOutTestFiles = new Set<string>();
 
   for (const edge of graph.edges) {
     if (edge.typeOnly === true) continue;
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
+    if (src.testFile === true) leftOutTestFiles.add(src.id);
     if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
     if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
+    if (src.testFile === true || tgt.testFile === true) continue;
 
     outDegree.set(src.id, (outDegree.get(src.id) ?? 0) + 1);
     inDegree.set(tgt.id, (inDegree.get(tgt.id) ?? 0) + 1);
@@ -697,6 +704,25 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     callers.add(src.id);
     directCallersByTarget.set(tgt.id, callers);
   }
+
+  return { inDegree, outDegree, directCallersByTarget, testFilesLeftOut: leftOutTestFiles.size };
+}
+
+function measureHighImpact(graph: GraphIR): {
+  hotspots: HighBlastRadiusDetail[];
+  testFilesLeftOut: number;
+} {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  const totalFiles = Math.max(1, graph.stats.totalFiles);
+  const directThreshold = Math.max(8, Math.round(Math.sqrt(totalFiles) * 1.5));
+  const minCandidateInDegree = totalFiles <= 250 ? 3 : directThreshold;
+
+  const helpers = sharedHelperIds(graph);
+  const { inDegree, outDegree, directCallersByTarget, testFilesLeftOut } = tallyImporters(
+    graph,
+    nodeMap,
+    helpers,
+  );
 
   // Evaluate top 40 candidate business-logic, server, API, auth, billing, or data-access modules
   const candidates = graph.nodes
@@ -793,7 +819,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     });
   }
 
-  return hotspots.sort((a, b) => {
+  hotspots.sort((a, b) => {
     const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
     if (sevDiff !== 0) return sevDiff;
     const impactDiff = b.impactCount - a.impactCount;
@@ -805,6 +831,11 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     if (surfaceDiff !== 0) return surfaceDiff;
     return compareLex(a.filePath, b.filePath);
   });
+  return { hotspots, testFilesLeftOut };
+}
+
+export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDetail[] {
+  return measureHighImpact(graph).hotspots;
 }
 
 export function detectCrossDomainTangles(
@@ -1091,7 +1122,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   const leaks = detectClientToServerLeaks(graph);
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
-  const hotspots = findHighBlastRadiusHotspots(graph);
+  const { hotspots, testFilesLeftOut } = measureHighImpact(graph);
   const { crossDomainEdgeCount, tangles } = findTanglesWithLinkKinds(
     graph,
     new Set(cycleReport.cycleEdgeIds),
@@ -1297,6 +1328,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     totalRoutes,
     totalTables,
     aiSdksDetected,
+    ...(testFilesLeftOut > 0 ? { testFilesLeftOut } : {}),
   };
 
   let summary = buildHealthSummary(metrics);
@@ -1310,6 +1342,9 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   }
   if (unconfirmedLeakCount > 0) {
     summary = `${summary} ${describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount)}`;
+  }
+  if (testFilesLeftOut > 0) {
+    summary = `${summary} ${describeTestFilesLeftOut(testFilesLeftOut)}`;
   }
 
   return {

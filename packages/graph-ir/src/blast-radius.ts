@@ -9,6 +9,7 @@ import type {
   PrArchitectureDiff,
   RiskLevel,
   TableQueryEvidence,
+  TestImpact,
 } from "./schema.js";
 
 export interface BlastRadiusOptions {
@@ -125,6 +126,8 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
   const measure = (excluded?: Set<string>) =>
     measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
+  const testImpact = collectTestImpact(nodeMap, result);
+  if (testImpact) result.testImpact = testImpact;
   const buildTimeImpact =
     typeReverseAdj.size > 0
       ? measureBuildTimeImpact(
@@ -165,6 +168,29 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries),
   };
   return result;
+}
+
+function describeTestImpact(count: number): string {
+  return count === 1
+    ? "1 test file is touched by this change."
+    : `${count} test files are touched by this change.`;
+}
+
+/**
+ * Test files reached by the change, other than the changed files themselves. They stay in the
+ * impact subgraph. Listing them here keeps a test that exercises the changed code visible.
+ */
+function collectTestImpact(
+  nodeMap: Map<string, GraphNode>,
+  result: BlastRadiusResult,
+): TestImpact | undefined {
+  const changed = new Set(result.changedNodeIds);
+  const nodeIds = result.subgraphNodeIds.filter((id) => {
+    if (changed.has(id)) return false;
+    return nodeMap.get(id)?.testFile === true;
+  });
+  if (nodeIds.length === 0) return undefined;
+  return { nodeIds, note: describeTestImpact(nodeIds.length) };
 }
 
 function describeBuildTimeImpact(count: number): string {

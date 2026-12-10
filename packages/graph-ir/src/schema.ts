@@ -76,6 +76,12 @@ export const GraphNodeSchema = z
      * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
      */
     serverOnly: z.boolean().optional(),
+    /**
+     * True when this file is a test file. Its name is *.test.* or *.spec.*, or it sits in a
+     * __tests__ folder. A page or route the framework serves is not recorded as a test file merely
+     * because a folder name looks unrelated.
+     */
+    testFile: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })
@@ -336,6 +342,12 @@ export interface TableQueryEvidence {
   riskNote: string;
 }
 
+/** Test files a change touches. They stay in the impact subgraph and are listed on their own. */
+export interface TestImpact {
+  nodeIds: string[];
+  note: string;
+}
+
 /** Files that depend on the change only through links that import types, which TypeScript removes. */
 export interface BuildTimeImpact {
   nodeIds: string[];
@@ -360,6 +372,11 @@ export interface BlastRadiusResult {
   riskLevel: RiskLevel;
   /** Present when a file depends on the change only through imports of types. It never raises the risk level. */
   buildTimeImpact?: BuildTimeImpact;
+  /**
+   * Present when a test file is touched by the change and is not itself one of the changed files.
+   * The file also stays in the impact subgraph, so a test that exercises the change is not hidden.
+   */
+  testImpact?: TestImpact;
 }
 
 export interface PrArchitectureDiff {

@@ -179,6 +179,47 @@ describe("@gittopo/cli", () => {
     expect(json.buildTimeImpact.nodeIds).toEqual(["file:app/orders/page.tsx", "file:format.ts"]);
     expect(json.buildTimeImpact.note).toMatch(/build-time impact/);
   });
+  it("lists the test files a change reaches under their own heading in blast", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "app/pay"), { recursive: true });
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "app/pay/page.tsx"),
+      'import { pay } from "../../pay";\nexport default function P() { return <p>{pay()}</p>; }\n',
+    );
+    await writeFile(
+      path.join(dir, "pay.test.ts"),
+      'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+    );
+    const map = path.join(dir, "graph.json");
+    expect(await runCli(["analyze", dir, "--out", map], createCaptureIO().io)).toBe(0);
+
+    const blast = async (args: string[]) => {
+      const cap = createCaptureIO();
+      expect(await runCli(["blast", map, "--changed", "pay.ts", ...args], cap.io)).toBe(0);
+      return cap.stdout.join("\n");
+    };
+    const ir = JSON.parse(await readFile(map, "utf8"));
+    ir.nodes = ir.nodes.map(({ testFile: _mark, ...node }: Record<string, unknown>) => node);
+    await writeFile(map, JSON.stringify(ir));
+    const unmarked = await blast([]);
+    expect(unmarked).not.toContain("Tests Touched");
+
+    for (const node of ir.nodes) if (node.filePath === "pay.test.ts") node.testFile = true;
+    await writeFile(map, JSON.stringify(ir));
+    const marked = await blast([]);
+    expect(marked).toContain("Tests Touched:      pay.test.ts (service)");
+    expect(marked).toContain("1 test file is touched by this change.");
+    expect(marked).toContain("Impacted Subgraph:  3 nodes");
+    expect(marked.replace(/\n {2}Tests Touched:.*\n.*/, "")).toBe(unmarked);
+
+    const json = JSON.parse(await blast(["--json"]));
+    expect(json.testImpact).toEqual({
+      nodeIds: ["file:pay.test.ts"],
+      note: "1 test file is touched by this change.",
+    });
+    expect(json.subgraphNodeIds).toContain("file:pay.test.ts");
+  });
   it("reports unlinked database calls without mixing the report into the map", async () => {
     const dir = await makeTempDir();
     await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");

@@ -104,12 +104,80 @@ describe("test files in the map", () => {
     const plain = scoreRepoHealth(payGraph(false));
 
     expect(marked.metrics.testFilesLeftOut).toBe(8);
+    expect(marked.summary).toBe(
+      "No client-to-server leaks, circular imports, or high-impact hotspots across 10 files. Imports from test files do not count toward high-impact files. 8 test files were left out.",
+    );
     expect(marked.summary).toContain(describeTestFilesLeftOut(8));
-    expect(marked.summary).toContain("8 test files were left out of importer counts.");
     expect(marked.issues.some((issue) => issue.id === "high_blast_radius:src/pay.ts")).toBe(false);
     expect(plain.issues.some((issue) => issue.id === "high_blast_radius:src/pay.ts")).toBe(true);
     expect(plain.metrics.testFilesLeftOut).toBeUndefined();
     expect(plain.summary).not.toContain("left out");
+  });
+
+  it("uses the mark when file names are hidden", () => {
+    const hide = (ir: GraphIR): GraphIR => {
+      const ids = new Map(ir.nodes.map((item, index) => [item.id, `file:redacted/${index}.ts`]));
+      return {
+        ...ir,
+        redacted: true,
+        nodes: ir.nodes.map((item, index) => ({
+          ...item,
+          id: ids.get(item.id) ?? item.id,
+          label: `${index}.ts`,
+          filePath: `redacted/${index}.ts`,
+        })),
+        edges: ir.edges.map((link) => ({
+          ...link,
+          id: `${ids.get(link.source)}->${ids.get(link.target)}`,
+          source: ids.get(link.source) ?? link.source,
+          target: ids.get(link.target) ?? link.target,
+        })),
+      };
+    };
+    const marked = scoreRepoHealth(hide(payGraph(true)));
+    expect(marked.metrics.highBlastRadiusFiles).toBe(0);
+    expect(marked.metrics.testFilesLeftOut).toBe(8);
+    expect(scoreRepoHealth(hide(payGraph(false))).metrics.highBlastRadiusFiles).toBe(1);
+  });
+
+  it("counts a test file as left out only when it imports a file that would have been counted", () => {
+    const table: GraphNode = {
+      id: "table:orders",
+      label: "orders",
+      kind: "db_table",
+      lane: "data",
+      exportedSymbols: [],
+    };
+    const ir = graph(
+      [
+        node("src/pay.ts"),
+        table,
+        node("src/checks/pay.ts", "service", { testFile: true }),
+        node("src/checks/twice.ts", "service", { testFile: true }),
+        node("src/checks/setup.ts", "service", { testFile: true }),
+        node("src/checks/query.ts", "service", { testFile: true }),
+        node("src/checks/types.ts", "service", { testFile: true }),
+        node("examples/demo.ts", "service"),
+        node("src/checks/demo.ts", "service", { testFile: true }),
+      ],
+      [
+        edge("src/checks/pay.ts", "src/pay.ts"),
+        edge("src/checks/twice.ts", "src/pay.ts"),
+        { ...edge("src/checks/twice.ts", "src/pay.ts"), id: "twice-call", kind: "route_call" },
+        edge("src/checks/setup.ts", "src/checks/pay.ts"),
+        {
+          id: "query",
+          source: "file:src/checks/query.ts",
+          target: "table:orders",
+          kind: "db_query",
+          confidence: "deterministic",
+          symbols: [],
+        },
+        { ...edge("src/checks/types.ts", "src/pay.ts"), typeOnly: true },
+        edge("src/checks/demo.ts", "examples/demo.ts"),
+      ],
+    );
+    expect(scoreRepoHealth(ir).metrics.testFilesLeftOut).toBe(2);
   });
 
   it("does not treat a missing field as a test file, including a served route in a folder named test", () => {
@@ -196,7 +264,9 @@ describe("test files in the map", () => {
       [node("src/pay.ts"), node("src/checks/one.ts", "service", { testFile: true })],
       [edge("src/checks/one.ts", "src/pay.ts")],
     );
-    expect(scoreRepoHealth(ir).summary).toContain("1 test file was left out of importer counts.");
+    expect(scoreRepoHealth(ir).summary).toContain(
+      "Imports from test files do not count toward high-impact files. 1 test file was left out.",
+    );
     expect(computeBlastRadius(ir, { changedNodeIds: ["file:src/pay.ts"] }).testImpact?.note).toBe(
       "1 test file is touched by this change.",
     );

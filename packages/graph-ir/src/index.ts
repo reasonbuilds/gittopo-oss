@@ -11,6 +11,7 @@ export {
   computePrArchitectureDiff,
   describeQueryRisk,
   describeTableQueryEvidence,
+  describeTestImpact,
 } from "./blast-radius.js";
 export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
 export {

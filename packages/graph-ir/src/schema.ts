@@ -77,9 +77,8 @@ export const GraphNodeSchema = z
      */
     serverOnly: z.boolean().optional(),
     /**
-     * True when this file is a test file. Its name is *.test.* or *.spec.*, or it sits in a
-     * __tests__ folder. A page or route the framework serves is not recorded as a test file merely
-     * because a folder name looks unrelated.
+     * True when the file is a test file. Imports from it do not make another file high-impact, and
+     * change impact lists it under its own heading while keeping it in the impact.
      */
     testFile: z.boolean().optional(),
     summary: z.string().max(400).optional(),

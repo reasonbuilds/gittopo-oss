@@ -169,6 +169,12 @@ export interface BuildTimeImpactSummary {
   hopLimit?: { maxHops: number; truncated: boolean };
 }
 
+export interface TestImpactSummary {
+  count: number;
+  files: string[];
+  note: string;
+}
+
 export interface BlastRadiusToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   riskLevel: RiskLevel;
@@ -198,6 +204,7 @@ export interface BlastRadiusToolResult extends FileLimitFields {
   impactedExternals: Array<{ id: string; label: string; hops: number }>;
   crossedDomains: Array<{ id: string; label: string }>;
   hopBreakdown: Record<string, BlastRadiusHopEntry[]>;
+  testImpact?: TestImpactSummary;
   buildTimeImpact?: BuildTimeImpactSummary;
   canvasUrl?: string;
 }
@@ -261,6 +268,7 @@ export interface PrArchitectureDiffToolResult extends FileLimitFields {
     externals: string[];
     crossedDomains: string[];
   };
+  testImpact?: TestImpactSummary;
   buildTimeImpact?: BuildTimeImpactSummary;
   prUrl?: string;
   canvasUrl?: string;
@@ -345,6 +353,21 @@ function normalizePathQuery(raw: string): string {
 function formatNodeRef(node: GraphNode | undefined, fallbackId: string): string {
   if (!node) return fallbackId;
   return node.filePath ?? node.id;
+}
+
+function summarizeTestImpact(
+  blast: BlastRadiusResult,
+  nodeMap: Map<string, GraphNode>,
+): { testImpact: TestImpactSummary } | undefined {
+  const impact = blast.testImpact;
+  if (!impact) return undefined;
+  return {
+    testImpact: {
+      count: impact.nodeIds.length,
+      files: impact.nodeIds.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),
+      note: impact.note,
+    },
+  };
 }
 
 function summarizeBuildTimeImpact(
@@ -852,6 +875,7 @@ export function getBlastRadius(
       id,
       label: domainNames.get(id) ?? id,
     })),
+    ...summarizeTestImpact(blast, nodeMap),
     hopBreakdown,
     ...summarizeBuildTimeImpact(blast, nodeMap),
     ...mapLinks(ctx, canvasPath),
@@ -1087,6 +1111,7 @@ export function getPrArchitectureDiff(
           .map((id) => nodeMap.get(id)?.label ?? id),
         crossedDomains: diff.blastRadius.crossedDomains.slice(0, 20),
       },
+      ...summarizeTestImpact(diff.blastRadius, nodeMap),
       ...summarizeBuildTimeImpact(diff.blastRadius, nodeMap),
       ...mapLinks(ctx, canvasPath, prPath),
     };
@@ -1141,6 +1166,7 @@ export function getPrArchitectureDiff(
       externals: blast.impactedExternals.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
       crossedDomains: blast.crossedDomains.slice(0, 20),
     },
+    ...summarizeTestImpact(blast, nodeMap),
     ...summarizeBuildTimeImpact(blast, nodeMap),
     ...mapLinks(ctx, prPath, prPath),
   };

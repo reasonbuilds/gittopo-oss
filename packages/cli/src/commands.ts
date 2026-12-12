@@ -433,6 +433,12 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
   io.stdout(
     `  Crossed Domains:    ${result.crossedDomains.length > 0 ? result.crossedDomains.map((d) => areaDisplayName(domainNames, d)).join(", ") : "none"}`,
   );
+  if (result.testImpact) {
+    io.stdout(
+      `  Tests Touched:      ${result.testImpact.nodeIds.map((id) => formatNodeDisplay(nodeMap.get(id), id)).join(", ")}`,
+    );
+    io.stdout(`  ${result.testImpact.note}`);
+  }
   const buildTime = result.buildTimeImpact;
   if (buildTime) {
     io.stdout(

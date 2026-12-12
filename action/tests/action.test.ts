@@ -16,6 +16,7 @@ import {
   OidcTokenError,
   prepareUploadPayload,
   readActionOptionsFromEnv,
+  renderActionStepSummary,
   requestGitHubOidcToken,
   runMain,
   runZeroTrustAction,
@@ -441,6 +442,50 @@ describe("@gittopo/action", () => {
     expect(result.stepSummary).toContain(
       "- 1 file depends on the change only through imports of types. This is a build-time impact.",
     );
+  });
+
+  it("lists test files the change reaches under their own label, and leaves names out when hidden", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "receipt.ts"),
+      'import { pay } from "./pay";\nexport const paid = pay() === 1;\n',
+    );
+    const result = await runZeroTrustAction({
+      workingDirectory: dir,
+      owner: "local",
+      name: "pay",
+      commitSha: "abcdef1",
+      dryRun: true,
+      changedFiles: ["pay.ts"],
+    });
+    expect(result.outputs.testsTouched).toBeUndefined();
+    expect(result.stepSummary).not.toContain("Tests touched");
+
+    const files = Array.from({ length: 12 }, (_, index) => `checks/case-${index}.test.ts`);
+    const render = (testsTouched: { note: string; files?: string[] }) =>
+      renderActionStepSummary({
+        ir: result.ir,
+        outputs: { ...result.outputs, testsTouched },
+        cycles: result.cycles,
+        uploaded: false,
+        dryRun: true,
+        rawBytes: result.rawBytes,
+        gzipBytes: result.gzipBytes,
+        failedCycleGate: false,
+      });
+    const listed = render({ note: "12 test files are touched by this change.", files });
+    expect(listed).toContain(
+      [
+        "- **Tests touched:** 12 test files are touched by this change.",
+        ...files.slice(0, 10).map((file) => `  - \`${file}\``),
+        "  - 2 more not shown.",
+      ].join("\n"),
+    );
+    expect(listed).not.toContain("case-10");
+    const hidden = render({ note: "12 test files are touched by this change." });
+    expect(hidden).toContain("- **Tests touched:** 12 test files are touched by this change.\n");
+    expect(hidden).not.toContain("checks/");
   });
 
   it("keeps the cycle gate separate from the risk of the changed files", async () => {

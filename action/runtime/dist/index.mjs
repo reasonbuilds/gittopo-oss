@@ -269,6 +269,9 @@ function computeBlastRadius(ir, options) {
   }
   const measure = (excluded) => measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
+  const testImpact = collectTestImpact(nodeMap, result);
+  if (testImpact)
+    result.testImpact = testImpact;
   const buildTimeImpact = typeReverseAdj.size > 0 ? measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, result, options.maxUpstreamHops, () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj)) : void 0;
   if (buildTimeImpact)
     result.buildTimeImpact = buildTimeImpact;
@@ -302,6 +305,20 @@ function computeBlastRadius(ir, options) {
     riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries)
   };
   return result;
+}
+function describeTestImpact(count) {
+  return count === 1 ? "1 test file is touched by this change." : `${count} test files are touched by this change.`;
+}
+function collectTestImpact(nodeMap, result) {
+  const changed = new Set(result.changedNodeIds);
+  const nodeIds = result.subgraphNodeIds.filter((id) => {
+    if (changed.has(id))
+      return false;
+    return nodeMap.get(id)?.testFile === true;
+  });
+  if (nodeIds.length === 0)
+    return void 0;
+  return { nodeIds, note: describeTestImpact(nodeIds.length) };
 }
 function describeBuildTimeImpact(count) {
   if (count === 0) {
@@ -5003,6 +5020,11 @@ var GraphNodeSchema = external_exports.object({
    * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
    */
   serverOnly: external_exports.boolean().optional(),
+  /**
+   * True when the file is a test file. Imports from it do not make another file high-impact, and
+   * change impact lists it under its own heading while keeping it in the impact.
+   */
+  testFile: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();
@@ -11482,6 +11504,10 @@ function changedFileImpact(ir, changedFiles) {
   ).map((n) => n.id);
   return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : void 0;
 }
+function testFilePaths(ir, nodeIds) {
+  const paths = new Map(ir.nodes.map((n) => [n.id, n.filePath ?? n.id]));
+  return nodeIds.map((id) => paths.get(id) ?? id);
+}
 function git2(cwd, args, env) {
   return execFileSync2("git", args, {
     cwd,
@@ -11559,6 +11585,9 @@ async function scoreAncestor(options, base, removed, files) {
         ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries
       },
       ...impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note },
+      ...impact?.testImpact && {
+        ancestorTestFiles: testFilePaths(graph, impact.testImpact.nodeIds)
+      },
       ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       ...ancestorCoverageNotices.length > 0 ? { ancestorCoverageNotices } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
@@ -11847,7 +11876,21 @@ function computeActionRisk(ir, options) {
     current?.buildTimeImpact?.note,
     pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`
   ].filter((note) => Boolean(note));
-  const notes = buildTimeNotes.length > 0 ? { buildTimeNotes } : {};
+  const testFiles = [
+    .../* @__PURE__ */ new Set([
+      ...current?.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : [],
+      ...pr?.ancestorTestFiles ?? []
+    ])
+  ].sort();
+  const notes = {
+    ...buildTimeNotes.length > 0 && { buildTimeNotes },
+    ...testFiles.length > 0 && {
+      testsTouched: {
+        note: describeTestImpact(testFiles.length),
+        ...options.redact !== true && { files: testFiles }
+      }
+    }
+  };
   const levels = [pr?.ancestorRisk, current?.riskLevel];
   const riskLevel = levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : levels.includes("low") ? "low" : "unknown";
   if (riskLevel === "unknown" || !current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === void 0)
@@ -11880,6 +11923,7 @@ function renderActionStepSummary(params) {
     ...(params.coverageNotices ?? []).map((notice) => `- ${notice}`),
     ...outputs.queryRiskNote ? [outputs.queryRiskNote] : [],
     ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
+    ...outputs.testsTouched ? describeTestsTouched(outputs.testsTouched) : [],
     ...params.riskNote ? [
       `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
     ] : [],
@@ -11941,6 +11985,15 @@ function renderActionStepSummary(params) {
   }
   lines.push("");
   return lines.join("\n");
+}
+function describeTestsTouched(tests) {
+  const files = tests.files ?? [];
+  const hidden = files.length - SUMMARY_LIST_LIMIT;
+  return [
+    `- **Tests touched:** ${tests.note}`,
+    ...files.slice(0, SUMMARY_LIST_LIMIT).map((file) => `  - \`${file}\``),
+    ...hidden > 0 ? [`  - ${hidden} more not shown.`] : []
+  ];
 }
 var BASE_PREFIX = "Pull request base: ";
 var LEAK_CHECK_PARTIAL = "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";

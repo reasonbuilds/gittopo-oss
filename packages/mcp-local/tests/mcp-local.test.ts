@@ -93,6 +93,50 @@ describe("@gittopo/mcp-local", () => {
     });
   });
 
+  it("lists the test files a change reaches in blast and in both pull request answers", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-tests-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "pay.test.ts"),
+        'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+      );
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "tests",
+        commitSha: "1234567",
+      });
+      const unmarked: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map(({ testFile: _mark, ...node }) => node),
+      };
+      expect(getBlastRadius({ ir: unmarked }, { targets: ["pay.ts"] }).testImpact).toBeUndefined();
+      const ir: GraphIR = {
+        ...unmarked,
+        nodes: unmarked.nodes.map((node) =>
+          node.filePath === "pay.test.ts" ? { ...node, testFile: true } : node,
+        ),
+      };
+      const ctx = { ir };
+      const testImpact = {
+        count: 1,
+        files: ["pay.test.ts"],
+        note: "1 test file is touched by this change.",
+      };
+      const blast = getBlastRadius(ctx, { targets: ["pay.ts"] });
+      expect(blast.testImpact).toEqual(testImpact);
+      expect(blast.summary.totalImpactedNodes).toBe(2);
+      for (const base of [{}, { base_ir: { ...ir, edges: [] } }]) {
+        expect(
+          getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"], ...base }).testImpact,
+        ).toEqual(testImpact);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("says in blast, pull request impact and path answers when a file depends on the change only through an import of types", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-types-"));
     try {

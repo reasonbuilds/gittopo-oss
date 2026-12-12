@@ -46,7 +46,7 @@ export interface RepoHealthMetrics {
   totalRoutes: number;
   totalTables: number;
   aiSdksDetected: string[];
-  /** Test files that import other files and were not counted as importers. */
+  /** Test files whose imports were left out when finding high-impact files. */
   testFilesLeftOut?: number;
 }
 
@@ -680,7 +680,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
 }
 
 export function describeTestFilesLeftOut(count: number): string {
-  return `${count} test ${count === 1 ? "file was" : "files were"} left out of importer counts.`;
+  return `Imports from test files do not count toward high-impact files. ${count} test ${count === 1 ? "file was" : "files were"} left out.`;
 }
 
 function tallyImporters(
@@ -692,16 +692,24 @@ function tallyImporters(
   const outDegree = new Map<string, number>();
   const directCallersByTarget = new Map<string, Set<string>>();
   const leftOutTestFiles = new Set<string>();
+  const counted = (node: GraphNode) =>
+    isCodeNode(node) &&
+    !isUtilityNode(helpers, node) &&
+    !isTestOrExampleNode(node) &&
+    node.testFile !== true;
 
   for (const edge of graph.edges) {
     if (edge.typeOnly === true) continue;
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-    if (src.testFile === true) leftOutTestFiles.add(src.id);
+    if (src.testFile === true) {
+      if (counted(tgt)) leftOutTestFiles.add(src.id);
+      continue;
+    }
     if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
     if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
-    if (src.testFile === true || tgt.testFile === true) continue;
+    if (tgt.testFile === true) continue;
 
     outDegree.set(src.id, (outDegree.get(src.id) ?? 0) + 1);
     inDegree.set(tgt.id, (inDegree.get(tgt.id) ?? 0) + 1);

@@ -170,7 +170,7 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
   return result;
 }
 
-function describeTestImpact(count: number): string {
+export function describeTestImpact(count: number): string {
   return count === 1
     ? "1 test file is touched by this change."
     : `${count} test files are touched by this change.`;

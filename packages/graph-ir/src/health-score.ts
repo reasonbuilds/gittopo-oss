@@ -284,7 +284,12 @@ function isTestOrExampleNode(node: GraphNode): boolean {
   );
 }
 
-function isSharedFoundationDomain(domainId: string): boolean {
+/**
+ * Whether an area is one that many parts of an app build on: a shared, foundation,
+ * test or example area such as Ui, Lib, Config, Core, Tests or Examples. Works for
+ * area ids with and without their app, such as `domain:ui` and `domain:apps:web:ui`.
+ */
+export function isSharedArea(domainId: string): boolean {
   return SHARED_FOUNDATION_DOMAIN_SLUGS.has(areaNameFromId(domainId));
 }
 
@@ -877,7 +882,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     const bidirectional = forwardEdges.length > 0 && reverseEdges.length > 0;
     const totalEdges = forwardEdges.length + reverseEdges.length;
 
-    const involvesSharedLayer = isSharedFoundationDomain(pairA) || isSharedFoundationDomain(pairB);
+    const involvesSharedLayer = isSharedArea(pairA) || isSharedArea(pairB);
     const edgeDensity = totalModuleEdges > 0 ? totalEdges / totalModuleEdges : 0;
 
     // Flag only meaningful bidirectional coupling between peer feature domains,

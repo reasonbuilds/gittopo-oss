@@ -62,7 +62,7 @@ export const GetArchitectureOverviewInputSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "An area id or name. When several areas have that name, the answer lists them in matchingAreas and shows no area; ask again with one of their ids.",
+      "An area id or name, or part of one. When several areas match, the answer lists them in matchingAreas and shows no area; ask again with one of their ids. When none matches, the answer says so and lists every area name in areaNames.",
     ),
 });
 export type GetArchitectureOverviewInput = z.infer<typeof GetArchitectureOverviewInputSchema>;
@@ -100,9 +100,14 @@ export type CheckBoundaryHealthInput = z.infer<typeof CheckBoundaryHealthInputSc
 
 export interface ArchitectureOverviewResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
-  /** Set when several areas match the requested domain. No area is shown then. */
+  /**
+   * Says why no area or another area is shown: several areas match the requested domain
+   * (listed in matchingAreas), none does (all names in areaNames), or the map names the
+   * area by an older form of id.
+   */
   note?: string;
   matchingAreas?: Array<{ id: string; label: string; nodeCount: number }>;
+  areaNames?: string[];
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
   stats: GraphIR["stats"];
@@ -419,7 +424,55 @@ export function resolvePrimaryNode(ir: GraphIR, rawQuery: string): GraphNode | n
   return candidates[0] ?? null;
 }
 
-type DomainLookup = { id: string } | { matches: GraphIR["domains"] } | null;
+type DomainLookup =
+  | { id: string; note?: string }
+  | { matches: GraphIR["domains"] }
+  | { none: true };
+
+function byId(a: { id: string }, b: { id: string }): number {
+  return compareLex(a.id, b.id);
+}
+
+/**
+ * An id that carries its app, such as `domain:main:mcp`, asked of a map whose area ids
+ * do not carry one. Its area is the one area with that area part that holds files of
+ * that app. The app folder `apps/web` was the app `app:web` in such a map.
+ */
+function olderFormArea(
+  ir: GraphIR,
+  names: ReadonlyMap<string, string>,
+  query: string,
+): { id: string; note: string } | undefined {
+  if (!query.startsWith("domain:")) return undefined;
+  const body = query.slice("domain:".length);
+  const colon = body.lastIndexOf(":");
+  if (colon === -1) return undefined;
+  const appKey = body.slice(0, colon);
+  const area = body.slice(colon + 1);
+  const appId = `app:${appKey.slice(appKey.lastIndexOf(":") + 1)}`;
+  const candidates = ir.domains.filter(
+    (d) =>
+      !d.id.slice("domain:".length).includes(":") &&
+      areaNameFromId(d.id).toLowerCase() === area &&
+      ir.nodes.some((n) => n.domainId === d.id && n.appId === appId),
+  );
+  const [match] = candidates;
+  if (!match || candidates.length > 1) return undefined;
+  const otherApps = new Set(
+    ir.nodes
+      .filter((n) => n.domainId === match.id && n.appId !== undefined && n.appId !== appId)
+      .map((n) => n.appId),
+  );
+  const shown = areaDisplayName(names, match.id);
+  return {
+    id: match.id,
+    note: `This map has no area ${query}, because its area ids do not carry their app. Shown instead: ${match.id} ("${shown}"), the area of that name that holds files of that app.${
+      otherApps.size > 0
+        ? ` It also holds files of ${otherApps.size === 1 ? "1 other app" : `${otherApps.size} other apps`}.`
+        : ""
+    }`,
+  };
+}
 
 function resolveDomain(
   ir: GraphIR,
@@ -427,11 +480,11 @@ function resolveDomain(
   query: string,
 ): DomainLookup {
   const trimmed = query.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { none: true };
   const lower = trimmed.toLowerCase();
 
-  const byId = ir.domains.find((d) => d.id === trimmed || d.id.toLowerCase() === lower);
-  if (byId) return { id: byId.id };
+  const exact = ir.domains.find((d) => d.id === trimmed || d.id.toLowerCase() === lower);
+  if (exact) return { id: exact.id };
 
   const name = lower.startsWith("domain:") ? lower.slice("domain:".length) : lower;
   const named = ir.domains
@@ -441,14 +494,43 @@ function resolveDomain(
         areaDisplayName(names, d.id).toLowerCase() === name ||
         areaNameFromId(d.id).toLowerCase() === name,
     )
-    .sort((a, b) => compareLex(a.id, b.id));
+    .sort(byId);
   if (named.length > 1) return { matches: named };
   if (named[0]) return { id: named[0].id };
 
+  const older = olderFormArea(ir, names, lower);
+  if (older) return older;
+
   const partial = ir.domains
     .filter((d) => d.id.toLowerCase().includes(lower) || d.label.toLowerCase().includes(lower))
-    .sort((a, b) => compareLex(a.id, b.id));
-  return partial[0] ? { id: partial[0].id } : null;
+    .sort(byId);
+  if (partial.length > 1) return { matches: partial };
+  return partial[0] ? { id: partial[0].id } : { none: true };
+}
+
+function areaChoice(
+  ir: GraphIR,
+  names: ReadonlyMap<string, string>,
+  query: string,
+  lookup: DomainLookup,
+): Pick<ArchitectureOverviewResult, "note" | "matchingAreas" | "areaNames"> | undefined {
+  if ("matches" in lookup) {
+    return {
+      note: `${lookup.matches.length} areas match "${query}", so no single area is shown. Ask again with domain set to one of the ids in matchingAreas.`,
+      matchingAreas: lookup.matches.map((d) => ({
+        id: d.id,
+        label: areaDisplayName(names, d.id),
+        nodeCount: d.nodeCount,
+      })),
+    };
+  }
+  if ("none" in lookup) {
+    return {
+      note: `No area matches "${query}", so no area is shown. areaNames lists every area of this map; ask again with domain set to one of these names or to an id from domains.`,
+      areaNames: ir.domains.map((d) => areaDisplayName(names, d.id)).sort(compareLex),
+    };
+  }
+  return lookup.note ? { note: lookup.note } : undefined;
 }
 
 export function getArchitectureOverview(
@@ -464,28 +546,10 @@ export function getArchitectureOverview(
     commitSha: ctx.ir.repo.commitSha,
   };
 
-  const lookup = input.domain ? resolveDomain(ctx.ir, names, input.domain) : null;
+  const lookup = input.domain ? resolveDomain(ctx.ir, names, input.domain) : undefined;
   const choice =
-    input.domain && lookup && "matches" in lookup
-      ? {
-          note: `${lookup.matches.length} areas match "${input.domain}", so no single area is shown. Ask again with domain set to one of the ids in matchingAreas.`,
-          matchingAreas: lookup.matches.map((d) => ({
-            id: d.id,
-            label: areaDisplayName(names, d.id),
-            nodeCount: d.nodeCount,
-          })),
-        }
-      : undefined;
-
-  const focusDomainId = choice
-    ? undefined
-    : input.domain
-      ? lookup && "id" in lookup
-        ? lookup.id
-        : input.domain.startsWith("domain:")
-          ? input.domain
-          : `domain:${input.domain.toLowerCase()}`
-      : undefined;
+    input.domain && lookup ? areaChoice(ctx.ir, names, input.domain, lookup) : undefined;
+  const focusDomainId = lookup && "id" in lookup ? lookup.id : undefined;
 
   const projected = focusDomainId
     ? projectSemanticZoom(ctx.ir, { level: "L2", focusDomainId })

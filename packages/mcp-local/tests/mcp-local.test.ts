@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeRepository } from "@gittopo/analyzer";
-import { type GraphIR, detectClientToServerLeaks, scoreRepoHealth } from "@gittopo/graph-ir";
+import {
+  type GraphIR,
+  areaNameFromId,
+  detectClientToServerLeaks,
+  scoreRepoHealth,
+} from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -797,5 +802,73 @@ describe("@gittopo/mcp-local", () => {
         { id: "domain:apps:shop:billing", label: "Billing (apps/shop)" },
       ]),
     );
+  });
+
+  it("lists every area a part of a name matches and says when no area matches", () => {
+    const ctx = { ir: fixtureIr, publicGitHub: true };
+    const idOf = (label: string) => fixtureIr.domains.find((d) => d.label === label)?.id ?? "";
+
+    const several = getArchitectureOverview(ctx, { domain: "cycle" });
+    expect(several.focusDomain).toBeUndefined();
+    expect(several.domainNodes).toBeUndefined();
+    expect(several.note).toMatch(/2 areas match "cycle"/);
+    expect(several.matchingAreas?.map((d) => d.label).sort()).toEqual(["Cycle A", "Cycle B"]);
+
+    const one = getArchitectureOverview(ctx, { domain: "dashb" });
+    expect(one.focusDomain).toBe(idOf("Dashboard"));
+    expect(one.note).toBeUndefined();
+
+    for (const query of ["no-such-area", "domain:apps:none:billing"]) {
+      const none = getArchitectureOverview(ctx, { domain: query });
+      expect(none.focusDomain).toBeUndefined();
+      expect(none.domainNodes).toBeUndefined();
+      expect(none.note).toMatch(/^No area matches/);
+      expect(none.areaNames).toHaveLength(fixtureIr.domains.length);
+      expect(none.areaNames).toContain("Billing");
+      expect(serializeCompactToolOutput(none).indexOf("areaNames")).toBeLessThan(400);
+    }
+  });
+
+  it("finds an area by an id of the other form", () => {
+    const cycle = fixtureIr.domains.find((d) => d.label === "Cycle A")?.id ?? "";
+    const newer: GraphIR = {
+      ...fixtureIr,
+      domains: fixtureIr.domains.map((d) =>
+        d.id === cycle ? { ...d, id: "domain:apps:web:cycle-a" } : d,
+      ),
+      nodes: fixtureIr.nodes.map((n) =>
+        n.domainId === cycle ? { ...n, domainId: "domain:apps:web:cycle-a" } : n,
+      ),
+    };
+    const byOlderId = getArchitectureOverview(
+      { ir: newer, publicGitHub: true },
+      { domain: "domain:cycle-a" },
+    );
+    expect(byOlderId.focusDomain).toBe("domain:apps:web:cycle-a");
+    expect(byOlderId.note).toBeUndefined();
+
+    const olderId = (id: string) => `domain:${areaNameFromId(id)}`;
+    const older: GraphIR = {
+      ...fixtureIr,
+      domains: fixtureIr.domains.map((d) => ({ ...d, id: olderId(d.id) })),
+      nodes: fixtureIr.nodes.map((n) =>
+        n.domainId ? { ...n, domainId: olderId(n.domainId), appId: "app:main" } : n,
+      ),
+    };
+    const byNewerId = getArchitectureOverview(
+      { ir: older, publicGitHub: true },
+      { domain: "domain:main:billing" },
+    );
+    expect(byNewerId.focusDomain).toBe("domain:billing");
+    expect(byNewerId.domainNodes?.length).toBeGreaterThan(0);
+    expect(byNewerId.note).toMatch(/no area domain:main:billing/);
+    expect(byNewerId.note).toContain('domain:billing ("Billing")');
+
+    const otherApp = getArchitectureOverview(
+      { ir: older, publicGitHub: true },
+      { domain: "domain:apps:web:billing" },
+    );
+    expect(otherApp.focusDomain).toBeUndefined();
+    expect(otherApp.note).toMatch(/^No area matches/);
   });
 });

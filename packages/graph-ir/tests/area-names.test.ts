@@ -8,6 +8,7 @@ import {
   areaDisplayNames,
   areaNameFromId,
   generateFixPrompts,
+  isSharedArea,
   projectSemanticZoom,
   scoreRepoHealth,
 } from "../src/index.js";
@@ -80,6 +81,22 @@ describe("area ids with and without the app", () => {
     expect(areaNameFromId("domain:main:core")).toBe("core");
     expect(appDisplayName("app:web")).toBe("web");
     expect(appDisplayName("app:apps:web")).toBe("apps/web");
+    expect(appDisplayName("app:main")).toBe("root folder");
+    expect(appDisplayName("app:apps:main")).toBe("apps/main");
+  });
+
+  it("tells shared, foundation, test and example areas apart from others under both forms of id", () => {
+    for (const shared of ["ui", "core", "lib", "config", "shared", "tests", "e2e", "examples"]) {
+      expect(isSharedArea(`domain:${shared}`)).toBe(true);
+      expect(isSharedArea(`domain:main:${shared}`)).toBe(true);
+      expect(isSharedArea(`domain:apps:web:${shared}`)).toBe(true);
+    }
+    for (const peer of ["billing", "checkout", "dashboard"]) {
+      expect(isSharedArea(`domain:${peer}`)).toBe(false);
+      expect(isSharedArea(`domain:apps:web:${peer}`)).toBe(false);
+    }
+    expect(isSharedArea("domain:apps:shared:billing")).toBe(false);
+    expect(isSharedArea("domain:packages:lib:billing")).toBe(false);
   });
 
   it("recognizes shared, foundation, test and example areas under both forms of id", () => {
@@ -154,6 +171,7 @@ describe("area names shown to people", () => {
       { id: "domain:apps:web:billing", label: "Billing", lane: "domain", nodeCount: 1 },
       { id: "domain:apps:admin:billing", label: "Billing", lane: "domain", nodeCount: 1 },
       { id: "domain:main:core", label: "Core", lane: "domain", nodeCount: 1 },
+      { id: "domain:apps:main:core", label: "Core", lane: "domain", nodeCount: 1 },
       { id: "domain:packages:ui:core", label: "Core", lane: "domain", nodeCount: 1 },
       { id: "domain:x", label: "Trpc", appId: "app:remix", lane: "domain", nodeCount: 1 },
       { id: "domain:y", label: "trpc", appId: "app:trpc", lane: "domain", nodeCount: 1 },
@@ -163,7 +181,8 @@ describe("area names shown to people", () => {
     expect(Object.fromEntries(names)).toEqual({
       "domain:apps:web:billing": "Billing (apps/web)",
       "domain:apps:admin:billing": "Billing (apps/admin)",
-      "domain:main:core": "Core (main)",
+      "domain:main:core": "Core (root folder)",
+      "domain:apps:main:core": "Core (apps/main)",
       "domain:packages:ui:core": "Core (packages/ui)",
       "domain:x": "Trpc (remix)",
       "domain:y": "trpc (trpc)",
@@ -193,6 +212,7 @@ describe("area names shown to people", () => {
       file("apps/web/billing/a.ts", "domain:apps:web:billing", "app:apps:web"),
       file("apps/admin/billing/a.ts", "domain:apps:admin:billing", "app:apps:admin"),
       file("apps/admin/reports/a.ts", "domain:apps:admin:reports", "app:apps:admin"),
+      file("billing/a.ts", "domain:main:billing", "app:main"),
     ];
     const map = graph(
       nodes,
@@ -201,6 +221,7 @@ describe("area names shown to people", () => {
         { id: "domain:apps:web:billing", label: "Billing", lane: "domain", nodeCount: 1 },
         { id: "domain:apps:admin:billing", label: "Billing", lane: "domain", nodeCount: 1 },
         { id: "domain:apps:admin:reports", label: "Reports", lane: "domain", nodeCount: 1 },
+        { id: "domain:main:billing", label: "Billing", lane: "domain", nodeCount: 1 },
       ],
     );
     const areas = projectSemanticZoom(map, { level: "L1" }).nodes.filter(
@@ -209,6 +230,7 @@ describe("area names shown to people", () => {
     expect(areas.map((node) => node.label).sort()).toEqual([
       "Billing (apps/admin)",
       "Billing (apps/web)",
+      "Billing (root folder)",
       "Reports",
     ]);
     const focus = projectSemanticZoom(map, {
@@ -219,6 +241,6 @@ describe("area names shown to people", () => {
     const apps = projectSemanticZoom(map, { level: "L0" }).nodes.filter(
       (node) => node.kind === "app",
     );
-    expect(apps.map((node) => node.label)).toEqual(["apps/admin", "apps/web"]);
+    expect(apps.map((node) => node.label)).toEqual(["apps/admin", "apps/web", "root folder"]);
   });
 });

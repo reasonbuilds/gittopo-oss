@@ -25,9 +25,19 @@ function appKeyFromId(domainId: string): string | undefined {
   return colon === -1 ? undefined : body.slice(0, colon);
 }
 
-/** How an app is named to a person: `app:web` is `web`, `app:apps:web` is `apps/web`. */
+/**
+ * How the root folder of a repository is named to a person. It holds a space, so no
+ * app named after a folder can be shown the same way.
+ */
+const ROOT_FOLDER_NAME = "root folder";
+
+/**
+ * How an app is named to a person: `app:web` is `web`, `app:apps:web` is `apps/web`,
+ * and `app:main`, the root folder of the repository, is "root folder".
+ */
 export function appDisplayName(appId: string): string {
-  return appId.replace(/^app:/, "").replaceAll(":", "/");
+  const key = appId.replace(/^app:/, "");
+  return key === "main" ? ROOT_FOLDER_NAME : key.replaceAll(":", "/");
 }
 
 /**

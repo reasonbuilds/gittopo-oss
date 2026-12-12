@@ -130,6 +130,26 @@ describe("test files in the map", () => {
     expect(() => parseGraphIR(bad)).toThrow();
   });
 
+  it("reads the optional served-route field and refuses a value that is not true or false", () => {
+    const graph = payGraph(true);
+    const recorded = {
+      ...graph,
+      nodes: graph.nodes.map((item, index) => ({ ...item, servedRoute: index === 0 })),
+    };
+    const read = parseGraphIR(recorded);
+    expect(read.nodes.map((item) => item.servedRoute)).toEqual(
+      recorded.nodes.map((_item, index) => index === 0),
+    );
+
+    const bad = {
+      ...recorded,
+      nodes: recorded.nodes.map((item, index) =>
+        index === 0 ? { ...item, servedRoute: "yes" } : item,
+      ),
+    };
+    expect(GraphIRSchema.safeParse(bad).success).toBe(false);
+  });
+
   it("shows that an older reader refuses a map that records a test file", () => {
     const marked = GraphIRSchemaAt2837ba6.safeParse({ ...payGraph(true), schemaVersion: "1.0.0" });
     expect(marked.success).toBe(false);

@@ -118,9 +118,10 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       directive: "use_client",
     });
 
-    // Shared utility & pure barrel marked as utilities
+    // lib/utils.ts is named like a helper and has enough importers in this fixture.
     expect(nodeById.get("file:lib/utils.ts")?.isUtility).toBe(true);
-    expect(nodeById.get("file:lib/index.ts")?.isUtility).toBe(true);
+    // A barrel is not a helper unless it is also named like one and has enough importers.
+    expect(nodeById.get("file:lib/index.ts")?.isUtility).toBeUndefined();
 
     // Database tables from Prisma + Drizzle + Raw SQL
     const tableIds = ir.nodes.filter((n) => n.kind === "db_table").map((n) => n.id);

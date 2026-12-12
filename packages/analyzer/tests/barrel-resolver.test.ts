@@ -99,7 +99,7 @@ describe("2-pass symbol-level barrel re-export resolver", () => {
     const invoiceEdges = ir.edges.filter((e) => e.source === "file:app/invoices/page.tsx");
     expect(invoiceEdges.map((e) => e.target)).toEqual(["file:lib/services/invoicing.ts"]);
 
-    // Pure barrels are marked utility and have zero consumer edges pointing at them
+    // Barrel re-exports are followed through, so no consumer edge points at the barrel file.
     const barrelEdges = ir.edges.filter(
       (e) => e.target === "file:lib/index.ts" || e.target === "file:lib/services/index.ts",
     );

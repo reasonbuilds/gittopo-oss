@@ -2096,6 +2096,67 @@ describe("the rule that decides what proves server code", () => {
     ]);
   });
 
+  it("checks a client file in a test, story or fixture folder that a served route reaches, because it is shipped", () => {
+    const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const graph = graphWith(
+      [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        codeNode("lib/db.ts"),
+        codeNode("app/shop/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("components/cart.tsx", { kind: "component", lane: "ui" }),
+        codeNode("stories/price-tag.tsx", client),
+        codeNode("fixtures/basket.tsx", client),
+        codeNode("pages/orders.tsx", { kind: "route", lane: "ui" }),
+        codeNode("tests/helpers/order-row.tsx", client),
+        codeNode("stories/unused.tsx", client),
+        codeNode("tests/helpers/typed.tsx", client),
+        codeNode("pages/api/orders.ts", { kind: "api_route", lane: "api" }),
+        codeNode("tests/helpers/api-only.tsx", client),
+        codeNode("app/shop/actions.ts", { kind: "server_action", lane: "api" }),
+        codeNode("tests/helpers/action-only.tsx", client),
+        codeNode("e2e/demo/app/page.tsx", client),
+        codeNode("e2e/demo/components/stub.tsx", client),
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        edge("file:app/shop/page.tsx", "file:components/cart.tsx", "import", ["Cart"]),
+        edge("file:components/cart.tsx", "file:stories/price-tag.tsx", "import", ["PriceTag"]),
+        edge("file:app/shop/page.tsx", "file:fixtures/basket.tsx", "import", ["Basket"]),
+        edge("file:pages/orders.tsx", "file:tests/helpers/order-row.tsx", "import", ["Row"]),
+        {
+          ...edge("file:app/shop/page.tsx", "file:tests/helpers/typed.tsx", "import", ["Props"]),
+          typeOnly: true,
+        },
+        edge("file:pages/api/orders.ts", "file:tests/helpers/api-only.tsx", "import", ["Row"]),
+        edge("file:app/shop/page.tsx", "file:app/shop/actions.ts", "server_action_call", ["save"]),
+        edge("file:app/shop/actions.ts", "file:tests/helpers/action-only.tsx", "import", ["Row"]),
+        edge("file:e2e/demo/app/page.tsx", "file:e2e/demo/components/stub.tsx", "import", ["S"]),
+        ...[
+          "stories/price-tag.tsx",
+          "fixtures/basket.tsx",
+          "tests/helpers/order-row.tsx",
+          "stories/unused.tsx",
+          "tests/helpers/typed.tsx",
+          "tests/helpers/api-only.tsx",
+          "tests/helpers/action-only.tsx",
+          "e2e/demo/components/stub.tsx",
+        ].map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
+      ],
+    );
+
+    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "fixtures/basket.tsx",
+      "stories/price-tag.tsx",
+      "tests/helpers/order-row.tsx",
+    ]);
+  });
+
   it("gives true repair steps for a client file's own database call", () => {
     const graph = graphWith(
       [

@@ -35,12 +35,16 @@ function codeNodeCount(nodes) {
 function helperImporterThreshold(codeNodes) {
   return Math.max(HELPER_MIN_IMPORTERS, Math.ceil(codeNodes * HELPER_IMPORTER_RATIO));
 }
-function importerCounts(ir) {
+function importerCounts(ir, options = {}) {
   const counts = /* @__PURE__ */ new Map();
-  for (const node of ir.nodes)
+  const tests = /* @__PURE__ */ new Set();
+  for (const node of ir.nodes) {
     counts.set(node.id, 0);
+    if (node.testFile === true && options.countTestLinks !== true)
+      tests.add(node.id);
+  }
   for (const edge of ir.edges) {
-    if (edge.typeOnly === true)
+    if (edge.typeOnly === true || tests.has(edge.source))
       continue;
     counts.set(edge.target, (counts.get(edge.target) ?? 0) + 1);
   }
@@ -728,6 +732,8 @@ function compareLex3(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function isTestOrStoryNode(node) {
+  if (node.testFile === true)
+    return true;
   const filePath = node.filePath ?? "";
   return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
 }
@@ -744,6 +750,27 @@ function isRouteFile(node) {
     const routePath = segments.slice(index).join("/");
     return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
   });
+}
+function filesServedRoutesReach(graph, nodeMap) {
+  const imports = /* @__PURE__ */ new Map();
+  for (const edge of graph.edges) {
+    if (edge.kind !== "import" || edge.typeOnly === true)
+      continue;
+    const targets = imports.get(edge.source) ?? [];
+    targets.push(edge.target);
+    imports.set(edge.source, targets);
+  }
+  const reached = /* @__PURE__ */ new Set();
+  const queue = graph.nodes.filter(isRouteFile).map((node) => node.id);
+  for (const id of queue) {
+    for (const target of imports.get(id) ?? []) {
+      if (reached.has(target) || !nodeMap.has(target))
+        continue;
+      reached.add(target);
+      queue.push(target);
+    }
+  }
+  return reached;
 }
 function formatNodeRef(node, fallbackId) {
   if (!node)
@@ -809,6 +836,11 @@ function describeLikelyQueries(likely, certain) {
 function collectClientToServerLeaks(graph) {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
+  let served;
+  const isShipped = (node) => {
+    served ??= filesServedRoutesReach(graph, nodeMap);
+    return served.has(node.id);
+  };
   const leakByPair = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
     if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
@@ -820,7 +852,9 @@ function collectClientToServerLeaks(graph) {
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt)
       continue;
-    if (src.directive !== "use_client" || isTestOrStoryNode(src) && !isRouteFile(src))
+    if (src.directive !== "use_client")
+      continue;
+    if (isTestOrStoryNode(src) && !isRouteFile(src) && !isShipped(src))
       continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client")
       continue;
@@ -5185,7 +5219,7 @@ var PROTECTED_KINDS2 = /* @__PURE__ */ new Set([
 function utilityIdsWrittenToMap(ir, options = {}) {
   const minInDegree = options.minInDegree ?? HELPER_MIN_IMPORTERS;
   const fanInRatio = options.fanInRatio ?? HELPER_IMPORTER_RATIO;
-  const counts = importerCounts(ir);
+  const counts = importerCounts(ir, { countTestLinks: true });
   const threshold = Math.max(minInDegree, Math.ceil(codeNodeCount(ir.nodes) * fanInRatio));
   const ids = /* @__PURE__ */ new Set();
   for (const node of ir.nodes) {

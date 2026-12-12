@@ -243,7 +243,9 @@ function isCodeNode(node: GraphNode): boolean {
   );
 }
 
+/** A file the map marks as a test counts as test material in every check, as a test name does. */
 function isTestOrStoryNode(node: GraphNode): boolean {
+  if (node.testFile === true) return true;
   const filePath = node.filePath ?? "";
   return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
 }
@@ -279,7 +281,32 @@ function isRouteFile(node: GraphNode): boolean {
   });
 }
 
+/**
+ * Files a served route reaches through run-time imports. Next.js bundles them with the route, so a
+ * file among them is shipped even when its folder is named like test or story material.
+ */
+function filesServedRoutesReach(graph: GraphIR, nodeMap: Map<string, GraphNode>): Set<string> {
+  const imports = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    if (edge.kind !== "import" || edge.typeOnly === true) continue;
+    const targets = imports.get(edge.source) ?? [];
+    targets.push(edge.target);
+    imports.set(edge.source, targets);
+  }
+  const reached = new Set<string>();
+  const queue = graph.nodes.filter(isRouteFile).map((node) => node.id);
+  for (const id of queue) {
+    for (const target of imports.get(id) ?? []) {
+      if (reached.has(target) || !nodeMap.has(target)) continue;
+      reached.add(target);
+      queue.push(target);
+    }
+  }
+  return reached;
+}
+
 function isTestOrExampleNode(node: GraphNode): boolean {
+  if (node.testFile === true) return true;
   const filePath = node.filePath ?? "";
   return (
     filePath.length > 0 && (TEST_OR_STORY_PATH_RE.test(filePath) || EXAMPLE_PATH_RE.test(filePath))
@@ -574,6 +601,11 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
+  let served: Set<string> | undefined;
+  const isShipped = (node: GraphNode) => {
+    served ??= filesServedRoutesReach(graph, nodeMap);
+    return served.has(node.id);
+  };
 
   const leakByPair = new Map<string, FoundClientToServerLeak>();
 
@@ -586,7 +618,8 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-    if (src.directive !== "use_client" || (isTestOrStoryNode(src) && !isRouteFile(src))) continue;
+    if (src.directive !== "use_client") continue;
+    if (isTestOrStoryNode(src) && !isRouteFile(src) && !isShipped(src)) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;
@@ -693,10 +726,7 @@ function tallyImporters(
   const directCallersByTarget = new Map<string, Set<string>>();
   const leftOutTestFiles = new Set<string>();
   const counted = (node: GraphNode) =>
-    isCodeNode(node) &&
-    !isUtilityNode(helpers, node) &&
-    !isTestOrExampleNode(node) &&
-    node.testFile !== true;
+    isCodeNode(node) && !isUtilityNode(helpers, node) && !isTestOrExampleNode(node);
 
   for (const edge of graph.edges) {
     if (edge.typeOnly === true) continue;
@@ -709,7 +739,6 @@ function tallyImporters(
     }
     if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
     if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
-    if (tgt.testFile === true) continue;
 
     outDegree.set(src.id, (outDegree.get(src.id) ?? 0) + 1);
     inDegree.set(tgt.id, (inDegree.get(tgt.id) ?? 0) + 1);
@@ -761,9 +790,10 @@ function measureHighImpact(graph: GraphIR): {
       maxDownstreamHops: 1,
     });
 
+    const marked = new Set(blast.testImpact?.nodeIds);
     let upstreamCount = 0;
-    for (const impact of Object.values(blast.impactByNodeId)) {
-      if (impact.direction === "upstream") {
+    for (const [id, impact] of Object.entries(blast.impactByNodeId)) {
+      if (impact.direction === "upstream" && !marked.has(id)) {
         upstreamCount += 1;
       }
     }
@@ -781,7 +811,7 @@ function measureHighImpact(graph: GraphIR): {
 
     const routeSurfaces = impactedRoutes.length + impactedApiRoutes.length;
     const tableCount = impactedTables.length;
-    const impactCount = Math.max(0, blast.subgraphNodeIds.length - 1);
+    const impactCount = Math.max(0, blast.subgraphNodeIds.length - 1 - marked.size);
 
     const directCallers = [...(directCallersByTarget.get(node.id) ?? new Set<string>())]
       .map((id) => formatNodeRef(nodeMap.get(id), id))

@@ -5,11 +5,16 @@ import {
   type GraphIR,
   GraphIRSchema,
   type GraphNode,
+  applyUtilityScoring,
   computeBlastRadius,
   computePrArchitectureDiff,
   describeTestFilesLeftOut,
+  detectClientToServerLeaks,
+  generateCompactAgentContext,
+  generateFixPrompts,
   parseGraphIR,
   scoreRepoHealth,
+  sharedHelperIds,
 } from "../src/index.js";
 import { GraphIRSchema as GraphIRSchemaAt2837ba6 } from "./fixtures/schema-at-2837ba6.js";
 
@@ -59,6 +64,43 @@ function graph(nodes: GraphNode[], edges: GraphEdge[], totalFiles = nodes.length
 }
 
 const checks = Array.from({ length: 8 }, (_, index) => `src/checks/case-${index}.ts`);
+
+function hide(ir: GraphIR): GraphIR {
+  const ids = new Map(ir.nodes.map((item, index) => [item.id, `file:redacted/${index}.ts`]));
+  const hidden = (id: string) => (id.startsWith("file:") ? (ids.get(id) ?? id) : id);
+  return {
+    ...ir,
+    redacted: true,
+    nodes: ir.nodes.map((item, index) =>
+      item.filePath
+        ? {
+            ...item,
+            id: hidden(item.id),
+            label: `${index}.ts`,
+            filePath: `redacted/${index}.ts`,
+          }
+        : item,
+    ),
+    edges: ir.edges.map((link) => ({
+      ...link,
+      id: `${hidden(link.source)}->${hidden(link.target)}:${link.kind}`,
+      source: hidden(link.source),
+      target: hidden(link.target),
+    })),
+  };
+}
+
+/** What the score says, without the file names that hiding changes. */
+function answers(ir: GraphIR) {
+  const health = scoreRepoHealth(ir);
+  return {
+    score: health.score,
+    grade: health.grade,
+    metrics: health.metrics,
+    issues: health.issues.map((issue) => [issue.category, issue.severity, issue.pointsDeducted]),
+    leaks: detectClientToServerLeaks(ir).length,
+  };
+}
 
 function payGraph(marked: boolean): GraphIR {
   return graph(
@@ -115,25 +157,6 @@ describe("test files in the map", () => {
   });
 
   it("uses the mark when file names are hidden", () => {
-    const hide = (ir: GraphIR): GraphIR => {
-      const ids = new Map(ir.nodes.map((item, index) => [item.id, `file:redacted/${index}.ts`]));
-      return {
-        ...ir,
-        redacted: true,
-        nodes: ir.nodes.map((item, index) => ({
-          ...item,
-          id: ids.get(item.id) ?? item.id,
-          label: `${index}.ts`,
-          filePath: `redacted/${index}.ts`,
-        })),
-        edges: ir.edges.map((link) => ({
-          ...link,
-          id: `${ids.get(link.source)}->${ids.get(link.target)}`,
-          source: ids.get(link.source) ?? link.source,
-          target: ids.get(link.target) ?? link.target,
-        })),
-      };
-    };
     const marked = scoreRepoHealth(hide(payGraph(true)));
     expect(marked.metrics.highBlastRadiusFiles).toBe(0);
     expect(marked.metrics.testFilesLeftOut).toBe(8);
@@ -279,5 +302,186 @@ describe("test files in the map", () => {
     expect(
       computeBlastRadius(falsy, { changedNodeIds: ["file:src/pay.ts"] }).testImpact,
     ).toBeUndefined();
+  });
+  it("never makes a marked test file high-impact, even when real code imports it", () => {
+    const pages = Array.from({ length: 8 }, (_, index) => `app/p${index}/page.tsx`);
+    const make = (marked: boolean) =>
+      graph(
+        [
+          node("src/fake-store.ts", "service", marked ? { testFile: true } : {}),
+          ...pages.map((page) => node(page, "route")),
+        ],
+        pages.map((page) => edge(page, "src/fake-store.ts")),
+      );
+    const flagged = (ir: GraphIR) =>
+      scoreRepoHealth(ir).issues.some(
+        (issue) => issue.id === "high_blast_radius:src/fake-store.ts",
+      );
+    expect(flagged(make(false))).toBe(true);
+    expect(flagged(make(true))).toBe(false);
+  });
+
+  it("does not list a changed test file among the tests its own change touches", () => {
+    const ir = graph(
+      [
+        node("src/pay.ts"),
+        node("src/checks/shared.ts", "service", { testFile: true }),
+        node("src/checks/pay.ts", "service", { testFile: true }),
+      ],
+      [
+        edge("src/checks/pay.ts", "src/checks/shared.ts"),
+        edge("src/checks/shared.ts", "src/pay.ts"),
+      ],
+    );
+    expect(
+      computeBlastRadius(ir, { changedNodeIds: ["file:src/checks/shared.ts"] }).testImpact,
+    ).toEqual({
+      nodeIds: ["file:src/checks/pay.ts"],
+      note: "1 test file is touched by this change.",
+    });
+    expect(
+      computeBlastRadius(ir, {
+        changedNodeIds: ["file:src/checks/shared.ts", "file:src/checks/pay.ts"],
+      }).testImpact,
+    ).toBeUndefined();
+  });
+
+  const moneyTests = Array.from(
+    { length: 6 },
+    (_, index) => `lib/shared/__tests__/money-${index}.test.ts`,
+  );
+
+  function moneyGraph(marked: boolean): GraphIR {
+    return graph(
+      [
+        node("lib/orders.ts"),
+        node("lib/shared/money.ts"),
+        node("app/orders/page.tsx", "route"),
+        ...moneyTests.map((filePath) =>
+          node(filePath, "service", marked ? { testFile: true } : {}),
+        ),
+      ],
+      [
+        edge("lib/orders.ts", "lib/shared/money.ts"),
+        edge("lib/shared/money.ts", "lib/orders.ts"),
+        edge("app/orders/page.tsx", "lib/shared/money.ts"),
+        ...moneyTests.map((filePath) => edge(filePath, "lib/shared/money.ts")),
+      ],
+    );
+  }
+
+  it("does not let links from marked test files make a file a shared helper, so a real import loop stays found", () => {
+    const marked = moneyGraph(true);
+    const plain = moneyGraph(false);
+    expect(sharedHelperIds(plain).has("file:lib/shared/money.ts")).toBe(true);
+    expect(sharedHelperIds(marked).has("file:lib/shared/money.ts")).toBe(false);
+
+    const loop = (ir: GraphIR) =>
+      scoreRepoHealth(ir).issues.some((issue) => issue.category === "circular_dep");
+    expect(loop(plain)).toBe(false);
+    expect(loop(marked)).toBe(true);
+
+    const written = applyUtilityScoring(marked).nodes.find(
+      (item) => item.id === "file:lib/shared/money.ts",
+    );
+    expect(written?.isUtility).toBe(true);
+  });
+
+  it("leaves marked test files out of every count of the files that use a high-impact file", () => {
+    const callers = Array.from({ length: 8 }, (_, index) => `src/orders/step-${index}.ts`);
+    const tests = Array.from({ length: 3 }, (_, index) => `src/checks/pay-${index}.ts`);
+    const make = (marked: boolean) =>
+      graph(
+        [
+          node("src/pay.ts"),
+          ...callers.map((filePath) => node(filePath)),
+          ...tests.map((filePath) => node(filePath, "service", marked ? { testFile: true } : {})),
+        ],
+        [...callers, ...tests].map((filePath) => edge(filePath, "src/pay.ts")),
+      );
+
+    const ir = make(true);
+    const health = scoreRepoHealth(ir);
+    const issue = health.issues.find((item) => item.id === "high_blast_radius:src/pay.ts");
+    expect(issue?.title).toBe("High-impact file: src/pay.ts used by 8 files");
+    expect(issue?.summary).toBe(
+      "Editing src/pay.ts affects 8 dependent files (8 connected items total).",
+    );
+    expect(issue?.impactCount).toBe(8);
+
+    const context = generateCompactAgentContext(ir, health);
+    expect(context).toContain("- `src/pay.ts`: used by 8 dependent files.");
+    expect(context).toContain(
+      "- Imports from test files do not count toward high-impact files. 3 test files were left out.",
+    );
+    const prompt = generateFixPrompts(ir, health).find(
+      (item) => item.issueId === "high_blast_radius:src/pay.ts",
+    );
+    expect(prompt?.estimatedImpact).toBe("Isolates 8 connected files");
+    expect(prompt?.prompt).toContain("- Direct callers (8):");
+
+    const plain = scoreRepoHealth(make(false));
+    expect(plain.issues.find((item) => item.id === "high_blast_radius:src/pay.ts")?.title).toBe(
+      "High-impact file: src/pay.ts used by 11 files",
+    );
+    expect(generateCompactAgentContext(make(false), plain)).not.toContain("left out");
+  });
+
+  it("gives a marked test file the same answers with hidden names as with real names", () => {
+    const pageTests = Array.from(
+      { length: 7 },
+      (_, index) => `src/__tests__/case-${index}.test.ts`,
+    );
+    const payTests = (marked: boolean) =>
+      graph(
+        [
+          node("src/pay.ts"),
+          node("app/pay/page.tsx", "route"),
+          ...pageTests.map((filePath) =>
+            node(filePath, "service", marked ? { testFile: true } : {}),
+          ),
+        ],
+        [
+          edge("app/pay/page.tsx", "src/pay.ts"),
+          ...pageTests.map((filePath) => edge(filePath, "src/pay.ts")),
+        ],
+      );
+    const table: GraphNode = {
+      id: "table:user",
+      label: "User",
+      kind: "db_table",
+      lane: "data",
+      exportedSymbols: [],
+    };
+    const clientTest = (marked: boolean) =>
+      graph(
+        [
+          table,
+          node("components/__tests__/widget.test.tsx", "component", {
+            lane: "ui",
+            directive: "use_client",
+            ...(marked ? { testFile: true } : {}),
+          }),
+        ],
+        [
+          {
+            id: "widget->user",
+            source: "file:components/__tests__/widget.test.tsx",
+            target: "table:user",
+            kind: "db_query",
+            confidence: "deterministic",
+            symbols: ["prisma.user.count"],
+          },
+        ],
+      );
+
+    for (const make of [payTests, moneyGraph, clientTest]) {
+      expect(answers(hide(make(true)))).toEqual(answers(make(true)));
+    }
+    expect(answers(hide(payTests(false))).metrics.highBlastRadiusFiles).toBe(1);
+    expect(answers(payTests(true)).metrics.highBlastRadiusFiles).toBe(0);
+    expect(answers(hide(moneyGraph(true))).issues).toContainEqual(["circular_dep", "high", 8]);
+    expect(answers(hide(clientTest(false))).leaks).toBe(1);
+    expect(answers(clientTest(true)).leaks).toBe(0);
   });
 });

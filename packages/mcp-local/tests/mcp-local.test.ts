@@ -137,6 +137,56 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
+  it("leaves links to and from marked test files out of the coupling list and says how many", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-coupling-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "checkout.ts"),
+        'import { pay } from "./pay";\nexport const total = pay();\n',
+      );
+      for (const index of [0, 1, 2]) {
+        await writeFile(
+          path.join(dir, `pay-${index}.test.ts`),
+          'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+        );
+      }
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "coupling",
+        commitSha: "1234567",
+      });
+      const unmarked: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map(({ testFile: _mark, ...node }) => node),
+      };
+      const marked: GraphIR = {
+        ...unmarked,
+        nodes: unmarked.nodes.map((node) =>
+          node.filePath?.endsWith(".test.ts") ? { ...node, testFile: true } : node,
+        ),
+      };
+      const pay = (ir: GraphIR) =>
+        checkBoundaryHealth({ ir }).topCoupledNodes.find((node) => node.filePath === "pay.ts");
+
+      const plain = checkBoundaryHealth({ ir: unmarked });
+      expect(pay(unmarked)?.inDegree).toBe(4);
+      expect(plain.testFilesLeftOutNote).toBeUndefined();
+
+      const health = checkBoundaryHealth({ ir: marked });
+      expect(pay(marked)?.inDegree).toBe(1);
+      expect(health.topCoupledNodes.some((node) => node.filePath?.endsWith(".test.ts"))).toBe(
+        false,
+      );
+      expect(health.testFilesLeftOutNote).toBe(
+        "Links to and from test files do not count toward coupling. 3 test files were left out.",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("says in blast, pull request impact and path answers when a file depends on the change only through an import of types", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-types-"));
     try {

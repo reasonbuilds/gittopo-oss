@@ -307,6 +307,8 @@ export interface BoundaryHealthResult extends FileLimitFields {
   unconfirmedClientToServerLeakCount: number;
   unconfirmedClientToServerLeakNote?: string;
   topCoupledNodes: CoupledNodeMetric[];
+  /** Present when links to or from test files were left out of the coupling list. */
+  testFilesLeftOutNote?: string;
   canvasUrl?: string;
 }
 
@@ -1172,6 +1174,10 @@ export function getPrArchitectureDiff(
   };
 }
 
+function describeTestLinksLeftOut(count: number): string {
+  return `Links to and from test files do not count toward coupling. ${count} test ${count === 1 ? "file was" : "files were"} left out.`;
+}
+
 export function checkBoundaryHealth(
   ctx: ToolContext,
   rawInput: CheckBoundaryHealthInput = {},
@@ -1202,8 +1208,14 @@ export function checkBoundaryHealth(
 
   const inDegrees = new Map<string, number>();
   const outDegrees = new Map<string, number>();
+  const leftOutTests = new Set<string>();
   for (const edge of ctx.ir.edges) {
     if (excludedIds.has(edge.source) || excludedIds.has(edge.target)) continue;
+    const tests = [edge.source, edge.target].filter((id) => nodeMap.get(id)?.testFile === true);
+    if (tests.length > 0) {
+      for (const id of tests) leftOutTests.add(id);
+      continue;
+    }
     outDegrees.set(edge.source, (outDegrees.get(edge.source) ?? 0) + 1);
     inDegrees.set(edge.target, (inDegrees.get(edge.target) ?? 0) + 1);
   }
@@ -1262,6 +1274,9 @@ export function checkBoundaryHealth(
         }
       : {}),
     topCoupledNodes,
+    ...(leftOutTests.size > 0 && {
+      testFilesLeftOutNote: describeTestLinksLeftOut(leftOutTests.size),
+    }),
     ...mapLinks(ctx, "?view=health"),
   };
 }

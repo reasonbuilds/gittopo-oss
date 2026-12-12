@@ -10,6 +10,7 @@ import {
   type TangleWithLinkKinds,
   describeDatabaseTableUse,
   describeServerCodeProof,
+  describeTestFilesLeftOut,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
   detectUnconfirmedClientToServerLeaks,
@@ -772,6 +773,8 @@ export function generateCompactAgentContext(
   } else {
     lines.push("- None detected.");
   }
+  const testFilesLeftOut = score.metrics.testFilesLeftOut ?? 0;
+  if (testFilesLeftOut > 0) lines.push(`- ${describeTestFilesLeftOut(testFilesLeftOut)}`);
   lines.push("");
 
   // Section 3: Forbidden Client -> Server Boundaries

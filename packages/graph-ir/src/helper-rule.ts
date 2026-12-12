@@ -7,7 +7,8 @@ import type { GraphIR, GraphNode, NodeKind } from "./schema.js";
  * - its path is named like a helper (HELPER_NAME_PATTERNS)
  * - at least helperImporterThreshold files link to it at run time
  *
- * A link that imports types only does not count. The floor of 8 and the 5% of
+ * A link that imports types only does not count, and neither does a link from a file the map
+ * marks as a test, because tests do not make a file shared. The floor of 8 and the 5% of
  * code files are the gravity-sink floors this package already used. A folder
  * name, or a stored helper mark, is not enough. `env` is not a helper name.
  */
@@ -44,11 +45,18 @@ export function helperImporterThreshold(codeNodes: number): number {
   return Math.max(HELPER_MIN_IMPORTERS, Math.ceil(codeNodes * HELPER_IMPORTER_RATIO));
 }
 
-export function importerCounts(ir: GraphIR): Map<string, number> {
+export function importerCounts(
+  ir: GraphIR,
+  options: { countTestLinks?: boolean } = {},
+): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const node of ir.nodes) counts.set(node.id, 0);
+  const tests = new Set<string>();
+  for (const node of ir.nodes) {
+    counts.set(node.id, 0);
+    if (node.testFile === true && options.countTestLinks !== true) tests.add(node.id);
+  }
   for (const edge of ir.edges) {
-    if (edge.typeOnly === true) continue;
+    if (edge.typeOnly === true || tests.has(edge.source)) continue;
     counts.set(edge.target, (counts.get(edge.target) ?? 0) + 1);
   }
   return counts;

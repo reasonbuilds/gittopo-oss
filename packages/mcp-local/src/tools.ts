@@ -12,6 +12,7 @@ import {
   type NodeKind,
   type RiskLevel,
   type RunCoverage,
+  appKeyOfFilePath,
   areaDisplayName,
   areaDisplayNames,
   areaNameFromId,
@@ -433,42 +434,48 @@ function byId(a: { id: string }, b: { id: string }): number {
   return compareLex(a.id, b.id);
 }
 
+function folderName(appKey: string): string {
+  return appKey === "main" ? "the root folder" : appKey.replaceAll(":", "/");
+}
+
 /**
  * An id that carries its app, such as `domain:main:mcp`, asked of a map whose area ids
- * do not carry one. Its area is the one area with that area part that holds files of
- * that app. The app folder `apps/web` was the app `app:web` in such a map.
+ * do not carry one. Its area is the one area with that area part that, by the map's own
+ * file paths, holds a file of that app's folder. A map whose paths are hidden cannot
+ * show this, so no area is found there.
  */
 function olderFormArea(
   ir: GraphIR,
   names: ReadonlyMap<string, string>,
   query: string,
 ): { id: string; note: string } | undefined {
-  if (!query.startsWith("domain:")) return undefined;
+  if (ir.redacted || !query.startsWith("domain:")) return undefined;
   const body = query.slice("domain:".length);
   const colon = body.lastIndexOf(":");
   if (colon === -1) return undefined;
   const appKey = body.slice(0, colon);
   const area = body.slice(colon + 1);
-  const appId = `app:${appKey.slice(appKey.lastIndexOf(":") + 1)}`;
+  const foldersOf = (domainId: string) =>
+    new Set(
+      ir.nodes
+        .filter((n) => n.domainId === domainId && n.filePath !== undefined)
+        .map((n) => appKeyOfFilePath(n.filePath ?? "")),
+    );
   const candidates = ir.domains.filter(
     (d) =>
       !d.id.slice("domain:".length).includes(":") &&
       areaNameFromId(d.id).toLowerCase() === area &&
-      ir.nodes.some((n) => n.domainId === d.id && n.appId === appId),
+      foldersOf(d.id).has(appKey),
   );
   const [match] = candidates;
   if (!match || candidates.length > 1) return undefined;
-  const otherApps = new Set(
-    ir.nodes
-      .filter((n) => n.domainId === match.id && n.appId !== undefined && n.appId !== appId)
-      .map((n) => n.appId),
-  );
+  const others = [...foldersOf(match.id)].filter((key) => key !== appKey).sort(compareLex);
   const shown = areaDisplayName(names, match.id);
   return {
     id: match.id,
-    note: `This map has no area ${query}, because its area ids do not carry their app. Shown instead: ${match.id} ("${shown}"), the area of that name that holds files of that app.${
-      otherApps.size > 0
-        ? ` It also holds files of ${otherApps.size === 1 ? "1 other app" : `${otherApps.size} other apps`}.`
+    note: `This map has no area ${query}, because its area ids do not carry their app. Shown instead: ${match.id} ("${shown}"), the area of that name that holds files of ${folderName(appKey)}.${
+      others.length > 0
+        ? ` It also holds files of ${others.length === 1 ? "1 other folder" : `${others.length} other folders`}: ${others.map(folderName).join(", ")}.`
         : ""
     }`,
   };
@@ -613,7 +620,7 @@ export function getArchitectureOverview(
     ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
     : `?zoom=${requestedZoom}`;
 
-  return {
+  return noteShownPartOfList({
     ...fileLimitFields(ctx),
     repo,
     ...choice,
@@ -628,7 +635,48 @@ export function getArchitectureOverview(
     utilityCount: projected.utilityDock.length,
     hiddenNodeCount: projected.hiddenNodeCount,
     ...mapLinks(ctx, canvasPath),
-  };
+  });
+}
+
+/** How many entries of a list in the answer stay whole when the answer is cut to its preview. */
+function shownListEntries(
+  answer: ArchitectureOverviewResult,
+  key: "matchingAreas" | "areaNames",
+): number {
+  const list: readonly unknown[] = answer[key] ?? [];
+  const output = serializeCompactToolOutput(answer);
+  const cut = JSON.parse(output) as { truncated?: boolean; preview?: string };
+  if (cut.truncated !== true) return list.length;
+  const previewLength = cut.preview?.length ?? 0;
+  let end = JSON.stringify(answer).indexOf(`"${key}":[`) + key.length + 4;
+  let shown = 0;
+  for (const entry of list) {
+    end += JSON.stringify(entry).length + (shown > 0 ? 1 : 0);
+    if (end > previewLength) break;
+    shown += 1;
+  }
+  return shown;
+}
+
+/**
+ * An answer longer than the tool's output limit comes back cut. When the cut ends a list
+ * of areas early, the note says how many of the areas the answer still shows.
+ */
+function noteShownPartOfList(answer: ArchitectureOverviewResult): ArchitectureOverviewResult {
+  const key = answer.matchingAreas ? "matchingAreas" : answer.areaNames ? "areaNames" : undefined;
+  if (!key || answer.note === undefined) return answer;
+  const total = (answer[key] ?? []).length;
+  const withNote = (shown: number): ArchitectureOverviewResult => ({
+    ...answer,
+    note: `${answer.note} This answer is longer than the tool's output limit, so it is cut and ${key} shows only the first ${shown} of these ${total} areas.`,
+  });
+  let shown = shownListEntries(answer, key);
+  if (shown >= total) return answer;
+  for (;;) {
+    const next = shownListEntries(withNote(shown), key);
+    if (next >= shown) return withNote(shown);
+    shown = next;
+  }
 }
 
 export function getBlastRadius(

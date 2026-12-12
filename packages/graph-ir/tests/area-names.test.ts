@@ -5,6 +5,7 @@ import {
   type GraphIR,
   type GraphNode,
   appDisplayName,
+  appKeyOfFilePath,
   areaDisplayNames,
   areaNameFromId,
   generateFixPrompts,
@@ -79,10 +80,58 @@ describe("area ids with and without the app", () => {
     expect(areaNameFromId("domain:billing")).toBe("billing");
     expect(areaNameFromId("domain:apps:web:billing")).toBe("billing");
     expect(areaNameFromId("domain:main:core")).toBe("core");
-    expect(appDisplayName("app:web")).toBe("web");
-    expect(appDisplayName("app:apps:web")).toBe("apps/web");
-    expect(appDisplayName("app:main")).toBe("root folder");
-    expect(appDisplayName("app:apps:main")).toBe("apps/main");
+    expect(appDisplayName("app:web", false)).toBe("web");
+    expect(appDisplayName("app:apps:web", true)).toBe("apps/web");
+    expect(appDisplayName("app:main", true)).toBe("root folder");
+    expect(appDisplayName("app:main", false)).toBe("main");
+    expect(appDisplayName("app:apps:main", true)).toBe("apps/main");
+    expect(appKeyOfFilePath("lib/billing.ts")).toBe("main");
+    expect(appKeyOfFilePath("apps/billing.ts")).toBe("main");
+    expect(appKeyOfFilePath("apps/web/lib/billing.ts")).toBe("apps:web");
+    expect(appKeyOfFilePath("apps/next.js/app/page.tsx")).toBe("apps:next-js");
+    expect(appKeyOfFilePath("packages/main/src/index.ts")).toBe("packages:main");
+    expect(appKeyOfFilePath("services/billing/src/index.ts")).toBe("services:billing");
+  });
+
+  it("calls the root app root folder in the app view only when the map shows that all its files are there", () => {
+    const appView = (map: GraphIR) =>
+      projectSemanticZoom(map, { level: "L0" })
+        .nodes.filter((node) => node.kind === "app")
+        .map((node) => node.label);
+    const rootOnly = graph(
+      [
+        file("lib/billing.ts", "domain:billing", "app:main"),
+        file("apps/web/lib/a.ts", "domain:web", "app:web"),
+      ],
+      [],
+      [],
+    );
+    expect(appView(rootOnly)).toEqual(["root folder", "web"]);
+    for (const otherFolder of [
+      "apps/main/lib/a.ts",
+      "packages/main/src/a.ts",
+      "services/billing/src/a.ts",
+    ]) {
+      const shared = graph(
+        [
+          file("lib/billing.ts", "domain:billing", "app:main"),
+          file(otherFolder, "domain:billing", "app:main"),
+        ],
+        [],
+        [],
+      );
+      expect(appView(shared)).toEqual(["main"]);
+    }
+    expect(appView({ ...rootOnly, redacted: true })).toEqual(["main", "web"]);
+    const withApps = graph(
+      [
+        file("lib/billing.ts", "domain:main:billing", "app:main"),
+        file("apps/main/lib/a.ts", "domain:apps:main:lib", "app:apps:main"),
+      ],
+      [],
+      [],
+    );
+    expect(appView({ ...withApps, redacted: true })).toEqual(["apps/main", "root folder"]);
   });
 
   it("tells shared, foundation, test and example areas apart from others under both forms of id", () => {

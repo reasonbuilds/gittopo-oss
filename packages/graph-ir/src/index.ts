@@ -2,6 +2,7 @@ export {
   appDisplayName,
   areaDisplayName,
   areaDisplayNames,
+  appKeyOfFilePath,
   areaNameFromId,
 } from "./area-names.js";
 export {

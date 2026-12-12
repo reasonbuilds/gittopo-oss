@@ -1,4 +1,4 @@
-import type { GraphDomain } from "./schema.js";
+import type { GraphDomain, GraphIR } from "./schema.js";
 
 /**
  * Reads the two forms of area id. Before an area id carried its app it was
@@ -31,13 +31,59 @@ function appKeyFromId(domainId: string): string | undefined {
  */
 const ROOT_FOLDER_NAME = "root folder";
 
+/** The top folders whose folders are apps when an area id carries its app. */
+const APP_ROOT_FOLDERS: ReadonlySet<string> = new Set(["apps", "packages", "services"]);
+
+function folderSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "core";
+}
+
 /**
- * How an app is named to a person: `app:web` is `web`, `app:apps:web` is `apps/web`,
- * and `app:main`, the root folder of the repository, is "root folder".
+ * The app part that an area id with its app gives the file at this path: `apps:web`
+ * for `apps/web/lib/a.ts`, `services:billing` for `services/billing/src/a.ts`, and
+ * `main` for a file of the root folder such as `lib/a.ts` or `apps/a.ts`.
  */
-export function appDisplayName(appId: string): string {
-  const key = appId.replace(/^app:/, "");
-  return key === "main" ? ROOT_FOLDER_NAME : key.replaceAll(":", "/");
+export function appKeyOfFilePath(filePath: string): string {
+  const parts = filePath.split("/");
+  const root = parts[0] ?? "";
+  const name = parts[1] ?? "";
+  return APP_ROOT_FOLDERS.has(root) && name && parts.length > 2
+    ? `${root}:${folderSlug(name)}`
+    : "main";
+}
+
+function appKeyName(appKey: string, rootFolderOnly: boolean): string {
+  if (appKey === "main") return rootFolderOnly ? ROOT_FOLDER_NAME : appKey;
+  return appKey.replaceAll(":", "/");
+}
+
+/**
+ * How an app is named to a person: `app:web` is `web` and `app:apps:web` is `apps/web`.
+ * `app:main` is "root folder" when every file of that app is in the root folder, and
+ * "main" otherwise: a map whose area ids do not carry their app also puts the folders
+ * apps/main, packages/main and services/* into that app.
+ */
+export function appDisplayName(appId: string, rootFolderOnly: boolean): string {
+  return appKeyName(appId.replace(/^app:/, ""), rootFolderOnly);
+}
+
+/**
+ * Whether the map shows that every file of the app `app:main` is in the root folder:
+ * by area ids that carry the app `main`, or by file paths when the map has them.
+ */
+export function rootAppHoldsOnlyRootFiles(ir: GraphIR): boolean {
+  return ir.nodes.every((node) => {
+    if ((node.appId ?? "app:main") !== "app:main") return true;
+    if (node.kind === "db_table" || node.kind === "external_sdk") return true;
+    if (node.domainId && appKeyFromId(node.domainId) === "main") return true;
+    return (
+      !ir.redacted && node.filePath !== undefined && appKeyOfFilePath(node.filePath) === "main"
+    );
+  });
 }
 
 /**
@@ -54,8 +100,13 @@ export function areaDisplayNames(domains: readonly GraphDomain[]): Map<string, s
       names.set(domain.id, domain.label);
       continue;
     }
-    const app = appKeyFromId(domain.id) ?? domain.appId;
-    names.set(domain.id, app ? `${domain.label} (${appDisplayName(app)})` : domain.label);
+    const appKey = appKeyFromId(domain.id);
+    const app = appKey
+      ? appKeyName(appKey, true)
+      : domain.appId
+        ? appDisplayName(domain.appId, false)
+        : undefined;
+    names.set(domain.id, app ? `${domain.label} (${app})` : domain.label);
   }
   const shownCounts = countBy([...names.values()].map((name) => name.toLowerCase()));
   for (const domain of domains) {

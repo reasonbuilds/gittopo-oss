@@ -1,4 +1,9 @@
-import { appDisplayName, areaDisplayName, areaDisplayNames } from "./area-names.js";
+import {
+  appDisplayName,
+  areaDisplayName,
+  areaDisplayNames,
+  rootAppHoldsOnlyRootFiles,
+} from "./area-names.js";
 import {
   ARCH_LANE_PARTITION,
   type EdgeConfidence,
@@ -157,11 +162,12 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
       appCounts.set(appId, (appCounts.get(appId) ?? 0) + 1);
     }
 
+    const rootFolderOnly = rootAppHoldsOnlyRootFiles(ir);
     const candidates: ProjectedNode[] = [];
     for (const [appId, count] of [...appCounts.entries()].sort((a, b) => compareLex(a[0], b[0]))) {
       candidates.push({
         id: appId,
-        label: appDisplayName(appId),
+        label: appDisplayName(appId, rootFolderOnly),
         kind: "app",
         lane: "domain",
         partition: ARCH_LANE_PARTITION.domain,

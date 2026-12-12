@@ -870,5 +870,93 @@ describe("@gittopo/mcp-local", () => {
     );
     expect(otherApp.focusDomain).toBeUndefined();
     expect(otherApp.note).toMatch(/^No area matches/);
+    expect(byNewerId.note).not.toMatch(/other folder/);
+
+    const billingFile = older.nodes.find((n) => n.domainId === "domain:billing" && n.filePath);
+    const mixed: GraphIR = {
+      ...older,
+      nodes: older.nodes.map((n) =>
+        n === billingFile ? { ...n, filePath: `apps/web/${n.filePath}` } : n,
+      ),
+    };
+    const rootPart = getArchitectureOverview(
+      { ir: mixed, publicGitHub: true },
+      { domain: "domain:main:billing" },
+    );
+    expect(rootPart.focusDomain).toBe("domain:billing");
+    expect(rootPart.note).toContain("holds files of the root folder.");
+    expect(rootPart.note).toContain("It also holds files of 1 other folder: apps/web.");
+    const webPart = getArchitectureOverview(
+      { ir: mixed, publicGitHub: true },
+      { domain: "domain:apps:web:billing" },
+    );
+    expect(webPart.focusDomain).toBe("domain:billing");
+    expect(webPart.note).toContain("It also holds files of 1 other folder: the root folder.");
+    for (const query of ["domain:packages:web:billing", "domain:apps:main:billing"]) {
+      const sameAppId = getArchitectureOverview(
+        { ir: mixed, publicGitHub: true },
+        { domain: query },
+      );
+      expect(sameAppId.focusDomain).toBeUndefined();
+      expect(sameAppId.note).toMatch(/^No area matches/);
+    }
+
+    const hidden = getArchitectureOverview(
+      { ir: { ...older, redacted: true }, publicGitHub: true },
+      { domain: "domain:main:billing" },
+    );
+    expect(hidden.focusDomain).toBeUndefined();
+    expect(hidden.note).toMatch(/^No area matches/);
+  });
+
+  it("gives the no-match answer to a blank area name", () => {
+    const blank = getArchitectureOverview({ ir: fixtureIr, publicGitHub: true }, { domain: " " });
+    expect(blank.focusDomain).toBeUndefined();
+    expect(blank.domainNodes).toBeUndefined();
+    expect(blank.note).toMatch(/^No area matches " "/);
+    expect(blank.areaNames).toHaveLength(fixtureIr.domains.length);
+  });
+
+  it("says how many of the matching areas an answer cut to the output limit still shows", () => {
+    const many: GraphIR = {
+      ...fixtureIr,
+      domains: [
+        ...fixtureIr.domains,
+        ...Array.from({ length: 200 }, (_, index) => ({
+          id: `domain:apps:web:report-${index}`,
+          label: `Monthly Sales Report Number ${index}`,
+          lane: "domain" as const,
+          nodeCount: 1,
+        })),
+      ],
+    };
+    const ctx = { ir: many, publicGitHub: true };
+    for (const [query, key] of [
+      ["report", "matchingAreas"],
+      ["no-such-area", "areaNames"],
+    ] as const) {
+      const answer = getArchitectureOverview(ctx, { domain: query });
+      const total = answer[key]?.length ?? 0;
+      const output = JSON.parse(serializeCompactToolOutput(answer)) as {
+        truncated?: boolean;
+        preview: string;
+      };
+      expect(output.truncated).toBe(true);
+      const shown = Number(
+        answer.note?.match(/shows only the first (\d+) of these (\d+) areas/)?.[1],
+      );
+      expect(answer.note).toContain(`of these ${total} areas`);
+      expect(shown).toBeGreaterThan(0);
+      expect(shown).toBeLessThan(total);
+      const entries = (answer[key] ?? []).map((entry) => JSON.stringify(entry));
+      expect(output.preview).toContain(`"${key}":[${entries.slice(0, shown).join(",")}`);
+      expect(output.preview).not.toContain(`"${key}":[${entries.slice(0, shown + 1).join(",")}`);
+    }
+
+    const fits = getArchitectureOverview(
+      { ir: fixtureIr, publicGitHub: true },
+      { domain: "cycle" },
+    );
+    expect(fits.note).not.toMatch(/output limit/);
   });
 });

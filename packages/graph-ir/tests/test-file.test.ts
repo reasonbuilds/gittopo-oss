@@ -10,6 +10,7 @@ import {
   computePrArchitectureDiff,
   describeTestFilesLeftOut,
   detectClientToServerLeaks,
+  detectCrossDomainTangles,
   generateCompactAgentContext,
   generateFixPrompts,
   parseGraphIR,
@@ -476,12 +477,169 @@ describe("test files in the map", () => {
       );
 
     for (const make of [payTests, moneyGraph, clientTest]) {
-      expect(answers(hide(make(true)))).toEqual(answers(make(true)));
+      const named = make(true);
+      expect(answers(recordServedRoutes(named, hide(named)))).toEqual(answers(named));
     }
     expect(answers(hide(payTests(false))).metrics.highBlastRadiusFiles).toBe(1);
     expect(answers(payTests(true)).metrics.highBlastRadiusFiles).toBe(0);
     expect(answers(hide(moneyGraph(true))).issues).toContainEqual(["circular_dep", "high", 8]);
     expect(answers(hide(clientTest(false))).leaks).toBe(1);
     expect(answers(clientTest(true)).leaks).toBe(0);
+    expect(answers(hide(clientTest(true))).leaks).toBe(1);
+  });
+
+  const userTable: GraphNode = {
+    id: "table:user",
+    label: "User",
+    kind: "db_table",
+    lane: "data",
+    exportedSymbols: [],
+  };
+
+  function query(source: string): GraphEdge {
+    return {
+      id: `${source}->user`,
+      source: `file:${source}`,
+      target: "table:user",
+      kind: "db_query",
+      confidence: "deterministic",
+      symbols: ["prisma.user.count"],
+    };
+  }
+
+  /**
+   * A page and a layout ship marked client test files, and one marked client file is a page itself.
+   * Nothing ships the idle one.
+   */
+  function shippedTests(): GraphIR {
+    const client = { lane: "ui", directive: "use_client", testFile: true } as const;
+    return graph(
+      [
+        userTable,
+        node("app/page.tsx", "route"),
+        node("app/layout.tsx", "component", { lane: "ui" }),
+        node("components/__tests__/widget.tsx", "component", client),
+        node("components/frame.test.tsx", "component", client),
+        node("components/__tests__/idle.tsx", "component", client),
+        node("app/try/page.tsx", "route", client),
+      ],
+      [
+        edge("app/page.tsx", "components/__tests__/widget.tsx"),
+        edge("app/layout.tsx", "components/frame.test.tsx"),
+        query("components/__tests__/widget.tsx"),
+        query("components/frame.test.tsx"),
+        query("components/__tests__/idle.tsx"),
+        query("app/try/page.tsx"),
+      ],
+    );
+  }
+
+  function recordServedRoutes(named: GraphIR, hidden: GraphIR): GraphIR {
+    const served = new Set(
+      named.nodes
+        .filter((item) =>
+          ["app/page.tsx", "app/layout.tsx", "app/try/page.tsx"].includes(item.filePath ?? ""),
+        )
+        .map((item) => named.nodes.indexOf(item)),
+    );
+    return {
+      ...hidden,
+      nodes: hidden.nodes.map((item, index) =>
+        item.filePath ? { ...item, servedRoute: served.has(index) } : item,
+      ),
+    };
+  }
+
+  it("reports a marked client file that a served route ships, with real names and with hidden names", () => {
+    const named = shippedTests();
+    const leaks = (ir: GraphIR) =>
+      detectClientToServerLeaks(ir)
+        .map((leak) => leak.sourceNodeId)
+        .sort();
+    const byIndex = (ir: GraphIR, ids: string[]) =>
+      ids.map((id) => named.nodes[ir.nodes.findIndex((item) => item.id === id)]?.filePath).sort();
+
+    expect(byIndex(named, leaks(named))).toEqual([
+      "app/try/page.tsx",
+      "components/__tests__/widget.tsx",
+      "components/frame.test.tsx",
+    ]);
+
+    const recorded = recordServedRoutes(named, hide(named));
+    expect(byIndex(recorded, leaks(recorded))).toEqual([
+      "app/try/page.tsx",
+      "components/__tests__/widget.tsx",
+      "components/frame.test.tsx",
+    ]);
+    expect(answers(recorded)).toEqual(answers(named));
+
+    const unknown = hide(named);
+    expect(byIndex(unknown, leaks(unknown))).toEqual([
+      "app/try/page.tsx",
+      "components/__tests__/idle.tsx",
+      "components/__tests__/widget.tsx",
+      "components/frame.test.tsx",
+    ]);
+    const partly: GraphIR = {
+      ...recorded,
+      nodes: recorded.nodes.map((item, index) => {
+        if (index !== recorded.nodes.length - 1) return item;
+        const { servedRoute: _omit, ...rest } = item;
+        return rest;
+      }),
+    };
+    expect(leaks(partly)).toHaveLength(4);
+  });
+
+  it("leaves links from marked test files out of the count of links between features, with hidden names too", () => {
+    const make = (marked: boolean) =>
+      graph(
+        [
+          node("src/orders/place.ts", "service", { domainId: "domain:orders" }),
+          node("src/billing/charge.ts", "service", { domainId: "domain:billing" }),
+          node("src/orders/__tests__/charge.test.ts", "service", {
+            domainId: "domain:orders",
+            ...(marked ? { testFile: true } : {}),
+          }),
+        ],
+        [
+          edge("src/orders/place.ts", "src/billing/charge.ts"),
+          edge("src/orders/__tests__/charge.test.ts", "src/billing/charge.ts"),
+        ],
+      );
+    const count = (ir: GraphIR) => detectCrossDomainTangles(ir).crossDomainEdgeCount;
+    expect(count(make(true))).toBe(1);
+    expect(count(hide(make(true)))).toBe(1);
+    expect(count(hide(make(false)))).toBe(2);
+  });
+
+  it("leaves marked test files out of the files a leak repair names as other users", () => {
+    const tests = [1, 2, 3].map((index) => `lib/__tests__/db-${index}.test.ts`);
+    const make = (marked: boolean) =>
+      graph(
+        [
+          userTable,
+          node("lib/db.ts", "service", { serverOnly: true }),
+          node("components/stats.tsx", "component", { lane: "ui", directive: "use_client" }),
+          node("app/api/orders/route.ts", "api_route", { lane: "api" }),
+          ...tests.map((filePath) => node(filePath, "service", marked ? { testFile: true } : {})),
+        ],
+        [
+          edge("components/stats.tsx", "lib/db.ts"),
+          edge("app/api/orders/route.ts", "lib/db.ts"),
+          ...tests.map((filePath) => edge(filePath, "lib/db.ts")),
+        ],
+      );
+    const line = (ir: GraphIR) =>
+      generateFixPrompts(ir)
+        .find((item) => item.category === "boundary_leak")
+        ?.prompt.split("\n")
+        .find((text) => text.includes("is also used by"));
+    expect(line(make(true))).toBe(
+      "- `lib/db.ts` is also used by `app/api/orders/route.ts`. Keep its server exports backward-compatible.",
+    );
+    expect(line(make(false))).toBe(
+      "- `lib/db.ts` is also used by `app/api/orders/route.ts`, `lib/__tests__/db-1.test.ts`, `lib/__tests__/db-2.test.ts`, `lib/__tests__/db-3.test.ts`. Keep its server exports backward-compatible.",
+    );
   });
 });

@@ -145,6 +145,10 @@ describe("@gittopo/mcp-local", () => {
         path.join(dir, "checkout.ts"),
         'import { pay } from "./pay";\nexport const total = pay();\n',
       );
+      await writeFile(
+        path.join(dir, "run-checks.ts"),
+        'import { checked } from "./pay-0.test";\nexport const ran = checked;\n',
+      );
       for (const index of [0, 1, 2]) {
         await writeFile(
           path.join(dir, `pay-${index}.test.ts`),

@@ -281,6 +281,20 @@ function isRouteFile(node: GraphNode): boolean {
   });
 }
 
+function servesRoute(node: GraphNode): boolean {
+  return node.servedRoute === true || isRouteFile(node);
+}
+
+/**
+ * Whether the map shows every served route. A map with real names shows them by path. A map with
+ * hidden names shows them only when every file records `servedRoute`. When the map does not
+ * show them, a client file in a test or story folder is checked, as it is on a map without marks.
+ */
+function showsServedRoutes(graph: GraphIR): boolean {
+  if (graph.redacted !== true) return true;
+  return graph.nodes.every((node) => !node.filePath || typeof node.servedRoute === "boolean");
+}
+
 /**
  * Files a served route reaches through run-time imports. Next.js bundles them with the route, so a
  * file among them is shipped even when its folder is named like test or story material.
@@ -294,7 +308,7 @@ function filesServedRoutesReach(graph: GraphIR, nodeMap: Map<string, GraphNode>)
     imports.set(edge.source, targets);
   }
   const reached = new Set<string>();
-  const queue = graph.nodes.filter(isRouteFile).map((node) => node.id);
+  const queue = graph.nodes.filter(servesRoute).map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
       if (reached.has(target) || !nodeMap.has(target)) continue;
@@ -601,10 +615,12 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let served: Set<string> | undefined;
+  let served: Set<string> | null | undefined;
   const isShipped = (node: GraphNode) => {
-    served ??= filesServedRoutesReach(graph, nodeMap);
-    return served.has(node.id);
+    if (served === undefined) {
+      served = showsServedRoutes(graph) ? filesServedRoutesReach(graph, nodeMap) : null;
+    }
+    return served === null || served.has(node.id);
   };
 
   const leakByPair = new Map<string, FoundClientToServerLeak>();
@@ -619,7 +635,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
     if (src.directive !== "use_client") continue;
-    if (isTestOrStoryNode(src) && !isRouteFile(src) && !isShipped(src)) continue;
+    if (isTestOrStoryNode(src) && !servesRoute(src) && !isShipped(src)) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;

@@ -12,6 +12,9 @@ import {
   type NodeKind,
   type RiskLevel,
   type RunCoverage,
+  areaDisplayName,
+  areaDisplayNames,
+  areaNameFromId,
   computeBlastRadius,
   computePrArchitectureDiff,
   describeTableQueryEvidence,
@@ -54,7 +57,13 @@ const FILE_LIMIT_KEYS = [
 
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
-  domain: z.string().min(1).optional(),
+  domain: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "An area id or name. When several areas have that name, the answer lists them in matchingAreas and shows no area; ask again with one of their ids.",
+    ),
 });
 export type GetArchitectureOverviewInput = z.infer<typeof GetArchitectureOverviewInputSchema>;
 
@@ -91,6 +100,9 @@ export type CheckBoundaryHealthInput = z.infer<typeof CheckBoundaryHealthInputSc
 
 export interface ArchitectureOverviewResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
+  /** Set when several areas match the requested domain. No area is shown then. */
+  note?: string;
+  matchingAreas?: Array<{ id: string; label: string; nodeCount: number }>;
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
   stats: GraphIR["stats"];
@@ -407,24 +419,36 @@ export function resolvePrimaryNode(ir: GraphIR, rawQuery: string): GraphNode | n
   return candidates[0] ?? null;
 }
 
-function resolveDomainId(ir: GraphIR, query: string): string | null {
+type DomainLookup = { id: string } | { matches: GraphIR["domains"] } | null;
+
+function resolveDomain(
+  ir: GraphIR,
+  names: ReadonlyMap<string, string>,
+  query: string,
+): DomainLookup {
   const trimmed = query.trim();
   if (!trimmed) return null;
   const lower = trimmed.toLowerCase();
 
-  const exact = ir.domains.find(
-    (d) =>
-      d.id === trimmed ||
-      d.id.toLowerCase() === lower ||
-      d.id.toLowerCase() === `domain:${lower}` ||
-      d.label.toLowerCase() === lower,
-  );
-  if (exact) return exact.id;
+  const byId = ir.domains.find((d) => d.id === trimmed || d.id.toLowerCase() === lower);
+  if (byId) return { id: byId.id };
+
+  const name = lower.startsWith("domain:") ? lower.slice("domain:".length) : lower;
+  const named = ir.domains
+    .filter(
+      (d) =>
+        d.label.toLowerCase() === name ||
+        areaDisplayName(names, d.id).toLowerCase() === name ||
+        areaNameFromId(d.id).toLowerCase() === name,
+    )
+    .sort((a, b) => compareLex(a.id, b.id));
+  if (named.length > 1) return { matches: named };
+  if (named[0]) return { id: named[0].id };
 
   const partial = ir.domains
     .filter((d) => d.id.toLowerCase().includes(lower) || d.label.toLowerCase().includes(lower))
     .sort((a, b) => compareLex(a.id, b.id));
-  return partial[0]?.id ?? null;
+  return partial[0] ? { id: partial[0].id } : null;
 }
 
 export function getArchitectureOverview(
@@ -433,11 +457,35 @@ export function getArchitectureOverview(
 ): ArchitectureOverviewResult {
   const input = GetArchitectureOverviewInputSchema.parse(rawInput);
   const requestedZoom = input.zoom_level ?? "L1";
+  const names = areaDisplayNames(ctx.ir.domains);
+  const repo = {
+    owner: ctx.ir.repo.owner,
+    name: ctx.ir.repo.name,
+    commitSha: ctx.ir.repo.commitSha,
+  };
 
-  const focusDomainId = input.domain
-    ? (resolveDomainId(ctx.ir, input.domain) ??
-      (input.domain.startsWith("domain:") ? input.domain : `domain:${input.domain.toLowerCase()}`))
-    : undefined;
+  const lookup = input.domain ? resolveDomain(ctx.ir, names, input.domain) : null;
+  const choice =
+    input.domain && lookup && "matches" in lookup
+      ? {
+          note: `${lookup.matches.length} areas match "${input.domain}", so no single area is shown. Ask again with domain set to one of the ids in matchingAreas.`,
+          matchingAreas: lookup.matches.map((d) => ({
+            id: d.id,
+            label: areaDisplayName(names, d.id),
+            nodeCount: d.nodeCount,
+          })),
+        }
+      : undefined;
+
+  const focusDomainId = choice
+    ? undefined
+    : input.domain
+      ? lookup && "id" in lookup
+        ? lookup.id
+        : input.domain.startsWith("domain:")
+          ? input.domain
+          : `domain:${input.domain.toLowerCase()}`
+      : undefined;
 
   const projected = focusDomainId
     ? projectSemanticZoom(ctx.ir, { level: "L2", focusDomainId })
@@ -448,7 +496,7 @@ export function getArchitectureOverview(
     .slice(0, 30)
     .map((d) => ({
       id: d.id,
-      label: d.label,
+      label: areaDisplayName(names, d.id),
       lane: d.lane,
       nodeCount: d.nodeCount,
     }));
@@ -503,11 +551,8 @@ export function getArchitectureOverview(
 
   return {
     ...fileLimitFields(ctx),
-    repo: {
-      owner: ctx.ir.repo.owner,
-      name: ctx.ir.repo.name,
-      commitSha: ctx.ir.repo.commitSha,
-    },
+    repo,
+    ...choice,
     zoomLevel: focusDomainId ? "L2" : requestedZoom,
     ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
     stats: ctx.ir.stats,
@@ -531,7 +576,7 @@ export function getBlastRadius(
   const downstreamHops = input.downstream_hops;
 
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
-  const domainMap = new Map(ctx.ir.domains.map((d) => [d.id, d.label]));
+  const domainNames = areaDisplayNames(ctx.ir.domains);
 
   const resolvedIds: string[] = [];
   const unresolvedTargets: string[] = [];
@@ -641,7 +686,7 @@ export function getBlastRadius(
     })),
     crossedDomains: blast.crossedDomains.slice(0, 20).map((id) => ({
       id,
-      label: domainMap.get(id) ?? id,
+      label: domainNames.get(id) ?? id,
     })),
     hopBreakdown,
     ...summarizeBuildTimeImpact(blast, nodeMap),

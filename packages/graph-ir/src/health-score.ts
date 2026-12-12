@@ -1,3 +1,4 @@
+import { areaDisplayName, areaDisplayNames, areaNameFromId } from "./area-names.js";
 import { computeBlastRadius } from "./blast-radius.js";
 import { detectCycles, isSourceImport } from "./cycles.js";
 import { sharedHelperIds } from "./helper-rule.js";
@@ -284,15 +285,14 @@ function isTestOrExampleNode(node: GraphNode): boolean {
 }
 
 function isSharedFoundationDomain(domainId: string): boolean {
-  const slug = domainId.replace(/^domain:/, "");
-  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(slug);
+  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(areaNameFromId(domainId));
 }
 
 function isExemptHotspotModule(helpers: ReadonlySet<string>, node: GraphNode): boolean {
   if (isUtilityNode(helpers, node)) return true;
   if (node.kind === "component" || node.lane === "ui") return true;
   if (isTestOrExampleNode(node)) return true;
-  const domainSlug = node.domainId?.replace(/^domain:/, "") ?? "";
+  const domainSlug = node.domainId ? areaNameFromId(node.domainId) : "";
   if (EXEMPT_HOTSPOT_DOMAIN_SLUGS.has(domainSlug)) return true;
   const candidatePath = node.filePath ?? node.label ?? "";
   if (REACT_HOOK_FILE_RE.test(candidatePath)) return true;
@@ -830,7 +830,7 @@ export type TangleWithLinkKinds = Omit<CrossDomainTangleDetail, "edges"> & {
 
 export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: ReadonlySet<string>) {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
-  const domainLabelMap = new Map<string, string>(graph.domains.map((d) => [d.id, d.label]));
+  const domainNames = areaDisplayNames(graph.domains);
   const knownCycleEdges =
     cycleEdgeIds ?? new Set(detectCycles(graph, { excludeUtilities: true }).cycleEdgeIds);
 
@@ -924,9 +924,9 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
 
     tangles.push({
       domainAId: pairA,
-      domainALabel: domainLabelMap.get(pairA) ?? pairA.replace(/^domain:/, ""),
+      domainALabel: areaDisplayName(domainNames, pairA),
       domainBId: pairB,
-      domainBLabel: domainLabelMap.get(pairB) ?? pairB.replace(/^domain:/, ""),
+      domainBLabel: areaDisplayName(domainNames, pairB),
       bidirectional,
       edgeCount: totalEdges,
       edges: formattedEdges,

@@ -745,4 +745,57 @@ describe("@gittopo/mcp-local", () => {
     const parsedIr = parseBinArgs(["--ir", "./graph.json"]);
     expect(parsedIr.irPath).toBe("./graph.json");
   });
+
+  it("names the app of same-named areas and never answers a shared area name for one of them", () => {
+    const areaId = (label: string) => fixtureIr.domains.find((d) => d.label === label)?.id ?? "";
+    const moved: Record<string, string> = {
+      [areaId("Billing")]: "domain:apps:web:billing",
+      [areaId("Checkout")]: "domain:apps:shop:billing",
+    };
+    const ir: GraphIR = {
+      ...fixtureIr,
+      domains: fixtureIr.domains.map((d) =>
+        moved[d.id] ? { ...d, id: moved[d.id] as string, label: "Billing" } : d,
+      ),
+      nodes: fixtureIr.nodes.map((n) =>
+        n.domainId && moved[n.domainId] ? { ...n, domainId: moved[n.domainId] } : n,
+      ),
+    };
+    const ctx = { ir, publicGitHub: true };
+
+    const overview = getArchitectureOverview(ctx, { zoom_level: "L1" });
+    const labels = overview.domains.map((d) => d.label);
+    expect(labels).toEqual(expect.arrayContaining(["Billing (apps/web)", "Billing (apps/shop)"]));
+    expect(labels).not.toContain("Billing");
+    expect(overview.matchingAreas).toBeUndefined();
+
+    for (const query of ["billing", "Billing", "domain:billing"]) {
+      const shared = getArchitectureOverview(ctx, { domain: query });
+      expect(shared.focusDomain).toBeUndefined();
+      expect(shared.domainNodes).toBeUndefined();
+      expect(shared.note).toMatch(/2 areas match/);
+      expect(shared.matchingAreas).toEqual([
+        expect.objectContaining({ id: "domain:apps:shop:billing", label: "Billing (apps/shop)" }),
+        expect.objectContaining({ id: "domain:apps:web:billing", label: "Billing (apps/web)" }),
+      ]);
+      expect(serializeCompactToolOutput(shared).indexOf("matchingAreas")).toBeLessThan(400);
+    }
+
+    for (const [query, id] of [
+      ["domain:apps:web:billing", "domain:apps:web:billing"],
+      ["Billing (apps/shop)", "domain:apps:shop:billing"],
+    ]) {
+      const one = getArchitectureOverview(ctx, { domain: query });
+      expect(one.focusDomain).toBe(id);
+      expect(one.matchingAreas).toBeUndefined();
+    }
+
+    const blast = getBlastRadius(ctx, { targets: ["lib/billing.ts"] });
+    expect(blast.crossedDomains).toEqual(
+      expect.arrayContaining([
+        { id: "domain:apps:web:billing", label: "Billing (apps/web)" },
+        { id: "domain:apps:shop:billing", label: "Billing (apps/shop)" },
+      ]),
+    );
+  });
 });

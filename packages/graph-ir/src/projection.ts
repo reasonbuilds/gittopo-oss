@@ -1,3 +1,4 @@
+import { appDisplayName, areaDisplayName, areaDisplayNames } from "./area-names.js";
 import {
   ARCH_LANE_PARTITION,
   type EdgeConfidence,
@@ -160,7 +161,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
     for (const [appId, count] of [...appCounts.entries()].sort((a, b) => compareLex(a[0], b[0]))) {
       candidates.push({
         id: appId,
-        label: appId.replace(/^app:/, ""),
+        label: appDisplayName(appId),
         kind: "app",
         lane: "domain",
         partition: ARCH_LANE_PARTITION.domain,
@@ -213,6 +214,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
     }
 
     const domainMeta = new Map(ir.domains.map((d) => [d.id, d]));
+    const domainNames = areaDisplayNames(ir.domains);
     const candidates: ProjectedNode[] = [];
 
     for (const [domainId, count] of [...domainNodeCounts.entries()].sort((a, b) =>
@@ -222,7 +224,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
       const lane = meta?.lane ?? "domain";
       candidates.push({
         id: domainId,
-        label: meta?.label ?? domainId.replace(/^domain:/, ""),
+        label: areaDisplayName(domainNames, domainId),
         kind: "domain",
         lane,
         partition: ARCH_LANE_PARTITION[lane],
@@ -286,7 +288,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
 
     const parentContainer: ProjectedNode = {
       id: focusDomainId,
-      label: domainMeta?.label ?? focusDomainId.replace(/^domain:/, ""),
+      label: areaDisplayName(areaDisplayNames(ir.domains), focusDomainId),
       kind: "domain",
       lane: domainLane,
       partition: ARCH_LANE_PARTITION[domainLane],

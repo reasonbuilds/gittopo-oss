@@ -92,6 +92,34 @@ describe("@gittopo/cli", () => {
     expect(blast).toMatch(/risk[^\n]*likely|likely[^\n]*risk/i);
     expect(blast).toMatch(/Impacted DB Tables:.*parcel.*likely/i);
   });
+  it("names the app of each crossed area whose name another area also has in blast", async () => {
+    const dir = await makeTempDir();
+    const map = path.join(dir, "graph.json");
+    expect(await runCli(["analyze", FIXTURE_DIR, "--out", map], createCaptureIO().io)).toBe(0);
+    const ir = parseGraphIR(JSON.parse(await readFile(map, "utf8")));
+    const areaId = (label: string) => ir.domains.find((d) => d.label === label)?.id ?? "";
+    const moved: Record<string, string> = {
+      [areaId("Billing")]: "domain:apps:web:billing",
+      [areaId("Checkout")]: "domain:apps:shop:billing",
+    };
+    const relabeled = {
+      ...ir,
+      domains: ir.domains.map((d) =>
+        moved[d.id] ? { ...d, id: moved[d.id] as string, label: "Billing" } : d,
+      ),
+      nodes: ir.nodes.map((n) =>
+        n.domainId && moved[n.domainId] ? { ...n, domainId: moved[n.domainId] } : n,
+      ),
+    };
+    await writeFile(map, JSON.stringify(relabeled));
+    const cap = createCaptureIO();
+    expect(await runCli(["blast", map, "--changed", "lib/billing.ts"], cap.io)).toBe(0);
+    const crossed = cap.stdout.find((line) => line.includes("Crossed Domains:")) ?? "";
+    expect(crossed).toContain("Billing (apps/shop)");
+    expect(crossed).toContain("Billing (apps/web)");
+    expect(crossed).not.toMatch(/Billing, Billing/);
+  });
+
   it("lists the files that import a file of types as a build-time impact in blast", async () => {
     const dir = await makeTempDir();
     await mkdir(path.join(dir, "app/orders"), { recursive: true });

@@ -1,4 +1,10 @@
 export {
+  appDisplayName,
+  areaDisplayName,
+  areaDisplayNames,
+  areaNameFromId,
+} from "./area-names.js";
+export {
   type BlastRadiusOptions,
   computeBlastRadius,
   computePrArchitectureDiff,

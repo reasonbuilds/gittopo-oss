@@ -1167,12 +1167,14 @@ export function describeServerCodeProof(
 
 /**
  * How the client file loads the target: by name, with a dynamic import(), or for its side effects.
- * With `withNames`, the names the map holds for the import are listed.
+ * With `withNames`, the names the map holds for the import are listed. With `namesHidden` (see
+ * mapHidesLinkNames) the map cannot show which of these it is, so the text says only "imports".
  */
 export function describeHowImported(
   leak: ClientToServerLeakDetail,
-  options: { withNames?: boolean } = {},
+  options: { withNames?: boolean; namesHidden?: boolean } = {},
 ): string {
+  if (options.namesHidden) return `imports ${leak.targetRef}`;
   const names = importedNames(leak);
   const ways: string[] = [];
   if (names.length > 0)
@@ -1193,15 +1195,31 @@ export function leakCallsDatabase(leak: ClientToServerLeakDetail): boolean {
   return leak.reason === "db_table" && leak.symbols.some((s) => s.includes("."));
 }
 
-export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string {
+export function describeDatabaseTableUse(
+  leak: ClientToServerLeakDetail,
+  namesHidden = false,
+): string {
   const table = leak.targetTables[0] ?? leak.targetRef;
   if (leak.queryNote) {
     return `${leak.likelyOnly ? "may use" : "uses"} the database table ${table} (defined in ${leak.targetRef})`;
   }
+  if (namesHidden) return `uses the database table ${table} (defined in ${leak.targetRef})`;
   if (leakCallsDatabase(leak)) {
     return `calls the database itself on table ${table} (defined in ${leak.targetRef})`;
   }
   return `imports the database table ${table} (defined in ${leak.targetRef})`;
+}
+
+/**
+ * True when the names on the map's import and query links cannot be read. A map made with hidden
+ * names (`redacted: true`) holds a salted hash in place of every name on every link except a
+ * server client link (sdk_call): the imported names, the "import()" and "*" marks of a dynamic or
+ * side-effect import, and the "model.operation" of a database call alike (see redactGraphIR in
+ * packages/analyzer/src/redactor.ts). The salt is not kept, so no reader can tell a name from a
+ * mark or a database call from a table import on such a map.
+ */
+export function mapHidesLinkNames(graph: GraphIR): boolean {
+  return graph.redacted === true;
 }
 
 function importedNames(leak: ClientToServerLeakDetail): string[] {
@@ -1212,8 +1230,8 @@ function importedNames(leak: ClientToServerLeakDetail): string[] {
  * What GitTopo cannot tell about an import of server code, and what to do to be safe. GitTopo reads
  * source files and never runs the app's build, so it states nothing about what a build keeps or drops.
  */
-function describeServerImportLimit(leak: ClientToServerLeakDetail): string {
-  const names = importedNames(leak);
+function describeServerImportLimit(leak: ClientToServerLeakDetail, namesHidden: boolean): string {
+  const names = namesHidden ? [] : importedNames(leak);
   const keep = `keep the server code in a file that no "use client" file imports or loads`;
   const call =
     names.length > 0
@@ -1222,9 +1240,9 @@ function describeServerImportLimit(leak: ClientToServerLeakDetail): string {
   return `GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, ${keep}${call}.`;
 }
 
-function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
+function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail, namesHidden: boolean): string {
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`;
+    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak, namesHidden)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`;
   }
   if (leak.reason === "api_route") {
     return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
@@ -1235,9 +1253,9 @@ function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
   }
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
   if (leak.queryNote && leak.likelyOnly)
-    return `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}. ${leak.queryNote}`;
-  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { withNames: true })}`;
-  const limit = describeServerImportLimit(leak);
+    return `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { namesHidden })}. ${leak.queryNote}`;
+  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { withNames: true, namesHidden })}`;
+  const limit = describeServerImportLimit(leak, namesHidden);
   if (leak.queryNote) return `${introduction}. ${leak.queryNote} ${limit}`;
   return `${introduction}, which holds server code: it ${joinList(proof)}. ${limit}`;
 }
@@ -1378,7 +1396,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       severity: "critical",
       category: "boundary_leak",
       title: buildBoundaryLeakTitle(leak),
-      summary: buildBoundaryLeakSummary(leak),
+      summary: buildBoundaryLeakSummary(leak, mapHidesLinkNames(graph)),
       ...(leak.likelyOnly ? { likelyOnly: true } : {}),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
       impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,

@@ -20,6 +20,7 @@ import {
   findTanglesWithLinkKinds,
   formatNodeRef,
   leakCallsDatabase,
+  mapHidesLinkNames,
   scoreRepoHealth,
 } from "./health-score.js";
 import { GITTOPO_CLI_COMMAND, GITTOPO_SETUP_HINT } from "./install-command.js";
@@ -108,9 +109,11 @@ function findDirectServerCallers(
 function describeImportForPrompt(
   leak: ClientToServerLeakDetail | undefined,
   targetRef: string,
+  namesHidden: boolean,
 ): string {
   if (!leak) return `imports server exports from \`${targetRef}\``;
-  if (leak.reason === "db_table") return describeDatabaseTableUse(leak);
+  if (leak.reason === "db_table") return describeDatabaseTableUse(leak, namesHidden);
+  if (namesHidden && leak.reason !== "server_sdk") return `imports \`${targetRef}\``;
   const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
   const ways: string[] = [];
   if (names.length > 0) {
@@ -143,8 +146,9 @@ function buildBoundaryLeakPrompt(
   const targetRef = leak?.targetRef ?? issue.affectedFiles[1] ?? "server module";
   const lineText = formatLineSuffix(leak?.line);
   const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
-  const callsDatabase = leak ? leakCallsDatabase(leak) : false;
-  const howText = describeImportForPrompt(leak, targetRef);
+  const namesHidden = mapHidesLinkNames(graph);
+  const callsDatabase = leak && !namesHidden ? leakCallsDatabase(leak) : false;
+  const howText = describeImportForPrompt(leak, targetRef, namesHidden);
   if (leak?.likelyOnly) {
     return {
       id: `fix:${issue.id}`,
@@ -189,9 +193,11 @@ function buildBoundaryLeakPrompt(
       ? "The proven use of the database table belongs on the server. Verify the likely query separately before changing it."
       : tableName && callsDatabase
         ? `${BUILD_NOT_RUN} keeps that database call and the database client it uses out of the browser.`
-        : tableName
-          ? `${BUILD_NOT_RUN} keeps \`${targetRef}\` and the modules it imports out of the browser.`
-          : `${BUILD_NOT_RUN} keeps the server code of \`${targetRef}\` out of the browser.`,
+        : tableName && namesHidden
+          ? `${BUILD_NOT_RUN} keeps that use of table \`${tableName}\` out of the browser.`
+          : tableName
+            ? `${BUILD_NOT_RUN} keeps \`${targetRef}\` and the modules it imports out of the browser.`
+            : `${BUILD_NOT_RUN} keeps the server code of \`${targetRef}\` out of the browser.`,
   );
 
   const serverCallers = leak
@@ -257,12 +263,16 @@ function buildBoundaryLeakPrompt(
           ? `1. Remove the proven use of table \`${tableName}\` from \`${sourceRef}\`.`
           : callsDatabase
             ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
-            : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
+            : namesHidden
+              ? `1. Remove the use of table \`${tableName}\` from \`${sourceRef}\`.`
+              : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
         callsDatabase
           ? `4. Confirm no \`"use client"\` file calls the database itself.`
-          : `4. Confirm no \`"use client"\` file imports a database table object.`,
+          : namesHidden
+            ? `4. Confirm no \`"use client"\` file uses a database table.`
+            : `4. Confirm no \`"use client"\` file imports a database table object.`,
       ]
     : [
         `1. Remove the run-time import of \`${targetRef}\` from \`${sourceRef}\`.`,
@@ -294,7 +304,7 @@ function buildBoundaryLeakPrompt(
     severity: issue.severity,
     category: issue.category,
     title: tableName
-      ? `Remove ${mixedTable ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
+      ? `Remove ${mixedTable || namesHidden ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
       : `Remove server import from client file ${sourceRef}`,
     estimatedImpact:
       'Removes 1 client-to-server leak · keeps server code out of "use client" files',

@@ -637,7 +637,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(health.metrics.clientToServerLeaks).toBe(2);
   });
 
-  it("words a client import of server code by what the source shows, the same with hidden names", async () => {
+  it("words a client import of server code by what the source shows, and names no import form with hidden names", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-words-"));
     tempDirs.push(dir);
     const { mkdir } = await import("node:fs/promises");
@@ -661,6 +661,20 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
           return <p>{regionFormatter(props.region)}</p>;
         }
       `,
+      "components/lazy.tsx": `
+        "use client";
+        export async function load() {
+          const mod = await import("../lib/checker/utils");
+          return mod.regionFormatter("eu");
+        }
+      `,
+      "components/setup.tsx": `
+        "use client";
+        import "../lib/checker/utils";
+        export function Setup() {
+          return null;
+        }
+      `,
     };
     for (const [file, content] of Object.entries(files)) {
       await writeFile(path.join(dir, file), content, "utf8");
@@ -671,27 +685,46 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       name: "leak-words",
       commitSha: "eeeeeee",
     });
+    const proof =
+      'which holds server code: it uses the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
     const named = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
-    expect(named.map((i) => i.summary)).toEqual([
-      '"use client" file components/region.tsx imports regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if regionFormatter runs server code itself, call it through a server route or Server Action instead.',
-    ]);
+    expect(new Map(named.map((i) => [i.affectedFiles[0], i.summary]))).toEqual(
+      new Map([
+        [
+          "components/lazy.tsx",
+          `"use client" file components/lazy.tsx loads lib/checker/utils.ts with a dynamic import(), ${proof}.`,
+        ],
+        [
+          "components/region.tsx",
+          `"use client" file components/region.tsx imports regionFormatter from lib/checker/utils.ts, ${proof}; if regionFormatter runs server code itself, call it through a server route or Server Action instead.`,
+        ],
+        [
+          "components/setup.tsx",
+          `"use client" file components/setup.tsx loads lib/checker/utils.ts for its side effects, ${proof}.`,
+        ],
+      ]),
+    );
 
     const ids = new Map<string, string>();
     const hidden = redactGraphIR(ir, "fixed-salt", ids);
     const hiddenPath = (file: string) =>
       hidden.nodes.find((n) => n.id === ids.get(`file:${file}`))?.filePath ?? "";
-    const hiddenName = hidden.edges.find(
-      (e) => e.source === ids.get("file:components/region.tsx") && e.kind === "import",
-    )?.symbols[0];
-    expect(hiddenName).toMatch(/^sym_[0-9a-f]{12}$/);
+    for (const file of ["components/region.tsx", "components/lazy.tsx", "components/setup.tsx"]) {
+      const symbols = hidden.edges.find(
+        (e) => e.source === ids.get(`file:${file}`) && e.kind === "import",
+      )?.symbols;
+      expect(symbols).toEqual([expect.stringMatching(/^sym_[0-9a-f]{12}$/)]);
+    }
     const twin = scoreRepoHealth(hidden);
     expect(twin.metrics).toEqual(scoreRepoHealth(ir).metrics);
-    expect(twin.issues.filter((i) => i.category === "boundary_leak").map((i) => i.summary)).toEqual(
-      named.map((i) =>
-        i.summary
-          .replaceAll("components/region.tsx", hiddenPath("components/region.tsx"))
-          .replaceAll("lib/checker/utils.ts", hiddenPath("lib/checker/utils.ts"))
-          .replaceAll("regionFormatter", hiddenName ?? ""),
+    const target = hiddenPath("lib/checker/utils.ts");
+    expect(
+      new Set(twin.issues.filter((i) => i.category === "boundary_leak").map((i) => i.summary)),
+    ).toEqual(
+      new Set(
+        ["components/region.tsx", "components/lazy.tsx", "components/setup.tsx"].map(
+          (file) => `"use client" file ${hiddenPath(file)} imports ${target}, ${proof}.`,
+        ),
       ),
     );
   });

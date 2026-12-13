@@ -673,7 +673,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     });
     const named = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
     expect(named.map((i) => i.summary)).toEqual([
-      '"use client" file components/region.tsx imports regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move regionFormatter into a file without server code, or keep the server code in a file that no "use client" file imports or loads.',
+      '"use client" file components/region.tsx imports regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if regionFormatter runs server code itself, call it through a server route or Server Action instead.',
     ]);
 
     const ids = new Map<string, string>();

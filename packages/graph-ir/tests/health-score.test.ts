@@ -1368,7 +1368,7 @@ describe("client-to-server leaks need proof of server code", () => {
     });
     const health = scoreRepoHealth(graph);
     expect(health.issues[0]?.summary).toBe(
-      '"use client" file components/role-picker.tsx imports handleApiError from lib/api/errors.ts, which holds server code: it has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net). GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move handleApiError into a file without server code, or keep the server code in a file that no "use client" file imports or loads.',
+      '"use client" file components/role-picker.tsx imports handleApiError from lib/api/errors.ts, which holds server code: it has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net). GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if handleApiError runs server code itself, call it through a server route or Server Action instead.',
     );
     const prompt = generateFixPrompts(graph)[0]?.prompt;
     expect(prompt).toContain(
@@ -1619,7 +1619,7 @@ describe("client-to-server leaks need proof of server code", () => {
       severity: "critical",
       title: "Client file imports server code: components/role-picker.tsx -> lib/user-queries.ts",
       summary:
-        '"use client" file components/role-picker.tsx imports getSubscription from lib/user-queries.ts, which holds server code: it queries subscriptions and uses the server client Prisma. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move getSubscription into a file without server code, or keep the server code in a file that no "use client" file imports or loads.',
+        '"use client" file components/role-picker.tsx imports getSubscription from lib/user-queries.ts, which holds server code: it queries subscriptions and uses the server client Prisma. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if getSubscription runs server code itself, call it through a server route or Server Action instead.',
       impactCount: 3,
     });
   });
@@ -2488,13 +2488,13 @@ describe("the words of the client-to-server check", () => {
   it("names the imported names, what makes the file server code, what GitTopo cannot tell, and what to do", () => {
     const summaryOf = (name: string) => scoreRepoHealth(cases[name] as GraphIR).issues[0]?.summary;
     expect(summaryOf("names from a file that uses a server client")).toBe(
-      `"use client" file components/panel.tsx imports getTimingPhases and regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. ${LIMIT} To be safe, move getTimingPhases and regionFormatter into a file without server code, or keep the server code in a file that no "use client" file imports or loads.`,
+      `"use client" file components/panel.tsx imports getTimingPhases and regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if getTimingPhases or regionFormatter runs server code itself, call it through a server route or Server Action instead.`,
     );
     expect(summaryOf("a side-effect import of a file that queries a table")).toBe(
       `"use client" file components/panel.tsx loads lib/seed.ts for its side effects, which holds server code: it queries User. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads.`,
     );
     expect(summaryOf("a proven server client next to a likely query")).toBe(
-      `"use client" file components/panel.tsx imports lookup from lib/lookup.ts. The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma. ${LIMIT} To be safe, move lookup into a file without server code, or keep the server code in a file that no "use client" file imports or loads.`,
+      `"use client" file components/panel.tsx imports lookup from lib/lookup.ts. The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if lookup runs server code itself, call it through a server route or Server Action instead.`,
     );
     expect(summaryOf("only a likely query")).toBe(
       '"use client" file components/panel.tsx imports lib/lookup.ts. The query to Order is likely, not proven. This is the only evidence of a leak.',

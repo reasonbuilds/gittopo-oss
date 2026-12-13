@@ -831,14 +831,14 @@ function formatNodeRef(node, fallbackId) {
 function pluralize(count, singular, plural) {
   return `${count} ${count === 1 ? singular : plural ?? `${singular}s`}`;
 }
-function joinList(items) {
+function joinList(items, word = "and") {
   if (items.length === 0)
     return "";
   if (items.length === 1)
     return items[0] ?? "";
   if (items.length === 2)
-    return `${items[0]} and ${items[1]}`;
-  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+    return `${items[0]} ${word} ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, ${word} ${items[items.length - 1]}`;
 }
 function isRuntimeServerClientUse(edge) {
   return edge.kind === "sdk_call" && edge.typeOnly !== true && isServerClientUse(edge.target, edge.symbols);

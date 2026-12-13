@@ -566,11 +566,11 @@ function pluralize(count: number, singular: string, plural?: string): string {
   return `${count} ${count === 1 ? singular : (plural ?? `${singular}s`)}`;
 }
 
-function joinList(items: string[]): string {
+function joinList(items: string[], word: "and" | "or" = "and"): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0] ?? "";
-  if (items.length === 2) return `${items[0]} and ${items[1]}`;
-  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+  if (items.length === 2) return `${items[0]} ${word} ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, ${word} ${items[items.length - 1]}`;
 }
 
 export function computeHealthGrade(score: number): HealthGrade {
@@ -1214,11 +1214,12 @@ function importedNames(leak: ClientToServerLeakDetail): string[] {
  */
 function describeServerImportLimit(leak: ClientToServerLeakDetail): string {
   const names = importedNames(leak);
-  const move =
+  const keep = `keep the server code in a file that no "use client" file imports or loads`;
+  const call =
     names.length > 0
-      ? `move ${joinList(names)} into a file without server code, or keep the server code in a file that no "use client" file imports or loads`
-      : `keep the server code in a file that no "use client" file imports or loads`;
-  return `GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, ${move}.`;
+      ? `; if ${joinList(names, "or")} runs server code itself, call it through a server route or Server Action instead`
+      : "";
+  return `GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, ${keep}${call}.`;
 }
 
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {

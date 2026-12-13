@@ -450,7 +450,7 @@ describe("@gittopo/cli", () => {
     expect(out).toContain(`${GITTOPO_CLI_COMMAND} context --out CLAUDE.md`);
     expect(out).not.toMatch(/health pts|pts\)|spaghetti|Rescue Pack|PR Guardrail|cursor/i);
     expect(out).toContain(
-      '     "use client" file app/checkout/page.tsx imports createCheckout from lib/billing.ts, which holds server code: it queries subscriptions and users. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move createCheckout into a file without server code, or keep the server code in a file that no "use client" file imports or loads.',
+      '     "use client" file app/checkout/page.tsx imports createCheckout from lib/billing.ts, which holds server code: it queries subscriptions and users. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if createCheckout runs server code itself, call it through a server route or Server Action instead.',
     );
     expect(out).toContain(
       '  Impact: Removes 1 client-to-server leak · keeps server code out of "use client" files',

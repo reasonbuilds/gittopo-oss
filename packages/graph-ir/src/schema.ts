@@ -430,8 +430,8 @@ export interface ProjectedGraph {
    * the map has, and a file view (L3) of focusNodeIds that has no file or none the map
    * has. A file view drawn from a change impact (blastRadius) shows the impact's files
    * that the map has; when it has none, the view has no boxes and no notFound.
-   * A file view shows every file it was asked for or that the change impact names,
-   * shared helpers too, whatever includeUtilities says.
+   * Up to its box budget, a file view shows every file it was asked for or that the
+   * change impact names, shared helpers too, whatever includeUtilities says.
    */
   notFound?: string;
 }

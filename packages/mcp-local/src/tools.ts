@@ -111,7 +111,7 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
   areaNames?: string[];
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
-  areaCounts?: AreaCounts;
+  areaTotals?: AreaTotals;
   stats: GraphIR["stats"];
   domains: Array<{ id: string; label: string; lane: ArchLane; nodeCount: number }>;
   dbTables: Array<{ id: string; label: string }>;
@@ -137,19 +137,14 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
 }
 
 /**
- * What an area answer holds when it does not put the whole area in front of the agent.
- * domainNodes lists filesListed + ghostsListed entries, so the entries listed and the
- * two left-out counts add up to files + ghosts.
+ * Totals of one area, not counts of one answer: they stay true however the answer is cut.
+ * Shared helpers are counted in neither total.
  */
-export interface AreaCounts {
-  /** The area's own files. Shared helpers are counted in utilityCount instead. */
-  files: number;
-  filesListed: number;
-  filesLeftOut: number;
-  /** Items outside the area that link to its files; domainNodes marks them isGhost. */
-  ghosts: number;
-  ghostsListed: number;
-  ghostsLeftOut: number;
+export interface AreaTotals {
+  /** How many files the area has. */
+  ownFiles: number;
+  /** How many items outside the area link to its files; domainNodes marks them isGhost. */
+  outsideItems: number;
 }
 
 export interface BlastRadiusHopEntry {
@@ -655,14 +650,14 @@ export function getArchitectureOverview(
     ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
     : `?zoom=${requestedZoom}`;
 
-  const build = (counts?: AreaCounts): ArchitectureOverviewResult =>
+  const build = (totals?: AreaTotals): ArchitectureOverviewResult =>
     noteShownPartOfList({
       ...fileLimitFields(ctx),
       repo,
       ...choice,
       zoomLevel: focusDomainId ? "L2" : requestedZoom,
       ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
-      ...(counts !== undefined ? { areaCounts: counts } : {}),
+      ...(totals !== undefined ? { areaTotals: totals } : {}),
       stats: ctx.ir.stats,
       domains,
       dbTables,
@@ -676,22 +671,12 @@ export function getArchitectureOverview(
 
   const answer = build();
   if (!domainNodes) return answer;
-  const files = projected.nodes[0]?.memberCount ?? 0;
-  const ghosts =
+  const ownFiles = projected.nodes[0]?.memberCount ?? 0;
+  const outsideItems =
     projected.nodes.filter((n) => n.isGhost).length + (projected.hiddenGhostCount ?? 0);
-  const listsAll = domainNodes.length === files + ghosts;
+  const listsAll = domainNodes.length === ownFiles + outsideItems;
   if (listsAll && JSON.stringify(answer).length <= MAX_TOOL_OUTPUT_CHARS) return answer;
-
-  const filesListed = domainNodes.filter((n) => !n.isGhost).length;
-  const ghostsListed = domainNodes.length - filesListed;
-  return build({
-    files,
-    filesListed,
-    filesLeftOut: files - filesListed,
-    ghosts,
-    ghostsListed,
-    ghostsLeftOut: ghosts - ghostsListed,
-  });
+  return build({ ownFiles, outsideItems });
 }
 
 /** How many entries of a list in the answer stay whole when the answer is cut to its preview. */

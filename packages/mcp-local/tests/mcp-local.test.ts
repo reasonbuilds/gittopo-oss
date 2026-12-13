@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  MAX_TOOL_OUTPUT_CHARS,
   checkBoundaryHealth,
   createLocalMcpServer,
   getArchitectureOverview,
@@ -849,10 +850,7 @@ describe("@gittopo/mcp-local", () => {
   /** Area ui holds ownCount components; each of outsideCount pages of area web imports one of them. */
   function areaMap(ownCount: number, outsideCount: number, tableLabelLength = 0): GraphIR {
     const own = Array.from({ length: ownCount }, (_, i) => `file:packages/ui/c${i}.tsx`);
-    const outside = Array.from(
-      { length: outsideCount },
-      (_, i) => `file:apps/web/app/r${i}/page.tsx`,
-    );
+    const outside = Array.from({ length: outsideCount }, (_, i) => `file:web/r${i}.tsx`);
     const node = (id: string, kind: "component" | "route", domainId: string) => ({
       id,
       label: id,
@@ -891,81 +889,157 @@ describe("@gittopo/mcp-local", () => {
     };
   }
 
-  it("lists an area's own files first and counts what the answer leaves out before any list", () => {
+  const isCut = (answer: object) => serializeCompactToolOutput(answer).startsWith('{"truncated"');
+  const received = (answer: object): string => {
+    const sent = serializeCompactToolOutput(answer);
+    return sent.startsWith('{"truncated"') ? JSON.parse(sent).preview : sent;
+  };
+
+  it("lists an area's own files first and gives the area's totals before any list", () => {
     const answer = getArchitectureOverview({ ir: areaMap(200, 160) }, { domain: "ui" });
     expect(answer.focusDomain).toBe("domain:ui");
     expect(answer.domainNodes).toHaveLength(30);
     expect(
       answer.domainNodes?.every((n) => n.id.startsWith("file:packages/ui/") && !n.isGhost),
     ).toBe(true);
-    expect(answer.areaCounts).toEqual({
-      files: 200,
-      filesListed: 30,
-      filesLeftOut: 170,
-      ghosts: 160,
-      ghostsListed: 0,
-      ghostsLeftOut: 160,
-    });
+    expect(answer.areaTotals).toEqual({ ownFiles: 200, outsideItems: 160 });
     expect(answer.hiddenNodeCount).toBe(200 - 149 + 160);
-    const sent = serializeCompactToolOutput(answer);
-    expect(sent.indexOf("areaCounts")).toBeGreaterThan(0);
-    expect(sent.indexOf("areaCounts")).toBeLessThan(sent.indexOf("domainNodes"));
+    const sent = received(answer);
+    expect(sent.indexOf("areaTotals")).toBeGreaterThan(0);
+    expect(sent.indexOf("areaTotals")).toBeLessThan(sent.indexOf('"domains":'));
+    expect(sent.indexOf("areaTotals")).toBeLessThan(sent.indexOf('"domainNodes":'));
     expect(
-      getArchitectureOverview({ ir: areaMap(200, 160) }, { zoom_level: "L1" }).areaCounts,
+      getArchitectureOverview({ ir: areaMap(200, 160) }, { zoom_level: "L1" }).areaTotals,
     ).toBeUndefined();
   });
 
-  it("counts an area whose files do not all fit the list of 30 entries", () => {
-    const answer = getArchitectureOverview({ ir: areaMap(40, 0) }, { domain: "ui" });
-    expect(answer.hiddenNodeCount).toBe(0);
-    expect(serializeCompactToolOutput(answer).startsWith('{"truncated"')).toBe(false);
-    expect(answer.areaCounts).toEqual({
-      files: 40,
-      filesListed: 30,
-      filesLeftOut: 10,
-      ghosts: 0,
-      ghostsListed: 0,
-      ghostsLeftOut: 0,
-    });
+  it("gives the totals when the list of 30 entries leaves own files or outside items out", () => {
+    const files = getArchitectureOverview({ ir: areaMap(40, 0) }, { domain: "ui" });
+    expect(files.hiddenNodeCount).toBe(0);
+    expect(isCut(files)).toBe(false);
+    expect(files.areaTotals).toEqual({ ownFiles: 40, outsideItems: 0 });
+
+    const outside = getArchitectureOverview({ ir: areaMap(1, 30) }, { domain: "ui" });
+    expect(outside.hiddenNodeCount).toBe(0);
+    expect(isCut(outside)).toBe(false);
+    expect(outside.domainNodes).toHaveLength(30);
+    expect(outside.domainNodes?.filter((n) => n.isGhost)).toHaveLength(29);
+    expect(outside.areaTotals).toEqual({ ownFiles: 1, outsideItems: 30 });
   });
 
-  it("counts a small area when the answer is too long and comes back cut", () => {
+  it("gives no totals when an area of exactly 30 entries is listed whole", () => {
+    for (const [own, outside] of [
+      [30, 0],
+      [10, 20],
+      [1, 29],
+    ] as const) {
+      const answer = getArchitectureOverview({ ir: areaMap(own, outside) }, { domain: "ui" });
+      expect(answer.domainNodes).toHaveLength(30);
+      expect(isCut(answer)).toBe(false);
+      expect(answer.areaTotals).toBeUndefined();
+    }
+  });
+
+  it("gives a small area's totals when the answer is too long and comes back cut", () => {
     const answer = getArchitectureOverview({ ir: areaMap(3, 1, 250) }, { domain: "ui" });
     expect(answer.domainNodes).toHaveLength(4);
-    expect(answer.areaCounts).toEqual({
-      files: 3,
-      filesListed: 3,
-      filesLeftOut: 0,
-      ghosts: 1,
-      ghostsListed: 1,
-      ghostsLeftOut: 0,
-    });
-    const sent = JSON.parse(serializeCompactToolOutput(answer));
-    expect(sent.truncated).toBe(true);
-    expect(sent.preview).toContain(
-      '"areaCounts":{"files":3,"filesListed":3,"filesLeftOut":0,"ghosts":1,"ghostsListed":1,"ghostsLeftOut":0}',
-    );
-    expect(sent.preview).not.toContain("domainNodes");
+    expect(answer.areaTotals).toEqual({ ownFiles: 3, outsideItems: 1 });
+    expect(isCut(answer)).toBe(true);
+    const sent = received(answer);
+    expect(sent).toContain('"areaTotals":{"ownFiles":3,"outsideItems":1}');
+    expect(sent).not.toContain("domainNodes");
   });
 
-  it("gives no counts when the answer is whole and lists every file and outside item", () => {
+  it("gives the totals before the area list, so a long area list cannot cut them away", () => {
+    const map = areaMap(3, 1);
+    const long: GraphIR = {
+      ...map,
+      domains: [
+        ...map.domains,
+        ...Array.from({ length: 30 }, (_, i) => ({
+          id: `domain:long${i}`,
+          label: `${"Long".repeat(70)} ${i}`,
+          lane: "domain" as const,
+          nodeCount: 1000 - i,
+        })),
+      ],
+    };
+    const answer = getArchitectureOverview({ ir: long }, { domain: "ui" });
+    expect(isCut(answer)).toBe(true);
+    expect(received(answer)).toContain('"areaTotals":{"ownFiles":3,"outsideItems":1}');
+  });
+
+  it("gives the totals in a cut answer whose list of files is cut", () => {
+    const map = areaMap(30, 0);
+    const deep = `packages/ui/${"nested/".repeat(40)}`;
+    const ir: GraphIR = {
+      ...map,
+      nodes: map.nodes.map((n) => ({
+        ...n,
+        id: n.id.replace("packages/ui/", deep),
+        label: n.id.replace("packages/ui/", deep),
+        filePath: n.filePath?.replace("packages/ui/", deep),
+      })),
+    };
+    const answer = getArchitectureOverview({ ir }, { domain: "ui" });
+    expect(answer.domainNodes).toHaveLength(30);
+    expect(isCut(answer)).toBe(true);
+    const sent = received(answer);
+    const readable = sent.split('"kind":"component"').length - 1;
+    expect(readable).toBeGreaterThan(0);
+    expect(readable).toBeLessThan(30);
+    expect(sent.indexOf('"areaTotals":{"ownFiles":30,"outsideItems":0}')).toBeGreaterThan(0);
+    expect(sent.indexOf("areaTotals")).toBeLessThan(sent.indexOf('"domainNodes":'));
+  });
+
+  it("decides on the totals from the length of the answer without them, up to the output limit", () => {
+    const withTable = (labelLength: number): GraphIR => {
+      const map = areaMap(3, 1);
+      return {
+        ...map,
+        nodes: [
+          ...map.nodes,
+          {
+            id: "table:pad",
+            label: "x".repeat(labelLength),
+            kind: "db_table",
+            lane: "data",
+            exportedSymbols: [],
+          },
+        ],
+      };
+    };
+    const length = (n: number) =>
+      JSON.stringify(getArchitectureOverview({ ir: withTable(n) }, { domain: "ui" })).length;
+    const exact = MAX_TOOL_OUTPUT_CHARS - length(0);
+    const atLimit = getArchitectureOverview({ ir: withTable(exact) }, { domain: "ui" });
+    expect(JSON.stringify(atLimit).length).toBe(MAX_TOOL_OUTPUT_CHARS);
+    expect(atLimit.areaTotals).toBeUndefined();
+    expect(isCut(atLimit)).toBe(false);
+
+    const over = getArchitectureOverview({ ir: withTable(exact + 1) }, { domain: "ui" });
+    expect(over.areaTotals).toEqual({ ownFiles: 3, outsideItems: 1 });
+    expect(isCut(over)).toBe(true);
+  });
+
+  it("gives no totals when the answer is whole and lists every file and outside item", () => {
     const answer = getArchitectureOverview({ ir: areaMap(3, 1) }, { domain: "ui" });
-    expect(answer.areaCounts).toBeUndefined();
+    expect(answer.areaTotals).toBeUndefined();
     expect(answer.domainNodes?.map((n) => [n.id, n.isGhost])).toEqual([
       ["file:packages/ui/c0.tsx", undefined],
       ["file:packages/ui/c1.tsx", undefined],
       ["file:packages/ui/c2.tsx", undefined],
-      ["file:apps/web/app/r0/page.tsx", true],
+      ["file:web/r0.tsx", true],
     ]);
-    expect(serializeCompactToolOutput(answer).startsWith('{"truncated"')).toBe(false);
+    expect(isCut(answer)).toBe(false);
 
     const whole = getArchitectureOverview({ ir: fixtureIr }, { domain: "billing" });
     expect(whole.focusDomain).toBe("domain:billing");
     expect(whole.hiddenNodeCount).toBe(0);
-    expect(whole.areaCounts).toBeUndefined();
+    expect(whole.areaTotals).toBeUndefined();
   });
 
-  it("says in the tool description what each area count counts and what a missing one means", async () => {
+  it("says in the tool description that the area totals are totals and what a missing one means", async () => {
     const server = createLocalMcpServer({ ir: fixtureIr });
     const client = new Client({ name: "test-client", version: "0.1.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -976,14 +1050,15 @@ describe("@gittopo/mcp-local", () => {
         listed.tools.find((tool) => tool.name === "get_architecture_overview")?.description ?? "";
       for (const words of [
         "domainNodes lists the area's own files first, then the items outside the area that link to them, marked isGhost",
-        "areaCounts comes before the lists",
+        "areaTotals comes before every list",
         "the map view leaves some out",
         "the list stops at 30 entries",
         "the answer is too long and comes back cut",
-        "files is the area's own files (shared helpers are counted in utilityCount instead)",
-        "filesListed how many of them domainNodes lists and filesLeftOut how many it does not",
-        "ghosts is the outside items, with ghostsListed and ghostsLeftOut",
-        "When areaCounts is missing, the answer is whole and domainNodes lists every own file and every outside item",
+        "It gives totals for the whole area, not counts of this answer",
+        "ownFiles is how many files the area has, and outsideItems how many items outside the area link to them",
+        "Shared helpers are in neither total; utilityCount is the number of shared helpers in the whole map",
+        "an own file or outside item that is not in the list you received is not in this answer",
+        "When areaTotals is missing, the answer is whole and domainNodes lists every own file and every outside item",
         "hiddenNodeCount is how many boxes the map view leaves out",
       ]) {
         expect(description).toContain(words);

@@ -665,6 +665,16 @@ describe("test files in the map", () => {
       "app/tests/(group)/@slot/default.tsx",
       "src/app/tests/forbidden.tsx",
       "app/tests/unauthorized.tsx",
+      "app/tests/layout.tsx",
+      "app/tests/page.jsx",
+      "app/tests/loading.js",
+      "app/mocks/not-found.tsx",
+      "app/mocks/error.tsx",
+      "app/mocks/global-error.tsx",
+      "app/stories/template.tsx",
+      "pages/tests/about.tsx",
+      "pages/stories/card.jsx",
+      "pages/fixtures/demo.js",
     ];
     const notServed = [
       "test/admin-bar/app/(payload)/api/graphql/route.ts",
@@ -678,6 +688,7 @@ describe("test files in the map", () => {
       "app/stories/icon-dark.tsx",
       "components/__tests__/sitemap.ts",
       "tests/middleware.ts",
+      "pages/fixtures/about.js.test.mjs",
     ];
     for (const filePath of served) {
       expect([filePath, isServedByNextjs(filePath), isTestMaterialPath(filePath)]).toEqual([

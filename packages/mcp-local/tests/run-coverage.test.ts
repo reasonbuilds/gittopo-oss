@@ -95,6 +95,17 @@ describe("what a run did not read, in every tool answer", () => {
     });
   });
 
+  it("states the counts of a saved map that a run wrote, without the run", async () => {
+    const saved = JSON.parse(JSON.stringify(ir)) as GraphIR;
+    const client = await connect({ ir: saved });
+    const savedNotices = NOTICES.filter((line) => !line.startsWith("  "));
+    for (const call of CALLS) {
+      const result = await client.callTool(call);
+      const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(text).coverageNotices, call.name).toEqual(savedNotices);
+    }
+  });
+
   it("says a saved map did not record the counts, on blast and on the health check", async () => {
     const { totalFiles, totalNodes, totalEdges, truncated } = ir.stats;
     const client = await connect({
@@ -121,8 +132,9 @@ describe("what a run did not read, in every tool answer", () => {
   });
 
   it("adds nothing when the run read everything", async () => {
+    const { totalFiles, totalNodes, totalEdges, truncated } = ir.stats;
     const client = await connect({
-      ir: { ...ir },
+      ir: { ...ir, stats: { totalFiles, totalNodes, totalEdges, truncated } },
       coverage: { ...coverage, skippedFolders: 0, unparsedFiles: [], unmatchedPackages: [] },
     });
     const result = await client.callTool({ name: "check_boundary_health", arguments: {} });

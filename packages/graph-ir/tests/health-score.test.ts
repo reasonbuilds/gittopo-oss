@@ -2128,6 +2128,8 @@ describe("the rule that decides what proves server code", () => {
       "tests/helpers/through-index.tsx",
       "tests/helpers/through-route.tsx",
       "tests/helpers/through-page.tsx",
+      "tests/helpers/through-two.tsx",
+      "tests/helpers/through-unmapped.tsx",
     ];
     const onlyTests = [
       "stories/unused.tsx",
@@ -2160,6 +2162,7 @@ describe("the rule that decides what proves server code", () => {
         codeNode("tests/pages/index.tsx", { kind: "route", lane: "ui" }),
         codeNode("tests/pages/api/index.ts", { kind: "api_route", lane: "api" }),
         codeNode("tests/helpers/test-db.ts"),
+        codeNode("tests/helpers/mid-row.tsx", { kind: "component", lane: "ui" }),
         ...[...imported, ...unshown, ...onlyTests].map((f) => codeNode(f, client)),
       ],
       [
@@ -2196,6 +2199,13 @@ describe("the rule that decides what proves server code", () => {
         edge("file:tests/helpers/own-db.tsx", "file:tests/helpers/test-db.ts", "import", ["count"]),
         edge("file:tests/helpers/test-db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
         edge("file:tests/helpers/imports-app-file.tsx", "file:lib/db.ts", "import", ["count"]),
+        edge("file:tests/helpers/through-two.tsx", "file:tests/helpers/mid-row.tsx", "import", [
+          "Row",
+        ]),
+        edge("file:tests/helpers/mid-row.tsx", "file:lib/db.ts", "import", ["count"]),
+        edge("file:tests/helpers/through-unmapped.tsx", "file:tests/helpers/gone.ts", "import", [
+          "count",
+        ]),
         ...[...imported, ...unshown, ...onlyTests]
           .filter((f) => f !== "tests/helpers/imports-app-file.tsx")
           .map((f) => edge(`file:${f}`, "sdk:postgres", "sdk_call", ["Pool"])),

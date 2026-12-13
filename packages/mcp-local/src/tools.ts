@@ -56,6 +56,9 @@ const FILE_LIMIT_KEYS = [
   "baseCoverageNotices",
 ] as const;
 
+/** Fields a cut answer keeps whole ahead of its preview, in this order. */
+const KEPT_WHEN_CUT = ["areaTotals", ...FILE_LIMIT_KEYS] as const;
+
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
   domain: z
@@ -143,7 +146,10 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
 export interface AreaTotals {
   /** How many files the area has. */
   ownFiles: number;
-  /** How many items outside the area link to its files; domainNodes marks them isGhost. */
+  /**
+   * How many items outside the area link to its files or are linked from them;
+   * domainNodes marks them isGhost.
+   */
   outsideItems: number;
 }
 
@@ -652,12 +658,12 @@ export function getArchitectureOverview(
 
   const build = (totals?: AreaTotals): ArchitectureOverviewResult =>
     noteShownPartOfList({
+      ...(totals !== undefined ? { areaTotals: totals } : {}),
       ...fileLimitFields(ctx),
       repo,
       ...choice,
       zoomLevel: focusDomainId ? "L2" : requestedZoom,
       ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
-      ...(totals !== undefined ? { areaTotals: totals } : {}),
       stats: ctx.ir.stats,
       domains,
       dbTables,
@@ -1256,12 +1262,12 @@ export function serializeCompactToolOutput(
     return serialized;
   }
 
-  const notices: Record<string, unknown> = {};
+  const kept: Record<string, unknown> = {};
   if (typeof payload === "object" && payload !== null) {
-    for (const key of FILE_LIMIT_KEYS) {
+    for (const key of KEPT_WHEN_CUT) {
       const value = (payload as Record<string, unknown>)[key];
       if (value !== undefined) {
-        notices[key] = value;
+        kept[key] = value;
       }
     }
   }
@@ -1270,14 +1276,14 @@ export function serializeCompactToolOutput(
     JSON.stringify({
       truncated: true,
       maxChars,
-      ...notices,
+      ...kept,
       preview: serialized.slice(0, previewLen),
     });
 
   const suffix = ',"truncated":true}';
   let previewLen = Math.max(0, maxChars - suffix.length - 64);
   let output = build(previewLen);
-  if (Object.keys(notices).length === 0) return output;
+  if (Object.keys(kept).length === 0) return output;
   while (output.length > maxChars && previewLen > 0) {
     previewLen = Math.max(0, previewLen - (output.length - maxChars));
     output = build(previewLen);

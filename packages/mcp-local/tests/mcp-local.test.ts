@@ -895,6 +895,28 @@ describe("@gittopo/mcp-local", () => {
     return sent.startsWith('{"truncated"') ? JSON.parse(sent).preview : sent;
   };
 
+  type Coverage = NonNullable<Parameters<typeof getArchitectureOverview>[0]["coverage"]>;
+  const ignoredBuildFolders = (count: number): Coverage => {
+    const ignoredFolders = Array.from(
+      { length: count },
+      (_, i) => `packages/package-number-${i}/dist`,
+    );
+    return {
+      skippedFolders: count,
+      ignoredFiles: 0,
+      skippedLinks: 0,
+      otherTypeFiles: 0,
+      unparsedFiles: [],
+      unreadableFiles: [],
+      unreadableFolders: [],
+      unreadablePackageJsons: [],
+      unreadableTsconfigs: [],
+      unmatchedPackages: [],
+      stoppedChains: 0,
+      ignoredFolders,
+    };
+  };
+
   it("lists an area's own files first and gives the area's totals before any list", () => {
     const answer = getArchitectureOverview({ ir: areaMap(200, 160) }, { domain: "ui" });
     expect(answer.focusDomain).toBe("domain:ui");
@@ -948,6 +970,18 @@ describe("@gittopo/mcp-local", () => {
     const sent = received(answer);
     expect(sent).toContain('"areaTotals":{"ownFiles":3,"outsideItems":1}');
     expect(sent).not.toContain("domainNodes");
+    const readAll = getArchitectureOverview(
+      { ir: areaMap(3, 1, 250), coverage: ignoredBuildFolders(0) },
+      { domain: "ui" },
+    );
+    expect(readAll.coverageNotices).toBeUndefined();
+    const output = serializeCompactToolOutput(readAll);
+    expect(output.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS);
+    expect(
+      output.startsWith(
+        '{"truncated":true,"maxChars":7600,"areaTotals":{"ownFiles":3,"outsideItems":1},"preview":',
+      ),
+    ).toBe(true);
   });
 
   it("gives the totals before the area list, so a long area list cannot cut them away", () => {
@@ -1022,6 +1056,99 @@ describe("@gittopo/mcp-local", () => {
     expect(isCut(over)).toBe(true);
   });
 
+  /** Adds packages/ui/utils.ts, a shared helper in area ui that eight files of area lib import. */
+  function withHelperInArea(map: GraphIR): GraphIR {
+    const helper = "file:packages/ui/utils.ts";
+    const users = Array.from({ length: 8 }, (_, i) => `file:lib/u${i}.ts`);
+    return {
+      ...map,
+      domains: map.domains.map((d) =>
+        d.id === "domain:ui" ? { ...d, nodeCount: d.nodeCount + 1 } : d,
+      ),
+      nodes: [
+        ...map.nodes,
+        {
+          id: helper,
+          label: helper,
+          kind: "service",
+          lane: "domain",
+          filePath: "packages/ui/utils.ts",
+          domainId: "domain:ui",
+          exportedSymbols: [],
+        },
+        ...users.map((id) => ({
+          id,
+          label: id,
+          kind: "service" as const,
+          lane: "domain" as const,
+          filePath: id.slice("file:".length),
+          domainId: "domain:lib",
+          exportedSymbols: [],
+        })),
+      ],
+      edges: [
+        ...map.edges,
+        ...users.map((id) => ({
+          id: `${id}->${helper}:import`,
+          source: id,
+          target: helper,
+          kind: "import" as const,
+          confidence: "deterministic" as const,
+          symbols: [],
+        })),
+      ],
+    };
+  }
+
+  it("leaves the area's shared helper files out of its own files", () => {
+    const counted = getArchitectureOverview(
+      { ir: withHelperInArea(areaMap(40, 0)) },
+      {
+        domain: "ui",
+      },
+    );
+    expect(counted.domains.find((d) => d.id === "domain:ui")?.nodeCount).toBe(41);
+    expect(counted.utilityCount).toBe(1);
+    expect(counted.areaTotals).toEqual({ ownFiles: 40, outsideItems: 0 });
+
+    const whole = getArchitectureOverview(
+      { ir: withHelperInArea(areaMap(3, 1)) },
+      {
+        domain: "ui",
+      },
+    );
+    expect(whole.domainNodes?.map((n) => n.id)).not.toContain("file:packages/ui/utils.ts");
+    expect(whole.domainNodes).toHaveLength(4);
+    expect(isCut(whole)).toBe(false);
+    expect(whole.areaTotals).toBeUndefined();
+  });
+
+  it("gives the totals before the coverage notices, also when a long notice list cuts the answer", () => {
+    const listed = getArchitectureOverview(
+      { ir: areaMap(40, 0), coverage: ignoredBuildFolders(2) },
+      { domain: "ui" },
+    );
+    const whole = serializeCompactToolOutput(listed);
+    expect(isCut(listed)).toBe(false);
+    expect(
+      whole.startsWith('{"areaTotals":{"ownFiles":40,"outsideItems":0},"coverageNotices":['),
+    ).toBe(true);
+
+    for (const folders of [200, 400]) {
+      const answer = getArchitectureOverview(
+        { ir: areaMap(3, 1), coverage: ignoredBuildFolders(folders) },
+        { domain: "ui" },
+      );
+      const sent = serializeCompactToolOutput(answer);
+      expect(
+        sent.startsWith(
+          '{"truncated":true,"maxChars":7600,"areaTotals":{"ownFiles":3,"outsideItems":1},"coverageNotices":[',
+        ),
+      ).toBe(true);
+      expect(JSON.parse(sent).coverageNotices).toEqual(answer.coverageNotices);
+    }
+  });
+
   it("gives no totals when the answer is whole and lists every file and outside item", () => {
     const answer = getArchitectureOverview({ ir: areaMap(3, 1) }, { domain: "ui" });
     expect(answer.areaTotals).toBeUndefined();
@@ -1049,13 +1176,13 @@ describe("@gittopo/mcp-local", () => {
       const description =
         listed.tools.find((tool) => tool.name === "get_architecture_overview")?.description ?? "";
       for (const words of [
-        "domainNodes lists the area's own files first, then the items outside the area that link to them, marked isGhost",
+        "domainNodes lists the area's own files first, then the items outside the area that link to them or that they link to, marked isGhost",
         "areaTotals comes before every list",
         "the map view leaves some out",
         "the list stops at 30 entries",
         "the answer is too long and comes back cut",
         "It gives totals for the whole area, not counts of this answer",
-        "ownFiles is how many files the area has, and outsideItems how many items outside the area link to them",
+        "ownFiles is how many files the area has, and outsideItems how many items outside the area link to them or are linked from them",
         "Shared helpers are in neither total; utilityCount is the number of shared helpers in the whole map",
         "an own file or outside item that is not in the list you received is not in this answer",
         "When areaTotals is missing, the answer is whole and domainNodes lists every own file and every outside item",

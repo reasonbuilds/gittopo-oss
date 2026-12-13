@@ -8,6 +8,8 @@ import {
   applyUtilityScoring,
   computeBlastRadius,
   computePrArchitectureDiff,
+  countTestClientFilesLeftOut,
+  describeTestClientFilesLeftOut,
   describeTestFilesLeftOut,
   detectClientToServerLeaks,
   detectCrossDomainTangles,
@@ -165,6 +167,7 @@ describe("test files in the map", () => {
   });
 
   it("counts a test file as left out only when it imports a file that would have been counted", () => {
+    const views = Array.from({ length: 8 }, (_, index) => `src/views/view-${index}.ts`);
     const table: GraphNode = {
       id: "table:orders",
       label: "orders",
@@ -183,6 +186,9 @@ describe("test files in the map", () => {
         node("src/checks/types.ts", "service", { testFile: true }),
         node("examples/demo.ts", "service"),
         node("src/checks/demo.ts", "service", { testFile: true }),
+        node("src/lib/utils.ts"),
+        ...views.map((filePath) => node(filePath)),
+        node("src/checks/helper.ts", "service", { testFile: true }),
       ],
       [
         edge("src/checks/pay.ts", "src/pay.ts"),
@@ -199,8 +205,11 @@ describe("test files in the map", () => {
         },
         { ...edge("src/checks/types.ts", "src/pay.ts"), typeOnly: true },
         edge("src/checks/demo.ts", "examples/demo.ts"),
+        ...views.map((filePath) => edge(filePath, "src/lib/utils.ts")),
+        edge("src/checks/helper.ts", "src/lib/utils.ts"),
       ],
     );
+    expect(sharedHelperIds(ir).has("file:src/lib/utils.ts")).toBe(true);
     expect(scoreRepoHealth(ir).metrics.testFilesLeftOut).toBe(2);
   });
 
@@ -642,5 +651,150 @@ describe("test files in the map", () => {
     expect(line(make(false))).toBe(
       "- `lib/db.ts` is also used by `app/api/orders/route.ts`, `lib/__tests__/db-1.test.ts`, `lib/__tests__/db-2.test.ts`, `lib/__tests__/db-3.test.ts`. Keep its server exports backward-compatible.",
     );
+  });
+  /** The marked client files of clientTests that no recorded import from outside tests reaches. */
+  const leftOut = [
+    "components/__tests__/fixture-only.tsx",
+    "components/__tests__/idle.tsx",
+    "components/__tests__/only-tests.tsx",
+  ];
+
+  /** Hides names as the analyzer does, and marks files that are test material by folder or name. */
+  function hideWithMaterial(ir: GraphIR, material: string[]): GraphIR {
+    const hidden = hide(ir);
+    return {
+      ...hidden,
+      nodes: hidden.nodes.map((item, index) =>
+        material.includes(ir.nodes[index]?.filePath ?? "") ? { ...item, testMaterial: true } : item,
+      ),
+    };
+  }
+
+  function leakSources(named: GraphIR, ir: GraphIR): string[] {
+    return detectClientToServerLeaks(ir)
+      .map((leak) => named.nodes[ir.nodes.findIndex((item) => item.id === leak.sourceNodeId)])
+      .map((item) => item?.filePath ?? "")
+      .sort();
+  }
+
+  it("says how many client files in tests the client-to-server check left out, with real and with hidden names", () => {
+    const named = clientTests();
+    const sentence = describeTestClientFilesLeftOut(3);
+    expect(sentence).toBe(
+      "The client-to-server check left out 3 client files in tests, stories or fixtures, because this map records no import of them from outside such files.",
+    );
+    expect(describeTestClientFilesLeftOut(1)).toBe(
+      "The client-to-server check left out 1 client file in tests, stories or fixtures, because this map records no import of it from outside such files.",
+    );
+    const health = scoreRepoHealth(named);
+    expect(countTestClientFilesLeftOut(named)).toBe(3);
+    expect(health.metrics.testClientFilesLeftOut).toBe(3);
+    expect(health.summary.endsWith(` ${sentence}`)).toBe(true);
+    expect(generateCompactAgentContext(named, health)).toContain(`\n- ${sentence}\n`);
+
+    const hidden = hideWithMaterial(named, ["fixtures/setup.tsx"]);
+    expect(leakSources(named, hidden)).toEqual(leakSources(named, named));
+    expect(scoreRepoHealth(hidden).metrics.testClientFilesLeftOut).toBe(3);
+    expect(scoreRepoHealth(hidden).summary).toContain(sentence);
+    expect(countTestClientFilesLeftOut(hide(named))).toBe(2);
+
+    const none = scoreRepoHealth(payGraph(true));
+    expect(none.metrics.testClientFilesLeftOut).toBeUndefined();
+    expect(none.summary).not.toContain("client-to-server check left out");
+    expect(generateCompactAgentContext(payGraph(true))).not.toContain(
+      "client-to-server check left out",
+    );
+  });
+
+  it("reads the test-material mark of a map with hidden names and checks every unmarked file", () => {
+    const named = clientTests();
+    expect(GraphIRSchema.safeParse(hideWithMaterial(named, ["fixtures/setup.tsx"])).success).toBe(
+      true,
+    );
+    expect(
+      GraphIRSchema.safeParse({
+        ...named,
+        nodes: named.nodes.map((item) => ({ ...item, testMaterial: "yes" })),
+      }).success,
+    ).toBe(false);
+    expect(leakSources(named, hide(named))).toEqual(
+      leakSources(named, named).concat("components/__tests__/fixture-only.tsx").sort(),
+    );
+    expect(leakSources(named, hideWithMaterial(named, []))).toEqual(
+      leakSources(named, hide(named)),
+    );
+  });
+
+  it("leaves out no client file in tests when the map says its run did not read every code file", () => {
+    const named = clientTests();
+    const all = [...leakSources(named, named), ...leftOut].sort();
+    const unread = {
+      truncated: true,
+      unparsedFiles: 1,
+      unreadableFiles: 1,
+      unreadableFolders: 1,
+      unreadablePackageJsons: 1,
+      unreadableTsconfigs: 1,
+      stoppedChains: 1,
+    } as const;
+    for (const [key, value] of Object.entries(unread)) {
+      const ir = { ...named, stats: { ...named.stats, [key]: value } };
+      expect([key, leakSources(named, ir)]).toEqual([key, all]);
+      expect([key, countTestClientFilesLeftOut(ir)]).toEqual([key, 0]);
+      expect([key, scoreRepoHealth(hide(ir)).metrics.testClientFilesLeftOut]).toEqual([
+        key,
+        undefined,
+      ]);
+    }
+    const notRead = {
+      skippedFolders: 1,
+      ignoredFiles: 1,
+      skippedLinks: 1,
+      otherTypeFiles: 1,
+      unmatchedPackages: 1,
+    } as const;
+    for (const [key, value] of Object.entries(notRead)) {
+      const ir = { ...named, stats: { ...named.stats, [key]: value } };
+      expect([key, countTestClientFilesLeftOut(ir)]).toEqual([key, 3]);
+    }
+  });
+
+  it("walks import loops inside and outside tests without repeating a file", () => {
+    const client = { lane: "ui", directive: "use_client", testFile: true } as const;
+    const map = graph(
+      [
+        userTable,
+        node("app/page.tsx", "route"),
+        node("lib/a.ts"),
+        node("lib/b.ts"),
+        node("components/__tests__/pair-a.tsx", "component", client),
+        node("components/__tests__/pair-b.tsx", "component", client),
+        node("components/__tests__/start.tsx", "component", client),
+        node("components/__tests__/mid.ts", "service", { testFile: true }),
+        node("components/__tests__/end.ts", "service", { testFile: true }),
+        node("components/__tests__/loop-helper.ts", "utility", client),
+        node("components/__tests__/loop-partner.ts", "service", { testFile: true }),
+      ],
+      [
+        edge("app/page.tsx", "lib/a.ts"),
+        edge("lib/a.ts", "lib/b.ts"),
+        edge("lib/b.ts", "lib/a.ts"),
+        edge("components/__tests__/pair-a.tsx", "components/__tests__/pair-b.tsx"),
+        edge("components/__tests__/pair-b.tsx", "components/__tests__/pair-a.tsx"),
+        edge("components/__tests__/start.tsx", "components/__tests__/mid.ts"),
+        edge("components/__tests__/mid.ts", "components/__tests__/end.ts"),
+        edge("components/__tests__/end.ts", "components/__tests__/mid.ts"),
+        edge("components/__tests__/loop-helper.ts", "components/__tests__/loop-partner.ts"),
+        edge("components/__tests__/loop-partner.ts", "components/__tests__/loop-helper.ts"),
+        ...[
+          "components/__tests__/pair-a.tsx",
+          "components/__tests__/pair-b.tsx",
+          "components/__tests__/start.tsx",
+          "components/__tests__/loop-helper.ts",
+        ].map((filePath) => query(filePath)),
+      ],
+    );
+    expect(detectClientToServerLeaks(map)).toEqual([]);
+    expect(countTestClientFilesLeftOut(map)).toBe(4);
   });
 });

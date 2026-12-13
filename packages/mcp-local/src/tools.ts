@@ -18,7 +18,9 @@ import {
   areaNameFromId,
   computeBlastRadius,
   computePrArchitectureDiff,
+  countTestClientFilesLeftOut,
   describeTableQueryEvidence,
+  describeTestClientFilesLeftOut,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
   detectCycles,
@@ -306,6 +308,8 @@ export interface BoundaryHealthResult extends FileLimitFields {
   /** Possible leaks in a map made before type-only links were marked; they do not make the status unhealthy. */
   unconfirmedClientToServerLeakCount: number;
   unconfirmedClientToServerLeakNote?: string;
+  /** Present when the client-to-server check left out client files in tests, stories or fixtures. */
+  testClientFilesLeftOutNote?: string;
   topCoupledNodes: CoupledNodeMetric[];
   /** Present when links to or from test files were left out of the coupling list. */
   testFilesLeftOutNote?: string;
@@ -1247,6 +1251,7 @@ export function checkBoundaryHealth(
   }));
 
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(ctx.ir).length;
+  const testClientFilesLeftOut = countTestClientFilesLeftOut(ctx.ir);
   const status =
     cycleReport.cycles.length > 0 || clientToServerLeaks.length > 0 ? "unhealthy" : "healthy";
 
@@ -1273,6 +1278,9 @@ export function checkBoundaryHealth(
             describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount),
         }
       : {}),
+    ...(testClientFilesLeftOut > 0 && {
+      testClientFilesLeftOutNote: describeTestClientFilesLeftOut(testClientFilesLeftOut),
+    }),
     topCoupledNodes,
     ...(leftOutTests.size > 0 && {
       testFilesLeftOutNote: describeTestLinksLeftOut(leftOutTests.size),

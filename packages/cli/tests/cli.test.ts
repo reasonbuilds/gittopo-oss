@@ -179,6 +179,32 @@ describe("@gittopo/cli", () => {
     expect(json.buildTimeImpact.nodeIds).toEqual(["file:app/orders/page.tsx", "file:format.ts"]);
     expect(json.buildTimeImpact.note).toMatch(/build-time impact/);
   });
+  it("says in score how many client files in tests the client-to-server check left out", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "tests"), { recursive: true });
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "tests/row.tsx"),
+      '"use client";\nexport const Row = () => null;\n',
+    );
+    await writeFile(
+      path.join(dir, "tests/cell.tsx"),
+      '"use client";\nexport const Cell = () => null;\n',
+    );
+    const sentence =
+      "The client-to-server check left out 2 client files in tests, stories or fixtures, because this map records no import of them from outside such files.";
+
+    const text = createCaptureIO();
+    expect(await runCli(["score", dir], text.io)).toBe(0);
+    expect(text.stdout.join("\n")).toContain(sentence);
+
+    const json = createCaptureIO();
+    expect(await runCli(["score", dir, "--json"], json.io)).toBe(0);
+    const health = JSON.parse(json.stdout.join("\n")).health;
+    expect(health.metrics.testClientFilesLeftOut).toBe(2);
+    expect(health.summary).toContain(sentence);
+  });
+
   it("lists the test files a change reaches under their own heading in blast", async () => {
     const dir = await makeTempDir();
     await mkdir(path.join(dir, "app/pay"), { recursive: true });

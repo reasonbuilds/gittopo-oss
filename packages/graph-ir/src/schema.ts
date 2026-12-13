@@ -81,6 +81,13 @@ export const GraphNodeSchema = z
      * change impact lists it under its own heading while keeping it in the impact.
      */
     testFile: z.boolean().optional(),
+    /**
+     * True when the file is in a test, story or fixture folder, or has a test or story name, and
+     * Next.js does not serve it as a route file. Written on maps with hidden names, which no longer
+     * hold the folder and file names, so the client-to-server check leaves out the same files as
+     * on the map with real names.
+     */
+    testMaterial: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })

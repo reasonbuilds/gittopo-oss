@@ -10,6 +10,7 @@ import {
   type TangleWithLinkKinds,
   describeDatabaseTableUse,
   describeServerCodeProof,
+  describeTestClientFilesLeftOut,
   describeTestFilesLeftOut,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
@@ -811,6 +812,10 @@ export function generateCompactAgentContext(
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
   if (unconfirmedLeakCount > 0) {
     lines.push(`- ${describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount)}`);
+  }
+  const testClientFilesLeftOut = score.metrics.testClientFilesLeftOut ?? 0;
+  if (testClientFilesLeftOut > 0) {
+    lines.push(`- ${describeTestClientFilesLeftOut(testClientFilesLeftOut)}`);
   }
   lines.push("");
 

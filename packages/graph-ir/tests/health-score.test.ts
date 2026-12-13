@@ -2112,7 +2112,7 @@ describe("the rule that decides what proves server code", () => {
     ]);
   });
 
-  it("checks a client file in a test, story or fixture folder unless the map shows that only test material imports it", () => {
+  it("checks a client file in a test, story or fixture folder unless the map records no importer outside test material", () => {
     const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
     const imported = [
       "stories/price-tag.tsx",

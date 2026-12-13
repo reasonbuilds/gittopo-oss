@@ -732,7 +732,7 @@ function compareLex3(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 function isTestOrStoryNode(node) {
-  if (node.testFile === true)
+  if (node.testFile === true || node.testMaterial === true)
     return true;
   const filePath = node.filePath ?? "";
   return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
@@ -760,7 +760,7 @@ function loadsAtRunTime(edge) {
 function mayPassOnUnrecordedImports(node) {
   return node.kind === "utility" || node.kind === "route" || node.kind === "api_route";
 }
-function onlyTestMaterialImports(graph, nodeMap) {
+function recordsNoImporterOutsideTestMaterial(graph, nodeMap) {
   const imports = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
     if (!loadsAtRunTime(edge))
@@ -800,10 +800,40 @@ function onlyTestMaterialImports(graph, nodeMap) {
     return true;
   };
 }
+var UNREAD_CODE_STATS = [
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
+  "unreadableTsconfigs",
+  "stoppedChains"
+];
+function mapSaysCodeWasNotRead(graph) {
+  return graph.stats.truncated || UNREAD_CODE_STATS.some((key) => (graph.stats[key] ?? 0) > 0);
+}
+function testClientFilesLeftOutOfLeakCheck(graph, nodeMap) {
+  if (mapSaysCodeWasNotRead(graph))
+    return /* @__PURE__ */ new Set();
+  const candidates = graph.nodes.filter((node) => node.directive === "use_client" && isLeakCheckTestMaterial(node));
+  if (candidates.length === 0)
+    return /* @__PURE__ */ new Set();
+  const leftOut = recordsNoImporterOutsideTestMaterial(graph, nodeMap);
+  return new Set(candidates.filter(leftOut).map((node) => node.id));
+}
+function countTestClientFilesLeftOut(graph) {
+  const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+  return testClientFilesLeftOutOfLeakCheck(graph, nodeMap).size;
+}
+function describeTestClientFilesLeftOut(count) {
+  return `The client-to-server check left out ${pluralize(count, "client file")} in tests, stories or fixtures, because this map records no import of ${count === 1 ? "it" : "them"} from outside such files.`;
+}
 function formatNodeRef(node, fallbackId) {
   if (!node)
     return fallbackId;
   return node.filePath ?? node.label ?? node.id;
+}
+function pluralize(count, singular, plural) {
+  return `${count} ${count === 1 ? singular : plural ?? `${singular}s`}`;
 }
 function joinList(items) {
   if (items.length === 0)
@@ -864,7 +894,7 @@ function describeLikelyQueries(likely, certain) {
 function collectClientToServerLeaks(graph) {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let onlyTestsImport;
+  const testClientFilesLeftOut = testClientFilesLeftOutOfLeakCheck(graph, nodeMap);
   const leakByPair = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
     if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
@@ -878,11 +908,8 @@ function collectClientToServerLeaks(graph) {
       continue;
     if (src.directive !== "use_client")
       continue;
-    if (isLeakCheckTestMaterial(src)) {
-      onlyTestsImport ??= onlyTestMaterialImports(graph, nodeMap);
-      if (onlyTestsImport(src))
-        continue;
-    }
+    if (testClientFilesLeftOut.has(src.id))
+      continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client")
       continue;
     let reason = null;
@@ -5086,6 +5113,13 @@ var GraphNodeSchema = external_exports.object({
    * change impact lists it under its own heading while keeping it in the impact.
    */
   testFile: external_exports.boolean().optional(),
+  /**
+   * True when the file is in a test, story or fixture folder, or has a test or story name, and
+   * Next.js does not serve it as a route file. Written on maps with hidden names, which no longer
+   * hold the folder and file names, so the client-to-server check leaves out the same files as
+   * on the map with real names.
+   */
+  testMaterial: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();
@@ -12041,6 +12075,9 @@ function renderActionStepSummary(params) {
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
+  if (params.testClientFilesLeftOut) {
+    lines.push("", describeTestClientFilesLeftOut(params.testClientFilesLeftOut));
+  }
   if (params.leakCheckPartial) {
     lines.push("", LEAK_CHECK_PARTIAL);
   }
@@ -12275,6 +12312,7 @@ async function runZeroTrustAction(options) {
     fileLimitNotices,
     leakCheckPartial,
     coverageNotices,
+    testClientFilesLeftOut: countTestClientFilesLeftOut(analyzed),
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {

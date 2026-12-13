@@ -48,6 +48,8 @@ export interface RepoHealthMetrics {
   aiSdksDetected: string[];
   /** Test files whose imports were left out when finding high-impact files. */
   testFilesLeftOut?: number;
+  /** Client files in tests, stories or fixtures that the client-to-server check left out. */
+  testClientFilesLeftOut?: number;
 }
 
 export interface RepoHealthScore {
@@ -243,9 +245,12 @@ function isCodeNode(node: GraphNode): boolean {
   );
 }
 
-/** A file the map marks as a test counts as test material in every check, as a test name does. */
+/**
+ * A file the map marks as a test counts as test material in every check, as a test name does. A
+ * map with hidden names marks the files that are test material by their folder or name.
+ */
 function isTestOrStoryNode(node: GraphNode): boolean {
-  if (node.testFile === true) return true;
+  if (node.testFile === true || node.testMaterial === true) return true;
   const filePath = node.filePath ?? "";
   return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
 }
@@ -307,14 +312,14 @@ function mayPassOnUnrecordedImports(node: GraphNode): boolean {
 }
 
 /**
- * Decides whether the map shows that only test material imports a test-material file. A file
- * outside test material can import it directly, through a chain of imports, or by importing a name
- * the file re-exports, which the map records as a link to a file the test-material file imports.
- * So the file counts as imported only by tests when nothing outside test material reaches it or
- * any file it imports at run time, and no file on that way may pass on unrecorded imports. Any
- * other importer, whatever it is, and anything the map cannot show, means the file is checked.
+ * Decides whether the map records no importer of a test-material file outside test material. A
+ * file outside test material can import it directly, through a chain of imports, or by importing a
+ * name the file re-exports, which the map records as a link to a file the test-material file
+ * imports. So the map records no such importer when no recorded run-time import from outside test
+ * material reaches the file or any file it imports, and no file on that way may pass on imports
+ * the map does not record. This covers only imports the map records.
  */
-function onlyTestMaterialImports(
+function recordsNoImporterOutsideTestMaterial(
   graph: GraphIR,
   nodeMap: Map<string, GraphNode>,
 ): (node: GraphNode) => boolean {
@@ -350,6 +355,52 @@ function onlyTestMaterialImports(
     }
     return true;
   };
+}
+
+/**
+ * Stats a map records when its run did not read code files it would have read, read one only in
+ * part, or could not follow its imports: the file limit, syntax errors, files, folders,
+ * package.json and tsconfig.json files that could not be opened, and chains of index files that
+ * were stopped. Folders, files and links that GitTopo does not read by design are not in this list.
+ */
+const UNREAD_CODE_STATS = [
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
+  "unreadableTsconfigs",
+  "stoppedChains",
+] as const;
+
+function mapSaysCodeWasNotRead(graph: GraphIR): boolean {
+  return graph.stats.truncated || UNREAD_CODE_STATS.some((key) => (graph.stats[key] ?? 0) > 0);
+}
+
+/**
+ * The client files in tests, stories or fixtures that the client-to-server check leaves out: test
+ * material that Next.js does not serve as a route file and that no recorded import from outside
+ * test material reaches. A map that says its run did not read every code file leaves out none.
+ */
+function testClientFilesLeftOutOfLeakCheck(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+): Set<string> {
+  if (mapSaysCodeWasNotRead(graph)) return new Set();
+  const candidates = graph.nodes.filter(
+    (node) => node.directive === "use_client" && isLeakCheckTestMaterial(node),
+  );
+  if (candidates.length === 0) return new Set();
+  const leftOut = recordsNoImporterOutsideTestMaterial(graph, nodeMap);
+  return new Set(candidates.filter(leftOut).map((node) => node.id));
+}
+
+export function countTestClientFilesLeftOut(graph: GraphIR): number {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  return testClientFilesLeftOutOfLeakCheck(graph, nodeMap).size;
+}
+
+export function describeTestClientFilesLeftOut(count: number): string {
+  return `The client-to-server check left out ${pluralize(count, "client file")} in tests, stories or fixtures, because this map records no import of ${count === 1 ? "it" : "them"} from outside such files.`;
 }
 
 function isTestOrExampleNode(node: GraphNode): boolean {
@@ -648,7 +699,7 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let onlyTestsImport: ((node: GraphNode) => boolean) | undefined;
+  const testClientFilesLeftOut = testClientFilesLeftOutOfLeakCheck(graph, nodeMap);
 
   const leakByPair = new Map<string, FoundClientToServerLeak>();
 
@@ -662,10 +713,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
     if (src.directive !== "use_client") continue;
-    if (isLeakCheckTestMaterial(src)) {
-      onlyTestsImport ??= onlyTestMaterialImports(graph, nodeMap);
-      if (onlyTestsImport(src)) continue;
-    }
+    if (testClientFilesLeftOut.has(src.id)) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;
@@ -1212,6 +1260,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
   const { hotspots, testFilesLeftOut } = measureHighImpact(graph);
+  const testClientFilesLeftOut = countTestClientFilesLeftOut(graph);
   const { crossDomainEdgeCount, tangles } = findTanglesWithLinkKinds(
     graph,
     new Set(cycleReport.cycleEdgeIds),
@@ -1418,6 +1467,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     totalTables,
     aiSdksDetected,
     ...(testFilesLeftOut > 0 ? { testFilesLeftOut } : {}),
+    ...(testClientFilesLeftOut > 0 ? { testClientFilesLeftOut } : {}),
   };
 
   let summary = buildHealthSummary(metrics);
@@ -1434,6 +1484,9 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   }
   if (testFilesLeftOut > 0) {
     summary = `${summary} ${describeTestFilesLeftOut(testFilesLeftOut)}`;
+  }
+  if (testClientFilesLeftOut > 0) {
+    summary = `${summary} ${describeTestClientFilesLeftOut(testClientFilesLeftOut)}`;
   }
 
   return {

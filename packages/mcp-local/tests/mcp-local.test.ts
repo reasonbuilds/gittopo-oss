@@ -182,6 +182,31 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
+  it("says how many client files in tests the client-to-server check left out", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-test-clients-"));
+    try {
+      await mkdir(path.join(dir, "tests"), { recursive: true });
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "tests/row.tsx"),
+        '"use client";\nexport const Row = () => null;\n',
+      );
+      const ir = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "test-clients",
+        commitSha: "1234567",
+      });
+      expect(checkBoundaryHealth({ ir }).testClientFilesLeftOutNote).toBe(
+        "The client-to-server check left out 1 client file in tests, stories or fixtures, because this map records no import of it from outside such files.",
+      );
+      const unread: GraphIR = { ...ir, stats: { ...ir.stats, truncated: true } };
+      expect(checkBoundaryHealth({ ir: unread }).testClientFilesLeftOutNote).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("says one test file was left out of the coupling list in the singular", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-one-test-"));
     try {

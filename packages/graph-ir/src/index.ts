@@ -38,6 +38,8 @@ export {
   detectAiSdks,
   detectClientToServerLeaks,
   describeUnconfirmedClientToServerLeaks,
+  countTestClientFilesLeftOut,
+  describeTestClientFilesLeftOut,
   describeTestFilesLeftOut,
   detectUnconfirmedClientToServerLeaks,
   marksTypeOnlyLinks,

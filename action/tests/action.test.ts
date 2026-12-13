@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -486,6 +486,44 @@ describe("@gittopo/action", () => {
     const hidden = render({ note: "12 test files are touched by this change." });
     expect(hidden).toContain("- **Tests touched:** 12 test files are touched by this change.\n");
     expect(hidden).not.toContain("checks/");
+    expect(hidden).not.toContain("more not shown");
+    const one = render({ note: "1 test file is touched by this change.", files: [files[0] ?? ""] });
+    expect(one).toContain(
+      "- **Tests touched:** 1 test file is touched by this change.\n  - `checks/case-0.test.ts`\n",
+    );
+    expect(one).not.toContain("more not shown");
+  });
+
+  it("says in the summary how many client files in tests the client-to-server check left out", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "tests"), { recursive: true });
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "tests/row.tsx"),
+      '"use client";\nexport const Row = () => null;\n',
+    );
+    const sentence =
+      "The client-to-server check left out 1 client file in tests, stories or fixtures, because this map records no import of it from outside such files.";
+    for (const redact of [false, true]) {
+      const result = await runZeroTrustAction({
+        workingDirectory: dir,
+        owner: "local",
+        name: "pay",
+        commitSha: "abcdef1",
+        dryRun: true,
+        redact,
+      });
+      expect([redact, result.stepSummary.includes(`\n${sentence}\n`)]).toEqual([redact, true]);
+    }
+    const cut = await runZeroTrustAction({
+      workingDirectory: dir,
+      owner: "local",
+      name: "pay",
+      commitSha: "abcdef1",
+      dryRun: true,
+      maxFiles: 1,
+    });
+    expect(cut.stepSummary).not.toContain("client-to-server check left out");
   });
 
   it("keeps the cycle gate separate from the risk of the changed files", async () => {

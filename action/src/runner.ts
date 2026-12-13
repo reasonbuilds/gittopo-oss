@@ -8,7 +8,9 @@ import {
   type RiskLevel,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
+  countTestClientFilesLeftOut,
   describeQueryRisk,
+  describeTestClientFilesLeftOut,
   describeTestImpact,
   detectClientToServerLeaks,
   detectCycles,
@@ -256,6 +258,7 @@ export function renderActionStepSummary(params: {
   fileLimitNotices?: string[];
   leakCheckPartial?: boolean;
   coverageNotices?: string[];
+  testClientFilesLeftOut?: number;
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -347,6 +350,9 @@ export function renderActionStepSummary(params: {
     }
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
+  }
+  if (params.testClientFilesLeftOut) {
+    lines.push("", describeTestClientFilesLeftOut(params.testClientFilesLeftOut));
   }
   if (params.leakCheckPartial) {
     lines.push("", LEAK_CHECK_PARTIAL);
@@ -627,6 +633,7 @@ export async function runZeroTrustAction(
     fileLimitNotices,
     leakCheckPartial,
     coverageNotices,
+    testClientFilesLeftOut: countTestClientFilesLeftOut(analyzed),
     ...(riskNote ? { riskNote } : {}),
   });
 

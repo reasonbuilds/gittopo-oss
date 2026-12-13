@@ -751,15 +751,10 @@ function isRouteFile(node) {
     return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
   });
 }
-function servesRoute(node) {
-  return node.servedRoute === true || isRouteFile(node);
+function isLeakCheckTestMaterial(node) {
+  return isTestOrStoryNode(node) && !isRouteFile(node);
 }
-function showsServedRoutes(graph) {
-  if (graph.redacted !== true)
-    return true;
-  return graph.nodes.every((node) => !node.filePath || typeof node.servedRoute === "boolean");
-}
-function filesServedRoutesReach(graph, nodeMap) {
+function filesImportedOutsideTests(graph, nodeMap) {
   const imports = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
     if (edge.kind !== "import" || edge.typeOnly === true)
@@ -769,7 +764,7 @@ function filesServedRoutesReach(graph, nodeMap) {
     imports.set(edge.source, targets);
   }
   const reached = /* @__PURE__ */ new Set();
-  const queue = graph.nodes.filter(servesRoute).map((node) => node.id);
+  const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(node)).map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
       if (reached.has(target) || !nodeMap.has(target))
@@ -844,12 +839,10 @@ function describeLikelyQueries(likely, certain) {
 function collectClientToServerLeaks(graph) {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let served;
-  const isShipped = (node) => {
-    if (served === void 0) {
-      served = showsServedRoutes(graph) ? filesServedRoutesReach(graph, nodeMap) : null;
-    }
-    return served === null || served.has(node.id);
+  let importedOutsideTests;
+  const onlyTestsImport = (node) => {
+    importedOutsideTests ??= filesImportedOutsideTests(graph, nodeMap);
+    return !importedOutsideTests.has(node.id);
   };
   const leakByPair = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
@@ -864,7 +857,7 @@ function collectClientToServerLeaks(graph) {
       continue;
     if (src.directive !== "use_client")
       continue;
-    if (isTestOrStoryNode(src) && !servesRoute(src) && !isShipped(src))
+    if (isLeakCheckTestMaterial(src) && onlyTestsImport(src))
       continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client")
       continue;
@@ -5069,11 +5062,6 @@ var GraphNodeSchema = external_exports.object({
    * change impact lists it under its own heading while keeping it in the impact.
    */
   testFile: external_exports.boolean().optional(),
-  /**
-   * On a map with hidden file names, whether the file is a route file that Next.js serves. A
-   * hidden path carries no route name, so this is how a reader still finds the served routes.
-   */
-  servedRoute: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();

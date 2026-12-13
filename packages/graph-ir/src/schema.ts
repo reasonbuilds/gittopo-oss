@@ -81,11 +81,6 @@ export const GraphNodeSchema = z
      * change impact lists it under its own heading while keeping it in the impact.
      */
     testFile: z.boolean().optional(),
-    /**
-     * On a map with hidden file names, whether the file is a route file that Next.js serves. A
-     * hidden path carries no route name, so this is how a reader still finds the served routes.
-     */
-    servedRoute: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })

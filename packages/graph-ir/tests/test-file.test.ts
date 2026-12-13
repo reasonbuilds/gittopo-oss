@@ -130,26 +130,6 @@ describe("test files in the map", () => {
     expect(() => parseGraphIR(bad)).toThrow();
   });
 
-  it("reads the optional served-route field and refuses a value that is not true or false", () => {
-    const graph = payGraph(true);
-    const recorded = {
-      ...graph,
-      nodes: graph.nodes.map((item, index) => ({ ...item, servedRoute: index === 0 })),
-    };
-    const read = parseGraphIR(recorded);
-    expect(read.nodes.map((item) => item.servedRoute)).toEqual(
-      recorded.nodes.map((_item, index) => index === 0),
-    );
-
-    const bad = {
-      ...recorded,
-      nodes: recorded.nodes.map((item, index) =>
-        index === 0 ? { ...item, servedRoute: "yes" } : item,
-      ),
-    };
-    expect(GraphIRSchema.safeParse(bad).success).toBe(false);
-  });
-
   it("shows that an older reader refuses a map that records a test file", () => {
     const marked = GraphIRSchemaAt2837ba6.safeParse({ ...payGraph(true), schemaVersion: "1.0.0" });
     expect(marked.success).toBe(false);
@@ -498,14 +478,14 @@ describe("test files in the map", () => {
 
     for (const make of [payTests, moneyGraph, clientTest]) {
       const named = make(true);
-      expect(answers(recordServedRoutes(named, hide(named)))).toEqual(answers(named));
+      expect(answers(hide(named))).toEqual(answers(named));
     }
     expect(answers(hide(payTests(false))).metrics.highBlastRadiusFiles).toBe(1);
     expect(answers(payTests(true)).metrics.highBlastRadiusFiles).toBe(0);
     expect(answers(hide(moneyGraph(true))).issues).toContainEqual(["circular_dep", "high", 8]);
     expect(answers(hide(clientTest(false))).leaks).toBe(1);
     expect(answers(clientTest(true)).leaks).toBe(0);
-    expect(answers(hide(clientTest(true))).leaks).toBe(1);
+    expect(answers(hide(clientTest(true))).leaks).toBe(0);
   });
 
   const userTable: GraphNode = {
@@ -528,87 +508,88 @@ describe("test files in the map", () => {
   }
 
   /**
-   * A page and a layout ship marked client test files, and one marked client file is a page itself.
-   * Nothing ships the idle one.
+   * Marked client files that query the database. A page, a layout, instrumentation-client.ts, an
+   * API route and a plain module each import one, the last through a marked test file. Only marked
+   * tests import another, nothing imports a third, and an unmarked file in a fixtures folder
+   * imports the last.
    */
-  function shippedTests(): GraphIR {
+  function clientTests(): GraphIR {
     const client = { lane: "ui", directive: "use_client", testFile: true } as const;
+    const files = [
+      "components/__tests__/widget.tsx",
+      "components/frame.test.tsx",
+      "components/__tests__/probe.ts",
+      "components/__tests__/api-row.tsx",
+      "components/__tests__/chained.tsx",
+      "components/__tests__/only-tests.tsx",
+      "components/__tests__/idle.tsx",
+      "components/__tests__/fixture-only.tsx",
+    ];
     return graph(
       [
         userTable,
         node("app/page.tsx", "route"),
         node("app/layout.tsx", "component", { lane: "ui" }),
-        node("components/__tests__/widget.tsx", "component", client),
-        node("components/frame.test.tsx", "component", client),
-        node("components/__tests__/idle.tsx", "component", client),
-        node("app/try/page.tsx", "route", client),
+        node("instrumentation-client.ts"),
+        node("app/api/rows/route.ts", "api_route", { lane: "api" }),
+        node("lib/report.ts"),
+        node("lib/__tests__/report.test.ts", "service", { testFile: true }),
+        node("components/__tests__/widget.test.tsx", "component", { testFile: true }),
+        node("fixtures/setup.tsx", "component", { lane: "ui" }),
+        ...files.map((filePath) => node(filePath, "component", client)),
       ],
       [
         edge("app/page.tsx", "components/__tests__/widget.tsx"),
         edge("app/layout.tsx", "components/frame.test.tsx"),
-        query("components/__tests__/widget.tsx"),
-        query("components/frame.test.tsx"),
-        query("components/__tests__/idle.tsx"),
-        query("app/try/page.tsx"),
+        edge("instrumentation-client.ts", "components/__tests__/probe.ts"),
+        edge("app/api/rows/route.ts", "components/__tests__/api-row.tsx"),
+        edge("lib/report.ts", "lib/__tests__/report.test.ts"),
+        edge("lib/__tests__/report.test.ts", "components/__tests__/chained.tsx"),
+        edge("components/__tests__/widget.test.tsx", "components/__tests__/only-tests.tsx"),
+        edge("fixtures/setup.tsx", "components/__tests__/fixture-only.tsx"),
+        ...files.map((filePath) => query(filePath)),
       ],
     );
   }
 
-  function recordServedRoutes(named: GraphIR, hidden: GraphIR): GraphIR {
-    const served = new Set(
-      named.nodes
-        .filter((item) =>
-          ["app/page.tsx", "app/layout.tsx", "app/try/page.tsx"].includes(item.filePath ?? ""),
-        )
-        .map((item) => named.nodes.indexOf(item)),
-    );
-    return {
-      ...hidden,
-      nodes: hidden.nodes.map((item, index) =>
-        item.filePath ? { ...item, servedRoute: served.has(index) } : item,
-      ),
-    };
-  }
-
-  it("reports a marked client file that a served route ships, with real names and with hidden names", () => {
-    const named = shippedTests();
+  it("checks a marked client file that any file outside tests imports, with real names and with hidden names", () => {
+    const named = clientTests();
     const leaks = (ir: GraphIR) =>
       detectClientToServerLeaks(ir)
-        .map((leak) => leak.sourceNodeId)
+        .map((leak) => named.nodes[ir.nodes.findIndex((item) => item.id === leak.sourceNodeId)])
+        .map((item) => item?.filePath)
         .sort();
-    const byIndex = (ir: GraphIR, ids: string[]) =>
-      ids.map((id) => named.nodes[ir.nodes.findIndex((item) => item.id === id)]?.filePath).sort();
-
-    expect(byIndex(named, leaks(named))).toEqual([
-      "app/try/page.tsx",
+    const imported = [
+      "components/__tests__/api-row.tsx",
+      "components/__tests__/chained.tsx",
+      "components/__tests__/probe.ts",
       "components/__tests__/widget.tsx",
       "components/frame.test.tsx",
-    ]);
+    ];
 
-    const recorded = recordServedRoutes(named, hide(named));
-    expect(byIndex(recorded, leaks(recorded))).toEqual([
-      "app/try/page.tsx",
-      "components/__tests__/widget.tsx",
-      "components/frame.test.tsx",
-    ]);
-    expect(answers(recorded)).toEqual(answers(named));
+    expect(leaks(named)).toEqual(imported);
+    expect(leaks(hide(named))).toEqual(
+      [...imported, "components/__tests__/fixture-only.tsx"].sort(),
+    );
+  });
 
-    const unknown = hide(named);
-    expect(byIndex(unknown, leaks(unknown))).toEqual([
-      "app/try/page.tsx",
-      "components/__tests__/idle.tsx",
-      "components/__tests__/widget.tsx",
-      "components/frame.test.tsx",
-    ]);
-    const partly: GraphIR = {
-      ...recorded,
-      nodes: recorded.nodes.map((item, index) => {
-        if (index !== recorded.nodes.length - 1) return item;
-        const { servedRoute: _omit, ...rest } = item;
-        return rest;
-      }),
-    };
-    expect(leaks(partly)).toHaveLength(4);
+  it("never treats a file Next.js serves as a route as test material, even when the map marks it", () => {
+    const client = { lane: "ui", directive: "use_client" } as const;
+    const routes = ["app/try/page.tsx", "app/tests/page.tsx", "pages/about.test.js"];
+    const map = graph(
+      [
+        userTable,
+        node("app/try/page.tsx", "route", { ...client, testFile: true }),
+        node("app/tests/page.tsx", "route", client),
+        node("pages/about.test.js", "route", client),
+      ],
+      routes.map((filePath) => query(filePath)),
+    );
+    expect(
+      detectClientToServerLeaks(map)
+        .map((leak) => leak.sourceRef)
+        .sort(),
+    ).toEqual([...routes].sort());
   });
 
   it("leaves links from marked test files out of the count of links between features, with hidden names too", () => {

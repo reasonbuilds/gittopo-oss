@@ -137,6 +137,83 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
+  it("names at most 20 of the test files a change reaches and still gives the full count", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-many-tests-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      const tests = Array.from(
+        { length: 25 },
+        (_, index) => `pay-${String(index).padStart(2, "0")}.test.ts`,
+      );
+      for (const file of tests) {
+        await writeFile(
+          path.join(dir, file),
+          'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+        );
+      }
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "many-tests",
+        commitSha: "1234567",
+      });
+      const ir: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map((node) =>
+          node.filePath?.endsWith(".test.ts") ? { ...node, testFile: true } : node,
+        ),
+      };
+      const ctx = { ir };
+      const answers = [
+        getBlastRadius(ctx, { targets: ["pay.ts"] }).testImpact,
+        getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"] }).testImpact,
+        getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"], base_ir: { ...ir, edges: [] } })
+          .testImpact,
+      ];
+      for (const testImpact of answers) {
+        expect(testImpact?.count).toBe(25);
+        expect(testImpact?.note).toBe("25 test files are touched by this change.");
+        expect(testImpact?.files).toHaveLength(20);
+        expect(new Set(testImpact?.files).size).toBe(20);
+        expect(testImpact?.files.every((file) => tests.includes(file))).toBe(true);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says one test file was left out of the coupling list in the singular", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-one-test-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "checkout.ts"),
+        'import { pay } from "./pay";\nexport const total = pay();\n',
+      );
+      await writeFile(
+        path.join(dir, "pay.test.ts"),
+        'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+      );
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "one-test",
+        commitSha: "1234567",
+      });
+      const ir: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map((node) =>
+          node.filePath === "pay.test.ts" ? { ...node, testFile: true } : node,
+        ),
+      };
+      expect(checkBoundaryHealth({ ir }).testFilesLeftOutNote).toBe(
+        "Links to and from test files do not count toward coupling. 1 test file was left out.",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("leaves links to and from marked test files out of the coupling list and says how many", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-coupling-"));
     try {

@@ -281,25 +281,21 @@ function isRouteFile(node: GraphNode): boolean {
   });
 }
 
-function servesRoute(node: GraphNode): boolean {
-  return node.servedRoute === true || isRouteFile(node);
+/**
+ * Test, story or fixture material for the client-to-server check: a file the map marks as a test,
+ * or whose name or folder says so, unless Next.js serves it as a route file by its file
+ * conventions.
+ */
+function isLeakCheckTestMaterial(node: GraphNode): boolean {
+  return isTestOrStoryNode(node) && !isRouteFile(node);
 }
 
 /**
- * Whether the map shows every served route. A map with real names shows them by path. A map with
- * hidden names shows them only when every file records `servedRoute`. When the map does not
- * show them, a client file in a test or story folder is checked, as it is on a map without marks.
+ * Files that a file outside test material imports at run time, directly or through a chain of
+ * imports. A test-material client file among them is checked like every other client file,
+ * whatever imports it, so the check does not rely on a list of the ways a file gets shipped.
  */
-function showsServedRoutes(graph: GraphIR): boolean {
-  if (graph.redacted !== true) return true;
-  return graph.nodes.every((node) => !node.filePath || typeof node.servedRoute === "boolean");
-}
-
-/**
- * Files a served route reaches through run-time imports. Next.js bundles them with the route, so a
- * file among them is shipped even when its folder is named like test or story material.
- */
-function filesServedRoutesReach(graph: GraphIR, nodeMap: Map<string, GraphNode>): Set<string> {
+function filesImportedOutsideTests(graph: GraphIR, nodeMap: Map<string, GraphNode>): Set<string> {
   const imports = new Map<string, string[]>();
   for (const edge of graph.edges) {
     if (edge.kind !== "import" || edge.typeOnly === true) continue;
@@ -308,7 +304,7 @@ function filesServedRoutesReach(graph: GraphIR, nodeMap: Map<string, GraphNode>)
     imports.set(edge.source, targets);
   }
   const reached = new Set<string>();
-  const queue = graph.nodes.filter(servesRoute).map((node) => node.id);
+  const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(node)).map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
       if (reached.has(target) || !nodeMap.has(target)) continue;
@@ -615,12 +611,10 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let served: Set<string> | null | undefined;
-  const isShipped = (node: GraphNode) => {
-    if (served === undefined) {
-      served = showsServedRoutes(graph) ? filesServedRoutesReach(graph, nodeMap) : null;
-    }
-    return served === null || served.has(node.id);
+  let importedOutsideTests: Set<string> | undefined;
+  const onlyTestsImport = (node: GraphNode) => {
+    importedOutsideTests ??= filesImportedOutsideTests(graph, nodeMap);
+    return !importedOutsideTests.has(node.id);
   };
 
   const leakByPair = new Map<string, FoundClientToServerLeak>();
@@ -635,7 +629,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
     if (src.directive !== "use_client") continue;
-    if (isTestOrStoryNode(src) && !servesRoute(src) && !isShipped(src)) continue;
+    if (isLeakCheckTestMaterial(src) && onlyTestsImport(src)) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;

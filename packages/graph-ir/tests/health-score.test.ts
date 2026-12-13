@@ -2096,7 +2096,7 @@ describe("the rule that decides what proves server code", () => {
     ]);
   });
 
-  it("checks a client file in a test, story or fixture folder that a served route reaches, because it is shipped", () => {
+  it("checks a client file in a test, story or fixture folder that a file outside test material imports, and skips one only test material imports", () => {
     const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
     const graph = graphWith(
       [
@@ -2153,6 +2153,8 @@ describe("the rule that decides what proves server code", () => {
     expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
       "fixtures/basket.tsx",
       "stories/price-tag.tsx",
+      "tests/helpers/action-only.tsx",
+      "tests/helpers/api-only.tsx",
       "tests/helpers/order-row.tsx",
     ]);
   });

@@ -169,7 +169,7 @@ function buildBoundaryLeakPrompt(
   const riskReasons: string[] = [];
   if (leak?.reason === "db_table") {
     riskReasons.push(
-      `Table \`${tableName}\` (defined in \`${targetRef}\`) can be used only from server code, not from browser code.`,
+      `Table \`${tableName}\` (defined in \`${targetRef}\`) is a database table, which GitTopo counts as server code.`,
     );
   } else if (leak?.reason === "api_route") {
     riskReasons.push(

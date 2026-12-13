@@ -1224,7 +1224,7 @@ function describeServerImportLimit(leak: ClientToServerLeakDetail): string {
 
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} Database tables can be used only from server code.`;
+    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`;
   }
   if (leak.reason === "api_route") {
     return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;

@@ -1705,7 +1705,7 @@ describe("client-to-server leaks need proof of server code", () => {
     expect(byClient.get("components/stats.tsx")).toMatchObject({
       title: "Client file uses a database table: components/stats.tsx -> User",
       summary:
-        '"use client" file components/stats.tsx calls the database itself on table User (defined in prisma/schema.prisma). Database tables can be used only from server code.',
+        '"use client" file components/stats.tsx calls the database itself on table User (defined in prisma/schema.prisma). GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.',
     });
     for (const issue of issues) {
       expect(issue.summary).not.toMatch(/imports (import\(\)|\*) from/);
@@ -1943,6 +1943,9 @@ describe("the rule that decides what proves server code", () => {
     const lines = prompt?.prompt.split("\n") ?? [];
     expect(lines[0]).toBe(
       'Fix the client-to-server boundary leak where `components/users.tsx` (`"use client"`) imports the database table users (defined in lib/db/schema.ts) (line 3).',
+    );
+    expect(lines).toContain(
+      "- Table `users` (defined in `lib/db/schema.ts`) is a database table, which GitTopo counts as server code.",
     );
     expect(lines).toContain(
       "- GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps `lib/db/schema.ts` and the modules it imports out of the browser.",

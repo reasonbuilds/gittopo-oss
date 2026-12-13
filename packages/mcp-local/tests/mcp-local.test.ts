@@ -786,6 +786,13 @@ describe("@gittopo/mcp-local", () => {
       expect(serializeCompactToolOutput(shared).indexOf("matchingAreas")).toBeLessThan(400);
     }
 
+    const none = getArchitectureOverview(ctx, { domain: "no-such-area" });
+    expect(none.areaNames).toHaveLength(ir.domains.length);
+    expect(none.areaNames).toEqual(
+      expect.arrayContaining(["Billing (apps/shop)", "Billing (apps/web)"]),
+    );
+    expect(none.areaNames).not.toContain("Billing");
+
     for (const [query, id] of [
       ["domain:apps:web:billing", "domain:apps:web:billing"],
       ["Billing (apps/shop)", "domain:apps:shop:billing"],
@@ -901,6 +908,40 @@ describe("@gittopo/mcp-local", () => {
       expect(sameAppId.note).toMatch(/^No area matches/);
     }
 
+    const folders = ["apps/Web App", "apps/web.app", "apps/root folder", "apps/web-app"];
+    const writtenFolders: GraphIR = {
+      ...older,
+      nodes: [
+        ...older.nodes,
+        ...folders.flatMap((folder, index) =>
+          billingFile
+            ? [
+                {
+                  ...billingFile,
+                  id: `file:${folder}/lib/billing-${index}.ts`,
+                  filePath: `${folder}/lib/billing-${index}.ts`,
+                },
+              ]
+            : [],
+        ),
+      ],
+    };
+    const slugged = getArchitectureOverview(
+      { ir: writtenFolders, publicGitHub: true },
+      { domain: "domain:apps:web-app:billing" },
+    );
+    expect(slugged.focusDomain).toBe("domain:billing");
+    expect(slugged.note).toContain(
+      "holds files of apps/Web App, apps/web-app and apps/web.app. It also holds files of 2 other folders: apps/root folder, the root folder.",
+    );
+    const fromRoot = getArchitectureOverview(
+      { ir: writtenFolders, publicGitHub: true },
+      { domain: "domain:main:billing" },
+    );
+    expect(fromRoot.note).toContain(
+      "It also holds files of 4 other folders: apps/root folder, apps/Web App, apps/web-app, apps/web.app.",
+    );
+
     const hidden = getArchitectureOverview(
       { ir: { ...older, redacted: true }, publicGitHub: true },
       { domain: "domain:main:billing" },
@@ -958,5 +999,65 @@ describe("@gittopo/mcp-local", () => {
       { domain: "cycle" },
     );
     expect(fits.note).not.toMatch(/output limit/);
+  });
+
+  it("counts every whole area of a cut list where the count changes its number of digits", () => {
+    const recorded: GraphIR = { ...fixtureIr, stats: { ...fixtureIr.stats, skippedFolders: 0 } };
+    const cases = [
+      { key: "areaNames", map: fixtureIr, count: 14, width: 650, leads: 1500, boundary: 10 },
+      { key: "areaNames", map: recorded, count: 14, width: 700, leads: 1500, boundary: 10 },
+      { key: "areaNames", map: fixtureIr, count: 130, width: 60, leads: 150, boundary: 100 },
+      { key: "areaNames", map: recorded, count: 130, width: 64, leads: 150, boundary: 100 },
+      { key: "areaNames", map: recorded, count: 1150, width: 0, leads: 160, boundary: 1000 },
+      { key: "matchingAreas", map: fixtureIr, count: 14, width: 650, leads: 1500, boundary: 10 },
+      { key: "matchingAreas", map: recorded, count: 14, width: 650, leads: 1500, boundary: 10 },
+      { key: "matchingAreas", map: fixtureIr, count: 130, width: 7, leads: 120, boundary: 100 },
+    ] as const;
+    for (const { key, map, count, width, leads, boundary } of cases) {
+      const shownCounts = new Set<number>();
+      let spaced = 0;
+      for (let lead = 0; lead <= leads; lead += 1) {
+        const domains = [
+          ...map.domains,
+          {
+            id: "domain:z-!",
+            label: `!${"a".repeat(lead)}`,
+            lane: "domain" as const,
+            nodeCount: 1,
+          },
+          ...Array.from({ length: count }, (_, index) => ({
+            id: `domain:z-${index}`,
+            label: `${String(index).padStart(4, "0")}${"x".repeat(width)}`,
+            lane: "domain" as const,
+            nodeCount: 1,
+          })),
+        ];
+        const answer = getArchitectureOverview(
+          { ir: { ...map, domains }, publicGitHub: true },
+          { domain: key === "matchingAreas" ? "z-" : "no-such-area" },
+        );
+        const output = JSON.parse(serializeCompactToolOutput(answer)) as {
+          truncated?: boolean;
+          preview: string;
+        };
+        const entries = (answer[key] ?? []).map((entry) => JSON.stringify(entry));
+        const stated = answer.note?.match(/shows only the first +(\d+) of these (\d+) areas\.$/);
+        if (!stated) {
+          expect(output.preview ?? JSON.stringify(answer)).toContain(
+            `"${key}":[${entries.join(",")}]`,
+          );
+          continue;
+        }
+        const shown = Number(stated[1]);
+        expect(Number(stated[2])).toBe(entries.length);
+        expect(output.preview).toContain(`"${key}":[${entries.slice(0, shown).join(",")}`);
+        expect(output.preview).not.toContain(`"${key}":[${entries.slice(0, shown + 1).join(",")}`);
+        shownCounts.add(shown);
+        if (/first {2}/.test(answer.note ?? "")) spaced += 1;
+      }
+      expect(shownCounts).toContain(boundary - 1);
+      expect(shownCounts).toContain(boundary);
+      expect(spaced).toBeGreaterThan(0);
+    }
   });
 });

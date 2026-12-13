@@ -107,6 +107,29 @@ describe("area ids with and without the app", () => {
       [],
     );
     expect(appView(rootOnly)).toEqual(["root folder", "web"]);
+    const withTablesAndServices = graph(
+      [
+        ...rootOnly.nodes,
+        {
+          id: "table:account",
+          label: "Account",
+          kind: "db_table",
+          lane: "data",
+          filePath: "apps/web/prisma/schema.prisma",
+          exportedSymbols: [],
+        },
+        {
+          id: "sdk:stripe",
+          label: "Stripe",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+      ],
+      [],
+      [],
+    );
+    expect(appView(withTablesAndServices)).toEqual(["root folder", "web"]);
     for (const otherFolder of [
       "apps/main/lib/a.ts",
       "packages/main/src/a.ts",

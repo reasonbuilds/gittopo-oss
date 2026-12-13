@@ -434,8 +434,19 @@ function byId(a: { id: string }, b: { id: string }): number {
   return compareLex(a.id, b.id);
 }
 
-function folderName(appKey: string): string {
-  return appKey === "main" ? "the root folder" : appKey.replaceAll(":", "/");
+/** The folder of a file's app as the file's path writes it, such as `apps/Web App`. */
+function appFolderOfFilePath(filePath: string): { appKey: string; folder: string } {
+  const appKey = appKeyOfFilePath(filePath);
+  return {
+    appKey,
+    folder: appKey === "main" ? "the root folder" : filePath.split("/").slice(0, 2).join("/"),
+  };
+}
+
+function listWords(items: readonly string[]): string {
+  return items.length > 1
+    ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+    : (items[0] ?? "");
 }
 
 /**
@@ -455,27 +466,34 @@ function olderFormArea(
   if (colon === -1) return undefined;
   const appKey = body.slice(0, colon);
   const area = body.slice(colon + 1);
-  const foldersOf = (domainId: string) =>
-    new Set(
-      ir.nodes
-        .filter((n) => n.domainId === domainId && n.filePath !== undefined)
-        .map((n) => appKeyOfFilePath(n.filePath ?? "")),
-    );
+  const foldersOf = (domainId: string) => {
+    const folders = new Map<string, string>();
+    for (const node of ir.nodes) {
+      if (node.domainId !== domainId || node.filePath === undefined) continue;
+      const { appKey: key, folder } = appFolderOfFilePath(node.filePath);
+      folders.set(folder, key);
+    }
+    return [...folders]
+      .map(([folder, key]) => ({ folder, appKey: key }))
+      .sort((a, b) => compareLex(a.appKey, b.appKey) || compareLex(a.folder, b.folder));
+  };
   const candidates = ir.domains.filter(
     (d) =>
       !d.id.slice("domain:".length).includes(":") &&
       areaNameFromId(d.id).toLowerCase() === area &&
-      foldersOf(d.id).has(appKey),
+      foldersOf(d.id).some((f) => f.appKey === appKey),
   );
   const [match] = candidates;
   if (!match || candidates.length > 1) return undefined;
-  const others = [...foldersOf(match.id)].filter((key) => key !== appKey).sort(compareLex);
+  const folders = foldersOf(match.id);
+  const asked = folders.filter((f) => f.appKey === appKey).map((f) => f.folder);
+  const others = folders.filter((f) => f.appKey !== appKey).map((f) => f.folder);
   const shown = areaDisplayName(names, match.id);
   return {
     id: match.id,
-    note: `This map has no area ${query}, because its area ids do not carry their app. Shown instead: ${match.id} ("${shown}"), the area of that name that holds files of ${folderName(appKey)}.${
+    note: `This map has no area ${query}, because its area ids do not carry their app. Shown instead: ${match.id} ("${shown}"), the area of that name that holds files of ${listWords(asked)}.${
       others.length > 0
-        ? ` It also holds files of ${others.length === 1 ? "1 other folder" : `${others.length} other folders`}: ${others.map(folderName).join(", ")}.`
+        ? ` It also holds files of ${others.length === 1 ? "1 other folder" : `${others.length} other folders`}: ${others.join(", ")}.`
         : ""
     }`,
   };
@@ -661,22 +679,27 @@ function shownListEntries(
 /**
  * An answer longer than the tool's output limit comes back cut. When the cut ends a list
  * of areas early, the note says how many of the areas the answer still shows.
+ *
+ * Every count written with the same number of characters gives the note the same length,
+ * so the cut falls in the same place. The note takes the count that fits its own width.
+ * Where no width fits, such as 100 areas shown with a count of two digits and 99 with a
+ * count of three, the count is written with a space before it to the width of the total.
  */
 function noteShownPartOfList(answer: ArchitectureOverviewResult): ArchitectureOverviewResult {
   const key = answer.matchingAreas ? "matchingAreas" : answer.areaNames ? "areaNames" : undefined;
   if (!key || answer.note === undefined) return answer;
   const total = (answer[key] ?? []).length;
-  const withNote = (shown: number): ArchitectureOverviewResult => ({
+  if (shownListEntries(answer, key) >= total) return answer;
+  const withNote = (shown: string): ArchitectureOverviewResult => ({
     ...answer,
     note: `${answer.note} This answer is longer than the tool's output limit, so it is cut and ${key} shows only the first ${shown} of these ${total} areas.`,
   });
-  let shown = shownListEntries(answer, key);
-  if (shown >= total) return answer;
-  for (;;) {
-    const next = shownListEntries(withNote(shown), key);
-    if (next >= shown) return withNote(shown);
-    shown = next;
+  const width = String(total).length;
+  for (let digits = width; digits > 0; digits -= 1) {
+    const shown = String(shownListEntries(withNote("0".repeat(digits)), key));
+    if (shown.length === digits) return withNote(shown);
   }
+  return withNote(String(shownListEntries(withNote("0".repeat(width)), key)).padStart(width));
 }
 
 export function getBlastRadius(

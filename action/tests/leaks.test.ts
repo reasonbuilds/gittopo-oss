@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -237,5 +237,39 @@ it.each([true, false])(
     expect(result.summary).toContain("No confirmed uses of server code in client code.");
     expect(result.summary.includes(note)).toBe(enabled);
     expect(result.log.includes(`::warning::${note}`)).toBe(enabled);
+  },
+);
+
+it.each([false, true])(
+  "fails the leak gate on a possible leak as on any leak, naming the imported names only when names are shown (redact %s)",
+  async (redact) => {
+    const dir = await project();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({
+        name: "app",
+        private: true,
+        dependencies: { next: "16.0.0", "@upstash/redis": "1.41.0" },
+      }),
+      "next.config.mjs": "export default {};\n",
+      "app/c/client.tsx":
+        '"use client";\nimport { fmt } from "../../lib/t";\nexport function C() {\n  return <p>{fmt()}</p>;\n}\n',
+      "lib/t.ts":
+        'import { Redis } from "@upstash/redis";\nexport function fmt() {\n  return "x";\n}\nexport async function store(id: string) {\n  await Redis.fromEnv().set(id, 1);\n}\n',
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+      await writeFile(path.join(dir, rel), text);
+    }
+    const result = await run(dir, { "INPUT_FAIL-ON-LEAKS": "true", INPUT_REDACT: String(redact) });
+    expect(result.exit).toBe(1);
+    expect(result.log).toContain("Client code uses server code and fail-on-leaks is enabled.");
+    if (redact) {
+      expect(result.summary).toContain("(possible leak: the imported names reach no server call)");
+      expect(result.summary).not.toContain("fmt");
+    } else {
+      expect(result.summary).toContain(
+        "<li><code>app/c/client.tsx</code> imports <code>lib/t.ts</code> (possible leak: it imports only <code>fmt</code>, which reaches only built-in values and code in this repository, none of which uses <code>Upstash Redis</code>)</li>",
+      );
+    }
   },
 );

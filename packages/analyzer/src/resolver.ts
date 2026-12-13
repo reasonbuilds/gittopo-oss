@@ -274,6 +274,23 @@ export class ModuleResolver {
     return findEntryInCodeSet(ws.dirRel, candidates, this.codeFileSet);
   }
 
+  /** The folder of the workspace package with this name, relative to the root, or undefined. */
+  workspacePackageDir(packageName: string): string | undefined {
+    return this.workspacePackages.get(packageName)?.dirRel;
+  }
+
+  /** The tsconfig.json that applies to the file, relative to the root, or undefined when none does. */
+  nearestTsconfig(relPath: string): string | undefined {
+    try {
+      const found = this.resolver.findTsconfigSync(path.join(this.rootDir, relPath));
+      const file = found?.tsconfigFilePaths[0];
+      return file ? toPosixPath(path.relative(this.rootDir, file)) : undefined;
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
+      return undefined;
+    }
+  }
+
   typeScriptEmitOptions(relPath: string): TypeScriptEmitOptions {
     let options: Record<string, unknown> = {};
     try {

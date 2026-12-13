@@ -27,6 +27,7 @@ import {
 } from "./database-client.js";
 import { extractDrizzleSchemas } from "./drizzle-extractor.js";
 import { extractModuleInfo, tableDialect } from "./oxc-extractor.js";
+import { markPossibleLeaks } from "./possible-leak.js";
 import { extractPrismaSchemas } from "./prisma-extractor.js";
 import { redactGraphIR } from "./redactor.js";
 import { ModuleResolver } from "./resolver.js";
@@ -951,6 +952,13 @@ export async function analyzeRepositoryWithCoverage(
     ...(acc.line !== undefined ? { line: acc.line } : {}),
     ...(acc.typeOnly ? { typeOnly: true } : {}),
   }));
+
+  await markPossibleLeaks(nodes, edgeList, {
+    modules,
+    moduleResolver,
+    readSource,
+    packageJsonFiles: scanned.packageJsonFiles,
+  });
 
   const domains = buildDomains(nodes);
 

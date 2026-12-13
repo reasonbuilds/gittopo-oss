@@ -62,6 +62,10 @@ export function redactGraphIR(
       if (edge.line !== undefined && (existing.line === undefined || edge.line < existing.line)) {
         existing.line = edge.line;
       }
+      if (existing.namesReachNoServerCall && !edge.namesReachNoServerCall) {
+        const { namesReachNoServerCall: _notOnBoth, ...unmarked } = existing;
+        edgeBuckets.set(newId, unmarked);
+      }
     } else {
       edgeBuckets.set(newId, {
         ...edge,

@@ -5,7 +5,7 @@ var __export = (target, all) => {
 };
 
 // src/main.ts
-import path9 from "node:path";
+import path10 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../packages/graph-ir/dist/helper-rule.js
@@ -1403,8 +1403,8 @@ function getErrorMap() {
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path10, errorMaps, issueData } = params;
-  const fullPath = [...path10, ...issueData.path || []];
+  const { data, path: path11, errorMaps, issueData } = params;
+  const fullPath = [...path11, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -1520,11 +1520,11 @@ var errorUtil;
 
 // ../node_modules/.pnpm/zod@3.25.76/node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path10, key) {
+  constructor(parent, value, path11, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path10;
+    this._path = path11;
     this._key = key;
   }
   get path() {
@@ -5255,30 +5255,30 @@ var GraphIRValidationError = class extends Error {
     this.name = "GraphIRValidationError";
   }
 };
-function assertZeroSourceCodeEgress(payload, path10 = "$") {
+function assertZeroSourceCodeEgress(payload, path11 = "$") {
   if (payload === null || payload === void 0) {
     return;
   }
   if (typeof payload === "string") {
     for (const pattern of SECRET_VALUE_PATTERNS) {
       if (pattern.regex.test(payload)) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path10}: detected secret pattern (${pattern.name})`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path11}: detected secret pattern (${pattern.name})`);
       }
     }
     return;
   }
   if (Array.isArray(payload)) {
     for (let i = 0; i < payload.length; i++) {
-      assertZeroSourceCodeEgress(payload[i], `${path10}[${i}]`);
+      assertZeroSourceCodeEgress(payload[i], `${path11}[${i}]`);
     }
     return;
   }
   if (typeof payload === "object") {
     for (const [key, value] of Object.entries(payload)) {
       if (FORBIDDEN_EGRESS_KEYS.has(key.toLowerCase())) {
-        throw new GraphIRValidationError(`Zero-trust egress violation at ${path10}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
+        throw new GraphIRValidationError(`Zero-trust egress violation at ${path11}.${key}: forbidden key "${key}" is never permitted in GraphIR`);
       }
-      assertZeroSourceCodeEgress(value, `${path10}.${key}`);
+      assertZeroSourceCodeEgress(value, `${path11}.${key}`);
     }
   }
 }
@@ -5338,7 +5338,7 @@ function canonicalizeGraphIR(ir) {
 
 // ../packages/analyzer/dist/analyze.js
 import { access, readFile as readFile3, realpath as realpath2 } from "node:fs/promises";
-import path6 from "node:path";
+import path7 from "node:path";
 
 // ../packages/analyzer/package.json
 var package_default = {
@@ -6027,10 +6027,10 @@ var DatabaseOrigins = class {
         if (params.has(ref.id) || seen.has(key))
           return [];
         const args = this.modules.get(file)?.databaseArguments.get(ref.id) ?? [];
-        const path10 = this.withSeen(seen, key);
-        const local = args.flatMap((arg) => this.evaluate(file, arg, this.empty, path10));
+        const path11 = this.withSeen(seen, key);
+        const local = args.flatMap((arg) => this.evaluate(file, arg, this.empty, path11));
         const remote = this.importedArguments.get(key) ?? [];
-        return local.concat(remote.flatMap((arg) => this.evaluate(arg.file, arg.ref, arg.params, path10).map((v) => ({
+        return local.concat(remote.flatMap((arg) => this.evaluate(arg.file, arg.ref, arg.params, path11).map((v) => ({
           ...v,
           conditional: true
         }))));
@@ -6121,13 +6121,13 @@ var DatabaseOrigins = class {
   lookupMerge(merge, name, seen) {
     if (seen.has(merge.ref))
       return [];
-    const path10 = new Set(seen).add(merge.ref);
+    const path11 = new Set(seen).add(merge.ref);
     let laterUnknown = false;
     for (let index = merge.parts.length - 1; index >= 0; index -= 1) {
       const part = merge.parts[index];
       if (!part)
         continue;
-      const values = this.evaluate(merge.file, part, merge.params, path10);
+      const values = this.evaluate(merge.file, part, merge.params, path11);
       if (values.length === 0) {
         laterUnknown = true;
         continue;
@@ -6146,7 +6146,7 @@ var DatabaseOrigins = class {
             unknown = true;
             continue;
           }
-          const found = this.import(value.file, value.specifier, name, path10);
+          const found = this.import(value.file, value.specifier, name, path11);
           if (found.length === 0)
             continue;
           const tables = found.filter((item) => !item.pending && item.kind === "table" && !item.steps.length);
@@ -6155,7 +6155,7 @@ var DatabaseOrigins = class {
           else
             present = true;
         } else if (value.kind === "merge") {
-          const found = this.lookupMerge(value, name, path10);
+          const found = this.lookupMerge(value, name, path11);
           if (found.length)
             hits.push(...found);
           else
@@ -6164,7 +6164,7 @@ var DatabaseOrigins = class {
           if (!value.ref.fields.has(name))
             continue;
           const field = value.ref.fields.get(name);
-          const found = field ? this.evaluate(value.file, field, value.params, path10) : [];
+          const found = field ? this.evaluate(value.file, field, value.params, path11) : [];
           const tables = found.filter((item) => !item.pending && item.kind === "table" && !item.steps.length);
           if (tables.length)
             hits.push(...tables);
@@ -6239,21 +6239,21 @@ var DatabaseOrigins = class {
     const mod = this.modules.get(file);
     if (!mod)
       return [];
-    const path10 = this.withSeen(seen, key);
+    const path11 = this.withSeen(seen, key);
     const local = mod.databaseExports.get(name);
     const named = mod.reExports.find((r) => r.exportedName === name);
     let origin = [];
     if (local)
-      origin = this.evaluate(file, local, this.empty, path10);
+      origin = this.evaluate(file, local, this.empty, path11);
     else if (named && !named.isType)
-      origin = this.import(file, named.specifier, named.importedName, path10);
+      origin = this.import(file, named.specifier, named.importedName, path11);
     else if (mod.definedExports.includes(name))
       origin = [{ kind: "unknown", source: file, name, steps: [] }];
     else if (!named && name !== "default") {
       const matches = mod.starExports.flatMap((star) => {
         if (star.isType || star.namespaceAlias)
           return [];
-        const found = this.import(file, star.specifier, name, path10);
+        const found = this.import(file, star.specifier, name, path11);
         return found.length ? [found] : [];
       });
       if (matches.length === 1)
@@ -7289,7 +7289,7 @@ var DatabaseBindings = class {
       const mutated = this.mutatedFields.get(`class:${cls.start}:${value.static}`);
       if (visited.has(cls) || mutated?.has(void 0))
         return void 0;
-      const path10 = new Set(visited).add(cls);
+      const path11 = new Set(visited).add(cls);
       const fields = /* @__PURE__ */ new Map();
       for (const element of cls.body.body) {
         if (element.type !== "PropertyDefinition" || element.static !== value.static)
@@ -7299,7 +7299,7 @@ var DatabaseBindings = class {
           fields.clear();
           continue;
         }
-        const field = !mutated?.has(name) && element.value && this.trace(element.value, path10);
+        const field = !mutated?.has(name) && element.value && this.trace(element.value, path11);
         if (field)
           fields.set(name, field);
         else
@@ -7503,15 +7503,15 @@ function tableDialect(ref) {
       ]
     };
   };
-  const path10 = ref && direct(ref);
-  if (!path10 || path10.conditional)
+  const path11 = ref && direct(ref);
+  if (!path11 || path11.conditional)
     return void 0;
   for (const dialect of ["pg", "mysql", "sqlite", "singlestore"]) {
-    if (path10.specifier !== `drizzle-orm/${dialect}-core`)
+    if (path11.specifier !== `drizzle-orm/${dialect}-core`)
       continue;
-    if (path10.name === `${dialect}Table` && !path10.steps.length)
+    if (path11.name === `${dialect}Table` && !path11.steps.length)
       return dialect;
-    if (path10.name === `${dialect}Schema` && path10.steps.join("/") === "call/.table")
+    if (path11.name === `${dialect}Schema` && path11.steps.join("/") === "call/.table")
       return dialect;
   }
 }
@@ -7610,18 +7610,18 @@ function normalizeFetchTarget(rawUrl) {
       return null;
     try {
       const parsed = new URL(trimmed.replaceAll(":param", FETCH_PARAM));
-      const path11 = cleanFetchPath(parsed.pathname.replaceAll(FETCH_PARAM, ":param"));
-      if (!path11)
+      const path12 = cleanFetchPath(parsed.pathname.replaceAll(FETCH_PARAM, ":param"));
+      if (!path12)
         return null;
-      return { path: path11, host: parsed.host.toLowerCase() };
+      return { path: path12, host: parsed.host.toLowerCase() };
     } catch {
       return null;
     }
   }
   if (!trimmed.startsWith("/"))
     return null;
-  const path10 = cleanFetchPath(trimmed);
-  return path10 ? { path: path10 } : null;
+  const path11 = cleanFetchPath(trimmed);
+  return path11 ? { path: path11 } : null;
 }
 function isLayoutFile(filePath) {
   return /(?:^|\/)app\/(?:.*\/)?layout\.(?:t|j)sx?$/i.test(filePath);
@@ -8802,492 +8802,8 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
   };
 }
 
-// ../packages/analyzer/dist/redactor.js
-import { createHash, randomBytes } from "node:crypto";
+// ../packages/analyzer/dist/possible-leak.js
 import path3 from "node:path";
-function sha256Hex(salt, namespace, value, length) {
-  return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, length);
-}
-function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) {
-  const salt = saltOverride ?? randomBytes(16).toString("hex");
-  const redactedNodes = ir.nodes.map((node) => {
-    const hashSymbol = (sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;
-    if (node.filePath) {
-      const ext = path3.extname(node.filePath);
-      const pathHash = sha256Hex(salt, "path", node.filePath, 16);
-      const redactedPath = `redacted/${pathHash}${ext}`;
-      const isFileNode = node.id.startsWith("file:");
-      const redactedId = isFileNode ? `file:${redactedPath}` : node.id;
-      nodeIdMap.set(node.id, redactedId);
-      const { summary: _omitSummary2, ...rest2 } = node;
-      return {
-        ...rest2,
-        id: redactedId,
-        label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
-        filePath: redactedPath,
-        exportedSymbols: node.exportedSymbols.map(hashSymbol)
-      };
-    }
-    nodeIdMap.set(node.id, node.id);
-    const { summary: _omitSummary, ...rest } = node;
-    return {
-      ...rest,
-      exportedSymbols: node.exportedSymbols.map(hashSymbol)
-    };
-  });
-  const edgeBuckets = /* @__PURE__ */ new Map();
-  for (const edge of ir.edges) {
-    const newSource = nodeIdMap.get(edge.source) ?? edge.source;
-    const newTarget = nodeIdMap.get(edge.target) ?? edge.target;
-    const newId = `${newSource}->${newTarget}:${edge.kind}`;
-    const newSymbols = edge.kind === "sdk_call" ? edge.symbols : edge.symbols.map((sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`);
-    const existing = edgeBuckets.get(newId);
-    if (existing) {
-      const merged = /* @__PURE__ */ new Set([...existing.symbols, ...newSymbols]);
-      existing.symbols = [...merged];
-      if (edge.line !== void 0 && (existing.line === void 0 || edge.line < existing.line)) {
-        existing.line = edge.line;
-      }
-    } else {
-      edgeBuckets.set(newId, {
-        ...edge,
-        id: newId,
-        source: newSource,
-        target: newTarget,
-        symbols: newSymbols
-      });
-    }
-  }
-  const redactedDomains = ir.domains.map((domain) => {
-    const { summary: _omitSummary, ...rest } = domain;
-    return rest;
-  });
-  const nodes = redactedNodes;
-  const edges = [...edgeBuckets.values()];
-  return {
-    ...ir,
-    redacted: true,
-    domains: redactedDomains,
-    nodes,
-    edges,
-    stats: {
-      ...ir.stats,
-      totalNodes: nodes.length,
-      totalEdges: edges.length
-    }
-  };
-}
-
-// ../packages/analyzer/dist/resolver.js
-import { readFile as readFile2, realpath } from "node:fs/promises";
-import path5 from "node:path";
-
-// ../packages/analyzer/dist/scanner.js
-import { readFile, readdir } from "node:fs/promises";
-import path4 from "node:path";
-
-// ../packages/analyzer/dist/gitignore.js
-function trimTrailingSpaces(line) {
-  let end = line.length;
-  while (end > 0 && line[end - 1] === " ") {
-    let backslashes = 0;
-    for (let i = end - 2; i >= 0 && line[i] === "\\"; i--)
-      backslashes++;
-    if (backslashes % 2 === 1)
-      break;
-    end--;
-  }
-  return line.slice(0, end);
-}
-function escapeRegex(char) {
-  return /[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${char}` : char;
-}
-var NAMED_CLASSES = {
-  alnum: "A-Za-z0-9",
-  alpha: "A-Za-z",
-  blank: " \\t",
-  cntrl: "\\x00-\\x1f\\x7f",
-  digit: "0-9",
-  graph: "!-~",
-  lower: "a-z",
-  print: " -~",
-  punct: "!-\\/:-@\\[-`{-~",
-  space: " \\t\\n\\r\\f\\v",
-  upper: "A-Z",
-  xdigit: "0-9A-Fa-f"
-};
-function escapeClassChar(char) {
-  return /[\\\]\[^-]/.test(char) ? `\\${char}` : char;
-}
-function bracketToRegex(pattern, start) {
-  let i = start + 1;
-  const negated = pattern[i] === "!" || pattern[i] === "^";
-  if (negated)
-    i++;
-  let body = "";
-  let previous = null;
-  let first = true;
-  while (first || pattern[i] !== "]") {
-    first = false;
-    let char = pattern[i];
-    if (char === void 0)
-      return null;
-    if (char === "\\") {
-      i++;
-      char = pattern[i];
-      if (char === void 0)
-        return null;
-      body += escapeClassChar(char);
-      previous = char;
-    } else if (char === "-" && previous !== null && pattern[i + 1] !== void 0 && pattern[i + 1] !== "]") {
-      i++;
-      let high = pattern[i];
-      if (high === "\\") {
-        i++;
-        const escaped = pattern[i];
-        if (escaped === void 0)
-          return null;
-        high = escaped;
-      }
-      if (previous <= high)
-        body += `${escapeClassChar(previous)}-${escapeClassChar(high)}`;
-      previous = null;
-    } else if (char === "[" && pattern[i + 1] === ":") {
-      const close = pattern.indexOf("]", i + 2);
-      if (close === -1)
-        return null;
-      if (pattern[close - 1] !== ":" || close - 1 < i + 2) {
-        body += escapeClassChar("[");
-        previous = "[";
-      } else {
-        const named = NAMED_CLASSES[pattern.slice(i + 2, close - 1)];
-        if (named === void 0)
-          return null;
-        body += named;
-        i = close;
-        previous = null;
-      }
-    } else {
-      body += escapeClassChar(char);
-      previous = char;
-    }
-    i++;
-  }
-  const source = negated ? `[^/${body}]` : body === "" ? "(?!)" : `(?!/)[${body}]`;
-  return { source, end: i };
-}
-function patternToRegex(pattern) {
-  let out = "";
-  let i = 0;
-  while (i < pattern.length) {
-    const char = pattern[i];
-    if (char === "\\") {
-      const next = pattern[i + 1];
-      if (next === void 0)
-        return null;
-      out += escapeRegex(next);
-      i += 2;
-      continue;
-    }
-    if (char === "*") {
-      let end = i;
-      while (pattern[end] === "*")
-        end++;
-      const atStart = i === 0 || pattern[i - 1] === "/";
-      const atEnd = end === pattern.length || pattern[end] === "/";
-      if (end - i >= 2 && atStart && atEnd) {
-        if (end === pattern.length) {
-          out += ".*";
-          i = end;
-        } else {
-          out += "(?:.*/)?";
-          i = end + 1;
-        }
-        continue;
-      }
-      out += "[^/]*";
-      i = end;
-      continue;
-    }
-    if (char === "?") {
-      out += "[^/]";
-      i++;
-      continue;
-    }
-    if (char === "[") {
-      const bracket = bracketToRegex(pattern, i);
-      if (bracket === null)
-        return null;
-      out += bracket.source;
-      i = bracket.end + 1;
-      continue;
-    }
-    out += escapeRegex(char);
-    i++;
-  }
-  return out;
-}
-function parseGitignore(content, base) {
-  const rules = [];
-  for (const rawLine of content.split(/\r?\n/)) {
-    let line = trimTrailingSpaces(rawLine);
-    if (line === "" || line.startsWith("#"))
-      continue;
-    const negated = line.startsWith("!");
-    if (negated)
-      line = line.slice(1);
-    const directoryOnly = line.endsWith("/") && !line.endsWith("\\/");
-    if (directoryOnly)
-      line = line.slice(0, -1);
-    if (line === "")
-      continue;
-    const anchored = line.includes("/");
-    if (line.startsWith("/"))
-      line = line.slice(1);
-    const source = patternToRegex(line);
-    if (source === null)
-      continue;
-    let regex;
-    try {
-      regex = new RegExp(`^${source}$`);
-    } catch {
-      continue;
-    }
-    rules.push({ base, negated, directoryOnly, regex, anchored });
-  }
-  return rules;
-}
-function isIgnored(rules, relPath, isDirectory) {
-  let ignored = false;
-  for (const rule of rules) {
-    if (rule.directoryOnly && !isDirectory)
-      continue;
-    let subject;
-    if (rule.base === "") {
-      subject = relPath;
-    } else if (relPath.startsWith(`${rule.base}/`)) {
-      subject = relPath.slice(rule.base.length + 1);
-    } else {
-      continue;
-    }
-    if (!rule.anchored)
-      subject = subject.slice(subject.lastIndexOf("/") + 1);
-    if (rule.regex.test(subject))
-      ignored = !rule.negated;
-  }
-  return ignored;
-}
-
-// ../packages/analyzer/dist/scanner.js
-var TOP_LEVEL_IGNORED_DIRS = /* @__PURE__ */ new Set([
-  "node_modules",
-  ".git",
-  ".next",
-  ".nuxt",
-  ".svelte-kit",
-  ".output",
-  "dist",
-  "build",
-  "out",
-  ".turbo",
-  "coverage",
-  ".vercel",
-  ".cache",
-  ".pnpm-store",
-  ".yarn",
-  "vendor",
-  "__pycache__",
-  ".venv"
-]);
-var ALWAYS_IGNORED_DIRS = /* @__PURE__ */ new Set([".git", "node_modules"]);
-var BABEL_CONFIG_FILES = [
-  ".babelrc",
-  ".babelrc.json",
-  ".babelrc.js",
-  ".babelrc.mjs",
-  ".babelrc.cjs",
-  "babel.config.js",
-  "babel.config.json",
-  "babel.config.mjs",
-  "babel.config.cjs"
-];
-var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
-var SETTINGS_FILE_NAMES = /* @__PURE__ */ new Set([".gitignore", "tsconfig.json"]);
-var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
-var UnreadableIgnoreFileError = class extends Error {
-  filePath;
-  constructor(filePath) {
-    super(`Cannot read ${filePath}. The ignore rules are unknown, so this run stopped and wrote no map.`);
-    this.name = "UnreadableIgnoreFileError";
-    this.filePath = filePath;
-  }
-};
-function isOpenError(err) {
-  const code = err?.code;
-  return code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR";
-}
-function compareLex5(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-function toPosixPath(relPath) {
-  return relPath.split(path4.sep).join("/");
-}
-function isSupportedCodeFile(relPath) {
-  const lower = relPath.toLowerCase();
-  if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
-    return false;
-  }
-  const ext = path4.extname(lower);
-  return CODE_EXTENSIONS.has(ext);
-}
-function isIgnoredDirName(name, atTopLevel) {
-  return ALWAYS_IGNORED_DIRS.has(name) || atTopLevel && TOP_LEVEL_IGNORED_DIRS.has(name);
-}
-function mapInputKind(relPath) {
-  if (relPath.split("/").slice(0, -1).some((dir, index) => isIgnoredDirName(dir, index === 0)))
-    return void 0;
-  if (relPath.endsWith(".sql"))
-    return "sql";
-  if (relPath.endsWith(".prisma"))
-    return "prisma";
-  return isSupportedCodeFile(relPath) ? "code" : void 0;
-}
-async function scanRepositoryFiles(rootDir, maxFiles) {
-  if (maxFiles !== void 0 && (!Number.isSafeInteger(maxFiles) || maxFiles < 0)) {
-    throw new Error("maxFiles must be a non-negative whole number");
-  }
-  const resolvedRoot = path4.resolve(rootDir);
-  const codeFiles = [];
-  const prismaFiles = [];
-  const sqlFiles = [];
-  const packageJsonFiles = [];
-  const babelConfigFiles = [];
-  let skippedFolders = 0;
-  const ignoredFolders = [];
-  const unreadableFolders = [];
-  const unreadableTsconfigs = [];
-  const readableTsconfigDirs = [];
-  let tsconfigOpenAttempts = 0;
-  let ignoredFiles = 0;
-  let skippedLinks = 0;
-  let otherTypeFiles = 0;
-  async function readRules(currentDir, relDir) {
-    const relFile = relDir === "" ? ".gitignore" : `${relDir}/.gitignore`;
-    try {
-      const content = await readFile(path4.join(currentDir, ".gitignore"), "utf8");
-      return parseGitignore(content, relDir);
-    } catch (err) {
-      if (isOpenError(err))
-        throw new UnreadableIgnoreFileError(relFile);
-      throw err;
-    }
-  }
-  async function noteTsconfig(fullPath, rel, relDir) {
-    tsconfigOpenAttempts++;
-    try {
-      await readFile(fullPath);
-      readableTsconfigDirs.push(relDir === "" ? "." : relDir);
-    } catch (err) {
-      if (err.code === "ENOENT")
-        return;
-      if (isOpenError(err))
-        unreadableTsconfigs.push(rel);
-      else
-        throw err;
-    }
-  }
-  async function walk(currentDir, inheritedRules) {
-    const entries = await readdir(currentDir, { withFileTypes: true }).catch((err) => {
-      if (!isOpenError(err))
-        throw err;
-      const rel = toPosixPath(path4.relative(resolvedRoot, currentDir));
-      unreadableFolders.push(rel === "" ? "." : rel);
-      return void 0;
-    });
-    if (!entries)
-      return;
-    entries.sort((a, b) => compareLex5(a.name, b.name));
-    const relDir = toPosixPath(path4.relative(resolvedRoot, currentDir));
-    const hasGitignore = entries.some((e) => e.name === ".gitignore" && e.isFile());
-    const rules = hasGitignore ? [...inheritedRules, ...await readRules(currentDir, relDir)] : inheritedRules;
-    for (const entry of entries) {
-      const fullPath = path4.join(currentDir, entry.name);
-      const rel = toPosixPath(path4.relative(resolvedRoot, fullPath));
-      if (entry.isDirectory()) {
-        if (entry.name === ".git")
-          continue;
-        const fixedName = isIgnoredDirName(entry.name, relDir === "");
-        const ignoredByFile = isIgnored(rules, rel, true);
-        if (fixedName || ignoredByFile) {
-          skippedFolders++;
-          if (ignoredByFile)
-            ignoredFolders.push(rel);
-          continue;
-        }
-        await walk(fullPath, rules);
-        continue;
-      }
-      if (isIgnored(rules, rel, false)) {
-        ignoredFiles++;
-        continue;
-      }
-      if (entry.name === "tsconfig.json") {
-        await noteTsconfig(fullPath, rel, relDir);
-      }
-      if (entry.isSymbolicLink()) {
-        skippedLinks++;
-        continue;
-      }
-      if (!entry.isFile()) {
-        otherTypeFiles++;
-        continue;
-      }
-      const kind = mapInputKind(rel);
-      if (BABEL_CONFIG_NAMES.has(entry.name))
-        babelConfigFiles.push(rel);
-      if (entry.name === "package.json") {
-        packageJsonFiles.push(rel);
-      } else if (kind === "prisma") {
-        prismaFiles.push(rel);
-      } else if (kind === "sql") {
-        sqlFiles.push(rel);
-      } else if (kind === "code") {
-        codeFiles.push(rel);
-      } else if (!SETTINGS_FILE_NAMES.has(entry.name)) {
-        otherTypeFiles++;
-      }
-    }
-  }
-  await walk(resolvedRoot, []);
-  codeFiles.sort(compareLex5);
-  prismaFiles.sort(compareLex5);
-  sqlFiles.sort(compareLex5);
-  packageJsonFiles.sort(compareLex5);
-  babelConfigFiles.sort(compareLex5);
-  const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
-  const droppedCodeFiles = maxFiles === void 0 ? 0 : Math.max(0, codeFiles.length - maxFiles);
-  if (maxFiles !== void 0 && droppedCodeFiles > 0)
-    codeFiles.length = maxFiles;
-  return {
-    codeFiles,
-    prismaFiles,
-    sqlFiles,
-    packageJsonFiles,
-    babelConfigFiles,
-    totalFilesDiscovered,
-    truncated: droppedCodeFiles > 0,
-    droppedCodeFiles,
-    skippedFolders,
-    ignoredFolders: ignoredFolders.sort(compareLex5),
-    unreadableFolders: unreadableFolders.sort(compareLex5),
-    unreadableTsconfigs: unreadableTsconfigs.sort(compareLex5),
-    readableTsconfigDirs,
-    tsconfigOpenAttempts,
-    ignoredFiles,
-    skippedLinks,
-    otherTypeFiles
-  };
-}
 
 // ../packages/analyzer/dist/sdk-registry.js
 var EXTERNAL_SDK_REGISTRY = [
@@ -9920,10 +9436,1921 @@ function matchExternalSdk(specifier) {
   return null;
 }
 
+// ../packages/analyzer/dist/possible-leak.js
+var NotShown = class extends Error {
+};
+function notShown() {
+  throw new NotShown();
+}
+var KNOWN_GLOBALS = /* @__PURE__ */ new Set([
+  "Array",
+  "Boolean",
+  "Date",
+  "Error",
+  "Infinity",
+  "Intl",
+  "JSON",
+  "Map",
+  "Math",
+  "NaN",
+  "Number",
+  "Object",
+  "RegExp",
+  "Set",
+  "String",
+  "undefined"
+]);
+var RUNTIME_GLOBALS = /* @__PURE__ */ new Set([
+  "AbortController",
+  "AbortSignal",
+  "Blob",
+  "Headers",
+  "Promise",
+  "Request",
+  "Response",
+  "Symbol",
+  "TextDecoder",
+  "TextEncoder",
+  "URL",
+  "URLSearchParams",
+  "clearTimeout",
+  "console",
+  "document",
+  "fetch",
+  "navigator",
+  "process",
+  "setTimeout",
+  "window"
+]);
+var OBJECT_METHODS_AT_LOAD = /* @__PURE__ */ new Set([
+  "assign",
+  "entries",
+  "keys",
+  "values"
+]);
+var ARRAY_METHODS_AT_LOAD = /* @__PURE__ */ new Set(["filter", "map", "reduce"]);
+var SCHEMA_PACKAGE = "zod";
+var TYPE_KEYS = /* @__PURE__ */ new Set([
+  "typeAnnotation",
+  "returnType",
+  "typeParameters",
+  "typeArguments",
+  "superTypeArguments",
+  "superTypeParameters",
+  "implements"
+]);
+var TYPE_ONLY_NODES = /* @__PURE__ */ new Set([
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSDeclareFunction",
+  "TSIndexSignature"
+]);
+var TS_WRAPPERS = /* @__PURE__ */ new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+  "ChainExpression"
+]);
+function unwrap(node) {
+  let current = node;
+  while (current && TS_WRAPPERS.has(current.type ?? "")) {
+    current = current.expression;
+  }
+  return current;
+}
+function nameOf(node) {
+  const n = node;
+  if (n?.type === "Identifier")
+    return n.name;
+  if (n?.type === "Literal" && typeof n.value === "string")
+    return n.value;
+  return void 0;
+}
+function isTypeOnlyNode(node) {
+  return TYPE_ONLY_NODES.has(node.type ?? "") || node.declare === true;
+}
+function patternNames(pattern, names) {
+  const node = pattern;
+  if (!node)
+    return;
+  switch (node.type) {
+    case "Identifier":
+      names.push(node.name);
+      return;
+    case "ObjectPattern":
+      for (const prop of node.properties ?? []) {
+        patternNames(prop.type === "RestElement" ? prop.argument : prop.value, names);
+      }
+      return;
+    case "ArrayPattern":
+      for (const element of node.elements ?? [])
+        patternNames(element, names);
+      return;
+    case "RestElement":
+      patternNames(node.argument, names);
+      return;
+    case "AssignmentPattern":
+      patternNames(node.left, names);
+      return;
+    case "TSParameterProperty":
+      patternNames(node.parameter, names);
+      return;
+  }
+}
+function varNames(node, names) {
+  const n = node;
+  if (!n || typeof n !== "object")
+    return;
+  if (Array.isArray(n)) {
+    for (const child of n)
+      varNames(child, names);
+    return;
+  }
+  const type = n.type ?? "";
+  if (type === "FunctionDeclaration" || type === "FunctionExpression" || type === "ArrowFunctionExpression" || type === "ClassDeclaration" || type === "ClassExpression")
+    return;
+  if (type === "VariableDeclaration" && n.kind === "var") {
+    for (const d of n.declarations ?? [])
+      patternNames(d.id, names);
+  }
+  for (const key of Object.keys(n)) {
+    if (key === "type" || TYPE_KEYS.has(key))
+      continue;
+    const value = n[key];
+    if (value && typeof value === "object")
+      varNames(value, names);
+  }
+}
+function lexicalNames(statements, names) {
+  for (const statement of statements ?? []) {
+    const s = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration" ? statement.declaration : statement;
+    if (!s || isTypeOnlyNode(s))
+      continue;
+    if (s.type === "VariableDeclaration" && s.kind !== "var") {
+      for (const d of s.declarations ?? [])
+        patternNames(d.id, names);
+    } else if ((s.type === "ClassDeclaration" || s.type === "FunctionDeclaration" || s.type === "TSEnumDeclaration" || s.type === "TSModuleDeclaration") && nameOf(s.id)) {
+      names.push(nameOf(s.id));
+    }
+  }
+}
+var Scope = class {
+  parent;
+  names;
+  constructor(names, parent) {
+    this.parent = parent;
+    this.names = new Set(names);
+  }
+  /** "local" when an inner scope declares the name, "top" for the file's own scope, "free" otherwise. */
+  find(name) {
+    let scope = this;
+    while (scope) {
+      if (scope.names.has(name))
+        return scope.parent ? "local" : "top";
+      scope = scope.parent;
+    }
+    return "free";
+  }
+};
+function collectReads(root, scope, reads) {
+  const visit = (node, current) => {
+    if (!node || typeof node !== "object")
+      return;
+    if (Array.isArray(node)) {
+      for (const child of node)
+        visit(child, current);
+      return;
+    }
+    const n = node;
+    const type = n.type ?? "";
+    if (isTypeOnlyNode(n))
+      return;
+    switch (type) {
+      case "ImportExpression":
+      case "MetaProperty":
+      case "WithStatement":
+        notShown();
+        break;
+      case "Identifier": {
+        const name = n.name;
+        const found = current.find(name);
+        if (found === "top")
+          reads.top.add(name);
+        else if (found === "free")
+          reads.free.add(name);
+        return;
+      }
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSTypeAssertion":
+      case "TSNonNullExpression":
+      case "TSInstantiationExpression":
+        visit(n.expression, current);
+        return;
+      case "MemberExpression":
+        visit(n.object, current);
+        if (n.computed === true)
+          visit(n.property, current);
+        return;
+      case "Property":
+      case "PropertyDefinition":
+      case "MethodDefinition":
+      case "AccessorProperty":
+      case "TSAbstractPropertyDefinition":
+      case "TSAbstractMethodDefinition":
+      case "TSAbstractAccessorProperty":
+        if (n.computed === true)
+          visit(n.key, current);
+        visit(n.decorators, current);
+        visit(n.value, current);
+        return;
+      case "LabeledStatement":
+        visit(n.body, current);
+        return;
+      case "BreakStatement":
+      case "ContinueStatement":
+        return;
+      case "VariableDeclarator":
+        visitPattern(n.id, current);
+        visit(n.init, current);
+        return;
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression": {
+        const names = [];
+        if (type === "FunctionExpression" && nameOf(n.id))
+          names.push(nameOf(n.id));
+        if (type !== "ArrowFunctionExpression")
+          names.push("arguments");
+        for (const param of n.params ?? [])
+          patternNames(param, names);
+        const body = n.body;
+        if (body?.type === "BlockStatement") {
+          varNames(body.body, names);
+          lexicalNames(body.body, names);
+        }
+        const inner = new Scope(names, current);
+        for (const param of n.params ?? [])
+          visitPattern(param, inner);
+        if (body?.type === "BlockStatement")
+          visit(body.body, inner);
+        else
+          visit(body, inner);
+        return;
+      }
+      case "ClassDeclaration":
+      case "ClassExpression": {
+        visit(n.decorators, current);
+        visit(n.superClass, current);
+        const inner = type === "ClassExpression" && nameOf(n.id) ? new Scope([nameOf(n.id)], current) : current;
+        visit(n.body, inner);
+        return;
+      }
+      case "BlockStatement":
+      case "StaticBlock": {
+        const names = [];
+        lexicalNames(n.body, names);
+        visit(n.body, new Scope(names, current));
+        return;
+      }
+      case "SwitchStatement": {
+        visit(n.discriminant, current);
+        const names = [];
+        for (const c of n.cases ?? [])
+          lexicalNames(c.consequent, names);
+        const inner = new Scope(names, current);
+        for (const c of n.cases ?? []) {
+          visit(c.test, inner);
+          visit(c.consequent, inner);
+        }
+        return;
+      }
+      case "ForStatement":
+      case "ForInStatement":
+      case "ForOfStatement": {
+        const names = [];
+        const head = type === "ForStatement" ? n.init : n.left;
+        if (head?.type === "VariableDeclaration" && head.kind !== "var") {
+          for (const d of head.declarations ?? [])
+            patternNames(d.id, names);
+        }
+        const inner = new Scope(names, current);
+        for (const key of ["init", "test", "update", "left", "right", "body"])
+          visit(n[key], inner);
+        return;
+      }
+      case "CatchClause": {
+        const names = [];
+        patternNames(n.param, names);
+        const inner = new Scope(names, current);
+        visitPattern(n.param, inner);
+        visit(n.body, inner);
+        return;
+      }
+      case "JSXIdentifier": {
+        const name = n.name;
+        if (/^[A-Z]/.test(name)) {
+          const found = current.find(name);
+          if (found === "top")
+            reads.top.add(name);
+          else if (found === "free")
+            reads.free.add(name);
+        }
+        return;
+      }
+      case "JSXMemberExpression":
+        visit(n.object, current);
+        return;
+      case "JSXAttribute":
+        visit(n.value, current);
+        return;
+      case "JSXClosingElement":
+      case "JSXNamespacedName":
+        return;
+    }
+    for (const key of Object.keys(n)) {
+      if (key === "type" || key === "start" || key === "end" || key === "range" || key === "loc")
+        continue;
+      if (TYPE_KEYS.has(key))
+        continue;
+      visit(n[key], current);
+    }
+  };
+  const visitPattern = (pattern, current) => {
+    const node = pattern;
+    if (!node)
+      return;
+    switch (node.type) {
+      case "ObjectPattern":
+        for (const prop of node.properties ?? []) {
+          if (prop.type === "RestElement")
+            visitPattern(prop.argument, current);
+          else {
+            if (prop.computed === true)
+              visit(prop.key, current);
+            visitPattern(prop.value, current);
+          }
+        }
+        return;
+      case "ArrayPattern":
+        for (const element of node.elements ?? [])
+          visitPattern(element, current);
+        return;
+      case "RestElement":
+        visitPattern(node.argument, current);
+        return;
+      case "AssignmentPattern":
+        visitPattern(node.left, current);
+        visit(node.right, current);
+        return;
+      case "TSParameterProperty":
+        visit(node.decorators, current);
+        visitPattern(node.parameter, current);
+        return;
+      default:
+        visit(node.decorators, current);
+    }
+  };
+  visit(root, scope);
+}
+var JAVASCRIPT_FILE_RE2 = /\.[cm]?js$/i;
+function parse2(filePath, sourceText) {
+  const parsed = parseSync2(filePath, sourceText, {
+    sourceType: "module",
+    ...JAVASCRIPT_FILE_RE2.test(filePath) ? { lang: "jsx" } : {}
+  });
+  if (parsed.errors.length > 0)
+    return void 0;
+  return parsed.program.body;
+}
+function joinKinds(kinds) {
+  if (kinds.every((k) => k === "data"))
+    return "data";
+  if (kinds.every((k) => k === "data" || k === "schema" || k === "values"))
+    return "values";
+  return "inert";
+}
+var LeakProof = class {
+  inputs;
+  files = /* @__PURE__ */ new Map();
+  packageJsons = /* @__PURE__ */ new Map();
+  configStrings;
+  configPatterns = [];
+  kinds = /* @__PURE__ */ new Map();
+  checking = /* @__PURE__ */ new Set();
+  failed = /* @__PURE__ */ new Set();
+  constructor(inputs) {
+    this.inputs = inputs;
+  }
+  async load(filePath) {
+    if (this.files.has(filePath))
+      return this.files.get(filePath) ?? null;
+    const mod = this.inputs.modules.get(filePath);
+    const sourceText = mod && mod.parseErrors === void 0 ? await this.inputs.readSource(filePath) : void 0;
+    const body = sourceText === void 0 ? void 0 : parse2(filePath, sourceText);
+    let file = null;
+    if (body) {
+      try {
+        file = this.describe(filePath, body);
+      } catch (err) {
+        if (!(err instanceof NotShown))
+          throw err;
+      }
+    }
+    this.files.set(filePath, file);
+    return file;
+  }
+  describe(filePath, body) {
+    const top = /* @__PURE__ */ new Map();
+    const exports = /* @__PURE__ */ new Map();
+    const stars = [];
+    const loads = [];
+    const units = [];
+    const declare = (name, unit) => {
+      const existing = top.get(name);
+      if (existing?.kind === "import")
+        notShown();
+      if (existing?.kind === "declared")
+        existing.units.push(unit);
+      else
+        top.set(name, { kind: "declared", units: [unit] });
+    };
+    const addLoad = (specifier) => {
+      loads.push({ specifier, resolved: this.inputs.moduleResolver.resolve(filePath, specifier) });
+    };
+    const declareStatement = (s) => {
+      if (isTypeOnlyNode(s))
+        return [];
+      switch (s.type) {
+        case "FunctionDeclaration":
+        case "ClassDeclaration":
+        case "TSEnumDeclaration":
+        case "TSModuleDeclaration": {
+          const name = nameOf(s.id);
+          if (name)
+            declare(name, s);
+          units.push([s, s]);
+          return name ? [name] : [];
+        }
+        case "VariableDeclaration": {
+          const names = [];
+          for (const d of s.declarations ?? []) {
+            const bound = [];
+            patternNames(d.id, bound);
+            for (const name of bound)
+              declare(name, d);
+            units.push([d, s]);
+            names.push(...bound);
+          }
+          return names;
+        }
+        default:
+          units.push([s, s]);
+          return [];
+      }
+    };
+    for (const s of body) {
+      switch (s.type) {
+        case "ImportDeclaration": {
+          const specifier = s.source.value;
+          const typeOnly = s.importKind === "type";
+          if (!typeOnly)
+            addLoad(specifier);
+          for (const spec of s.specifiers ?? []) {
+            const local = nameOf(spec.local);
+            if (top.has(local))
+              notShown();
+            top.set(local, {
+              kind: "import",
+              specifier,
+              imported: spec.type === "ImportNamespaceSpecifier" ? "*" : spec.type === "ImportDefaultSpecifier" ? "default" : nameOf(spec.imported),
+              typeOnly: typeOnly || spec.importKind === "type"
+            });
+          }
+          if ((s.specifiers ?? []).length === 0)
+            units.push([s, s]);
+          continue;
+        }
+        case "ExportAllDeclaration": {
+          if (s.exportKind === "type")
+            continue;
+          const specifier = s.source.value;
+          addLoad(specifier);
+          const alias = nameOf(s.exported);
+          if (alias)
+            exports.set(alias, { specifier, imported: "*" });
+          else
+            stars.push(specifier);
+          continue;
+        }
+        case "ExportNamedDeclaration": {
+          if (s.exportKind === "type")
+            continue;
+          const source = s.source?.value;
+          if (source !== void 0)
+            addLoad(source);
+          if (s.declaration) {
+            for (const name of declareStatement(s.declaration)) {
+              exports.set(name, { local: name });
+            }
+          }
+          for (const spec of s.specifiers ?? []) {
+            if (spec.exportKind === "type")
+              continue;
+            const exported = nameOf(spec.exported);
+            const local = nameOf(spec.local);
+            exports.set(exported, source !== void 0 ? { specifier: source, imported: local } : { local });
+          }
+          continue;
+        }
+        case "ExportDefaultDeclaration": {
+          const d = s.declaration;
+          if (isTypeOnlyNode(d))
+            continue;
+          if ((d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") && nameOf(d.id)) {
+            declareStatement(d);
+            exports.set("default", { local: nameOf(d.id) });
+          } else {
+            declare("*default*", s);
+            units.push([s, s]);
+            exports.set("default", { local: "*default*" });
+          }
+          continue;
+        }
+        default:
+          declareStatement(s);
+      }
+    }
+    const scope = new Scope(top.keys());
+    const unitReads = /* @__PURE__ */ new Map();
+    const free = /* @__PURE__ */ new Set();
+    for (const [unit] of units) {
+      const reads = { top: /* @__PURE__ */ new Set(), free: /* @__PURE__ */ new Set() };
+      collectReads(unit.type === "ExportDefaultDeclaration" ? unit.declaration : unit, scope, reads);
+      unitReads.set(unit, reads);
+      for (const name of reads.free)
+        free.add(name);
+    }
+    return { filePath, body, top, exports, stars, loads, unitReads, free };
+  }
+  // ---------------------------------------------------------------- which file a name comes from
+  /** A file this proof read; any other path, or none, cannot be followed. */
+  file(filePath) {
+    const file = filePath === void 0 ? void 0 : this.files.get(filePath);
+    if (!file)
+      notShown();
+    return file;
+  }
+  /** The local file a module name of the file leads to, or undefined for a package or no file. */
+  targetOf(file, specifier) {
+    const resolved = file.loads.find((r) => r.specifier === specifier)?.resolved;
+    return resolved?.kind === "internal" ? resolved.filePath : void 0;
+  }
+  /** The file and top-level name that an exported name of the file stands for. */
+  follow(filePath, name, seen = /* @__PURE__ */ new Set()) {
+    const key = `${filePath ?? ""}\0${name}`;
+    if (seen.has(key))
+      notShown();
+    seen.add(key);
+    const file = this.file(filePath);
+    const entry = file.exports.get(name);
+    if (entry && "local" in entry)
+      return { file, local: entry.local };
+    if (entry)
+      return this.follow(this.targetOf(file, entry.specifier), entry.imported, seen);
+    if (name === "default")
+      notShown();
+    const providers = file.stars.map((specifier) => this.targetOf(file, specifier)).filter((target) => this.provides(target, name, /* @__PURE__ */ new Set()));
+    if (providers.length !== 1)
+      notShown();
+    return this.follow(providers[0], name, seen);
+  }
+  provides(filePath, name, seen) {
+    const file = this.file(filePath);
+    if (seen.has(file.filePath))
+      return false;
+    seen.add(file.filePath);
+    if (file.exports.has(name))
+      return true;
+    return file.stars.some((specifier) => this.provides(this.targetOf(file, specifier), name, seen));
+  }
+  /**
+   * Follows every name reached from the given exports through the files the analyzer read, and
+   * throws when any of them reaches a name imported from a package, a whole-module namespace, or
+   * a free name that is not a known built-in.
+   */
+  reach(start) {
+    const queue = [...start];
+    const seen = /* @__PURE__ */ new Set();
+    while (queue.length > 0) {
+      const item = queue.pop();
+      if (!item)
+        continue;
+      const { file, local } = item;
+      const key = `${file.filePath}\0${local}`;
+      if (seen.has(key))
+        continue;
+      seen.add(key);
+      const binding = file.top.get(local);
+      if (!binding)
+        notShown();
+      if (binding.kind === "import") {
+        if (binding.typeOnly)
+          continue;
+        queue.push(this.follow(this.targetOf(file, binding.specifier), binding.imported));
+        continue;
+      }
+      for (const unit of binding.units) {
+        const reads = file.unitReads.get(unit);
+        for (const name of reads.free)
+          if (!KNOWN_GLOBALS.has(name))
+            notShown();
+        for (const name of reads.top)
+          queue.push({ file, local: name });
+      }
+    }
+  }
+  // ---------------------------------------------------------------- what loads with the import
+  /** Reads every local file that loads with the entry files, checking each module name it uses. */
+  async loadAll(entries, clientFile) {
+    const loaded = /* @__PURE__ */ new Map();
+    const queue = [...entries];
+    while (queue.length > 0) {
+      const filePath = queue.pop();
+      if (loaded.has(filePath))
+        continue;
+      const file = await this.load(filePath);
+      if (!file)
+        notShown();
+      loaded.set(filePath, file);
+      for (const ref of file.loads) {
+        await this.checkModuleName(filePath, ref, clientFile);
+        if (ref.resolved.kind === "internal")
+          queue.push(ref.resolved.filePath);
+      }
+    }
+    return [...loaded.values()];
+  }
+  async packageJson(relPath) {
+    if (this.packageJsons.has(relPath))
+      return this.packageJsons.get(relPath) ?? null;
+    let parsed = null;
+    if (this.inputs.packageJsonFiles.includes(relPath)) {
+      const text = await this.inputs.readSource(relPath);
+      try {
+        const value = text === void 0 ? null : JSON.parse(text);
+        parsed = value && typeof value === "object" ? value : null;
+      } catch {
+        parsed = null;
+      }
+    }
+    this.packageJsons.set(relPath, parsed);
+    return parsed;
+  }
+  async loadConfigNames() {
+    if (this.configStrings)
+      return;
+    this.configStrings = /* @__PURE__ */ new Set();
+    for (const [filePath, mod] of this.inputs.modules) {
+      if (!mod.hasNextConfig)
+        continue;
+      const sourceText = await this.inputs.readSource(filePath);
+      const body = sourceText === void 0 ? void 0 : parse2(filePath, sourceText);
+      if (!body) {
+        this.configPatterns.push(/(?:)/);
+        continue;
+      }
+      const stack = [body];
+      while (stack.length > 0) {
+        const node = stack.pop();
+        if (!node || typeof node !== "object")
+          continue;
+        if (Array.isArray(node)) {
+          stack.push(...node);
+          continue;
+        }
+        if (node.type === "Literal") {
+          if (typeof node.value === "string")
+            this.configStrings.add(node.value);
+          const regex = node.regex;
+          if (regex) {
+            try {
+              this.configPatterns.push(new RegExp(regex.pattern, regex.flags.replace(/[gy]/g, "")));
+            } catch {
+              this.configPatterns.push(/(?:)/);
+            }
+          }
+        } else if (node.type === "TemplateElement") {
+          const value = node.value;
+          this.configStrings.add(value.cooked ?? value.raw);
+        }
+        for (const key of Object.keys(node)) {
+          const value = node[key];
+          if (value && typeof value === "object")
+            stack.push(value);
+        }
+      }
+    }
+  }
+  /**
+   * A module name is followed only when the source shows which file every build loads for it:
+   * a relative path to a file the analyzer read; a tsconfig path set by the same tsconfig.json as
+   * the client file's; a workspace package whose package.json names that same file; or a package
+   * that a package.json above the file depends on. No Next.js config of the repository may name it,
+   * so no alias or replacement in a build config applies to it.
+   */
+  async checkModuleName(fromFile, ref, clientFile) {
+    const { specifier, resolved } = ref;
+    await this.loadConfigNames();
+    const packageName = extractPackageName(specifier);
+    const named = [
+      specifier,
+      `${specifier}$`,
+      ...packageName ? [packageName, `${packageName}$`] : []
+    ];
+    if (named.some((name) => this.configStrings?.has(name)))
+      notShown();
+    if (this.configPatterns.some((pattern) => pattern.test(specifier)))
+      notShown();
+    if (resolved.kind === "internal") {
+      if (specifier.startsWith("./") || specifier.startsWith("../"))
+        return;
+      const packageDir = packageName ? this.inputs.moduleResolver.workspacePackageDir(packageName) : void 0;
+      if (packageName && packageDir !== void 0) {
+        const files = await this.packageEntryFiles(packageDir, specifier.slice(packageName.length));
+        if (!files.includes(resolved.filePath))
+          notShown();
+        return;
+      }
+      const resolver = this.inputs.moduleResolver;
+      const tsconfig = resolver.nearestTsconfig(fromFile);
+      if (tsconfig === void 0 || tsconfig !== resolver.nearestTsconfig(clientFile))
+        notShown();
+      return;
+    }
+    if (resolved.kind !== "external" || resolved.inRepository || !packageName)
+      notShown();
+    let dir = path3.posix.dirname(fromFile);
+    for (; ; ) {
+      const pkg = await this.packageJson(dir === "." ? "package.json" : `${dir}/package.json`);
+      for (const field of [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies"
+      ]) {
+        const deps = pkg?.[field];
+        if (deps && typeof deps === "object" && packageName in deps)
+          return;
+      }
+      if (dir === ".")
+        notShown();
+      dir = path3.posix.dirname(dir);
+    }
+  }
+  /** The files that a workspace package name and subpath lead to, from the package's package.json. */
+  async packageEntryFiles(packageDir, subpathWithSlash) {
+    const pkg = await this.packageJson(packageDir ? `${packageDir}/package.json` : "package.json");
+    if (!pkg)
+      notShown();
+    const join = (target) => path3.posix.join(packageDir, target);
+    const subpath = subpathWithSlash.replace(/^\//, "");
+    if (pkg.exports !== void 0) {
+      const exportsField = pkg.exports;
+      const key = subpath ? `./${subpath}` : ".";
+      let target;
+      if (typeof exportsField === "string")
+        target = key === "." ? exportsField : void 0;
+      else if (exportsField && typeof exportsField === "object") {
+        const map = exportsField;
+        if (Object.keys(map).some((k) => !k.startsWith(".")))
+          notShown();
+        target = map[key];
+        if (target === void 0) {
+          for (const [pattern, value] of Object.entries(map)) {
+            const star = pattern.indexOf("*");
+            if (star < 0 || pattern.indexOf("*", star + 1) >= 0 || typeof value !== "string")
+              continue;
+            const before = pattern.slice(0, star);
+            const after = pattern.slice(star + 1);
+            if (key.length >= before.length + after.length && key.startsWith(before) && key.endsWith(after)) {
+              if (target !== void 0)
+                notShown();
+              target = value.replaceAll("*", key.slice(before.length, key.length - after.length));
+            }
+          }
+        }
+      }
+      if (typeof target !== "string" || !target.startsWith("./"))
+        notShown();
+      return [join(target)];
+    }
+    if (pkg.browser !== void 0)
+      notShown();
+    const entry = subpath || (typeof pkg.module === "string" ? pkg.module : typeof pkg.main === "string" ? pkg.main : "index");
+    const base = join(entry);
+    const candidates = [
+      base,
+      ...[".tsx", ".ts", ".jsx", ".js", ".mjs", ".mts", ".cjs", ".cts"].flatMap((ext) => [
+        base + ext,
+        `${base}/index${ext}`
+      ])
+    ];
+    const existing = candidates.filter((candidate) => this.inputs.modules.has(candidate));
+    if (existing.length !== 1)
+      notShown();
+    return existing;
+  }
+  /**
+   * Checks that the file runs nothing when it loads outside a closed list of forms that create no
+   * client: imports; function declarations; an empty class that extends Error; constants holding
+   * literals, functions, arrays and objects of those; zod schemas built from such values; and the
+   * Object and array methods listed above on plain data. Returns the kind of each top-level name.
+   */
+  checkLoad(filePath) {
+    const done = this.kinds.get(filePath);
+    if (done)
+      return done;
+    if (this.checking.has(filePath) || this.failed.has(filePath))
+      notShown();
+    this.checking.add(filePath);
+    try {
+      const kinds = this.checkLoadOnce(filePath);
+      this.kinds.set(filePath, kinds);
+      return kinds;
+    } catch (err) {
+      this.failed.add(filePath);
+      throw err;
+    } finally {
+      this.checking.delete(filePath);
+    }
+  }
+  checkLoadOnce(filePath) {
+    const file = this.file(filePath);
+    const kinds = /* @__PURE__ */ new Map();
+    for (const name of file.free)
+      if (!KNOWN_GLOBALS.has(name) && !RUNTIME_GLOBALS.has(name))
+        notShown();
+    for (const [name, binding] of file.top) {
+      if (binding.kind === "declared" && binding.units.every((u) => u.type === "FunctionDeclaration"))
+        kinds.set(name, "inert");
+    }
+    const importedKind = (binding) => {
+      const target = this.targetOf(file, binding.specifier);
+      if (target === void 0) {
+        const zod = binding.specifier === SCHEMA_PACKAGE && (binding.imported === "*" || binding.imported === "z");
+        return zod ? "schemaLibrary" : "inert";
+      }
+      if (binding.imported === "*")
+        return "inert";
+      const { file: origin, local } = this.follow(target, binding.imported);
+      const kind = this.checkLoad(origin.filePath).get(local);
+      if (kind === void 0)
+        notShown();
+      return kind;
+    };
+    const lookup = (name) => {
+      const binding = file.top.get(name);
+      if (binding?.kind === "import" && !binding.typeOnly)
+        return importedKind(binding);
+      if (binding) {
+        const kind = kinds.get(name);
+        if (kind === void 0)
+          notShown();
+        return kind;
+      }
+      if (name === "undefined" || name === "NaN" || name === "Infinity")
+        return "data";
+      if (name === "Object")
+        return "objectMethods";
+      notShown();
+    };
+    const evaluator = new LoadEvaluator(lookup);
+    for (const s of file.body) {
+      const statement = s.type === "ExportNamedDeclaration" && s.declaration ? s.declaration : s;
+      switch (statement.type) {
+        case "ImportDeclaration":
+          if ((statement.specifiers ?? []).length === 0 && statement.importKind !== "type")
+            notShown();
+          continue;
+        case "ExportNamedDeclaration":
+        case "ExportAllDeclaration":
+        case "EmptyStatement":
+          continue;
+        case "FunctionDeclaration":
+          continue;
+        case "ClassDeclaration":
+          if (isTypeOnlyNode(statement))
+            continue;
+          checkErrorClass(statement);
+          kinds.set(nameOf(statement.id), "inert");
+          continue;
+        case "VariableDeclaration":
+          if (isTypeOnlyNode(statement))
+            continue;
+          for (const d of statement.declarations ?? []) {
+            const id = d.id;
+            if (id.type !== "Identifier")
+              notShown();
+            kinds.set(id.name, d.init ? evaluator.kind(d.init, void 0) : "data");
+          }
+          continue;
+        case "ExportDefaultDeclaration": {
+          const d = statement.declaration;
+          if (isTypeOnlyNode(d) || d.type === "FunctionDeclaration")
+            continue;
+          if (d.type === "ClassDeclaration") {
+            checkErrorClass(d);
+            kinds.set(nameOf(d.id) ?? "*default*", "inert");
+            continue;
+          }
+          kinds.set("*default*", evaluator.kind(d, void 0));
+          continue;
+        }
+        default:
+          if (isTypeOnlyNode(statement))
+            continue;
+          notShown();
+      }
+    }
+    return kinds;
+  }
+};
+function checkErrorClass(node) {
+  if ((node.decorators ?? []).length > 0)
+    notShown();
+  if (node.body.body.length > 0)
+    notShown();
+  const superClass = node.superClass;
+  if (superClass && !(superClass.type === "Identifier" && superClass.name === "Error"))
+    notShown();
+}
+var LoadEvaluator = class {
+  lookupTop;
+  constructor(lookupTop) {
+    this.lookupTop = lookupTop;
+  }
+  lookup(name, scope) {
+    for (let s = scope; s; s = s.parent) {
+      const kind = s.names.get(name);
+      if (kind !== void 0)
+        return kind;
+    }
+    return this.lookupTop(name);
+  }
+  kind(node, scope) {
+    const n = unwrap(node);
+    if (!n)
+      notShown();
+    switch (n.type) {
+      case "Literal":
+        return "data";
+      case "TemplateLiteral":
+        if ((n.expressions ?? []).length > 0)
+          notShown();
+        return "data";
+      case "Identifier":
+        return this.lookup(n.name, scope);
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        return "inert";
+      case "ArrayExpression": {
+        const kinds = [];
+        for (const element of n.elements ?? []) {
+          if (!element)
+            continue;
+          if (element.type === "SpreadElement") {
+            if (this.kind(element.argument, scope) !== "data")
+              notShown();
+            continue;
+          }
+          kinds.push(this.kind(element, scope));
+        }
+        return joinKinds(kinds);
+      }
+      case "ObjectExpression": {
+        const kinds = [];
+        for (const prop of n.properties ?? []) {
+          if (prop.type !== "Property" || prop.kind !== "init")
+            notShown();
+          if (prop.computed === true && this.kind(prop.key, scope) !== "data")
+            notShown();
+          kinds.push(this.kind(prop.value, scope));
+        }
+        return joinKinds(kinds);
+      }
+      case "UnaryExpression":
+        if (!["!", "-", "+", "~"].includes(n.operator))
+          notShown();
+        if (this.kind(n.argument, scope) !== "data")
+          notShown();
+        return "data";
+      case "BinaryExpression":
+      case "LogicalExpression":
+        if (this.kind(n.left, scope) !== "data" || this.kind(n.right, scope) !== "data")
+          notShown();
+        return "data";
+      case "ConditionalExpression":
+        this.kind(n.test, scope);
+        return joinKinds([this.kind(n.consequent, scope), this.kind(n.alternate, scope)]);
+      case "MemberExpression": {
+        const object = this.kind(n.object, scope);
+        if (n.computed === true && this.kind(n.property, scope) !== "data")
+          notShown();
+        if (object === "data" || object === "values")
+          return object;
+        if (object === "schemaLibrary" && n.computed !== true)
+          return "schemaLibrary";
+        break;
+      }
+      case "CallExpression":
+        return this.call(n, scope);
+    }
+    notShown();
+  }
+  call(n, scope) {
+    const callee = unwrap(n.callee);
+    const args = n.arguments ?? [];
+    if (callee?.type !== "MemberExpression" || callee.computed === true)
+      notShown();
+    const method = nameOf(callee.property);
+    const object = this.kind(callee.object, scope);
+    if (object === "schemaLibrary" || object === "schema") {
+      for (const arg of args) {
+        const kind = this.kind(arg, scope);
+        if (kind !== "data" && kind !== "schema" && kind !== "values")
+          notShown();
+      }
+      return "schema";
+    }
+    if (object === "objectMethods" && OBJECT_METHODS_AT_LOAD.has(method)) {
+      for (const arg of args)
+        if (this.kind(arg, scope) !== "data")
+          notShown();
+      return "data";
+    }
+    if (object === "data" && ARRAY_METHODS_AT_LOAD.has(method)) {
+      for (const arg of args) {
+        const fn = unwrap(arg);
+        if (fn?.type === "ArrowFunctionExpression" || fn?.type === "FunctionExpression")
+          this.callback(fn, scope);
+        else if (this.kind(arg, scope) !== "data")
+          notShown();
+      }
+      return "data";
+    }
+    notShown();
+  }
+  /** A function that runs when the file loads: its parameters hold plain data and it returns plain data. */
+  callback(fn, parent) {
+    if (fn.async === true || fn.generator === true)
+      notShown();
+    const scope = { names: /* @__PURE__ */ new Map(), parent };
+    for (const param of fn.params ?? [])
+      this.bind(param, scope);
+    const body = fn.body;
+    if (body.type === "BlockStatement")
+      this.statements(body.body, scope);
+    else if (this.kind(body, scope) !== "data")
+      notShown();
+  }
+  bind(pattern, scope) {
+    switch (pattern.type) {
+      case "Identifier":
+        scope.names.set(pattern.name, "data");
+        return;
+      case "ArrayPattern":
+        for (const element of pattern.elements ?? [])
+          if (element)
+            this.bind(element, scope);
+        return;
+      case "ObjectPattern":
+        for (const prop of pattern.properties ?? []) {
+          if (prop.type === "RestElement")
+            this.bind(prop.argument, scope);
+          else {
+            if (prop.computed === true && this.kind(prop.key, scope) !== "data")
+              notShown();
+            this.bind(prop.value, scope);
+          }
+        }
+        return;
+      case "RestElement":
+        this.bind(pattern.argument, scope);
+        return;
+      case "AssignmentPattern":
+        if (this.kind(pattern.right, scope) !== "data")
+          notShown();
+        this.bind(pattern.left, scope);
+        return;
+    }
+  }
+  statements(list, parent) {
+    const scope = { names: /* @__PURE__ */ new Map(), parent };
+    for (const s of list) {
+      switch (s.type) {
+        case "VariableDeclaration":
+          if (s.kind === "var")
+            notShown();
+          for (const d of s.declarations ?? []) {
+            if (!d.init || this.kind(d.init, scope) !== "data")
+              notShown();
+            this.bind(d.id, scope);
+          }
+          continue;
+        case "ReturnStatement":
+          if (s.argument && this.kind(s.argument, scope) !== "data")
+            notShown();
+          continue;
+        case "IfStatement":
+          this.kind(s.test, scope);
+          for (const branch of [s.consequent, s.alternate]) {
+            if (!branch)
+              continue;
+            this.statements(branch.type === "BlockStatement" ? branch.body : [branch], scope);
+          }
+          continue;
+        case "ExpressionStatement":
+          this.kind(s.expression, scope);
+          continue;
+        case "BlockStatement":
+          this.statements(s.body, scope);
+          continue;
+      }
+      notShown();
+    }
+  }
+};
+async function clientImportsOf(proof, inputs, clientFile, target) {
+  const clientMod = inputs.modules.get(clientFile);
+  const text = clientMod ? await inputs.readSource(clientFile) : void 0;
+  const body = text === void 0 ? void 0 : parse2(clientFile, text);
+  if (!clientMod || !body)
+    notShown();
+  const loadsTarget = (entry) => {
+    const seen = /* @__PURE__ */ new Set();
+    const queue = [entry];
+    while (queue.length > 0) {
+      const file = queue.pop();
+      if (file === target)
+        return true;
+      if (seen.has(file))
+        continue;
+      seen.add(file);
+      const mod = inputs.modules.get(file);
+      if (!mod)
+        continue;
+      const specifiers = [
+        ...mod.imports.filter((imp) => !imp.isTypeOnly).map((imp) => imp.specifier),
+        ...mod.reExports.filter((re) => !re.isType).map((re) => re.specifier),
+        ...mod.starExports.filter((star) => !star.isType).map((star) => star.specifier),
+        ...mod.dynamicImports.map((dyn) => dyn.specifier)
+      ];
+      for (const specifier of specifiers) {
+        const resolved = inputs.moduleResolver.resolve(file, specifier);
+        if (resolved.kind === "internal")
+          queue.push(resolved.filePath);
+      }
+    }
+    return false;
+  };
+  const takesTarget = (specifier) => {
+    if (typeof specifier !== "string")
+      return true;
+    const resolved = inputs.moduleResolver.resolve(clientFile, specifier);
+    return resolved.kind === "internal" && loadsTarget(resolved.filePath);
+  };
+  const stack = [body];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object")
+      continue;
+    if (Array.isArray(node)) {
+      stack.push(...node);
+      continue;
+    }
+    if (node.type === "ImportExpression" && takesTarget(unwrap(node.source)?.value))
+      notShown();
+    if (node.type === "CallExpression" && unwrap(node.callee)?.type === "Identifier") {
+      const callee = unwrap(node.callee);
+      const [arg] = node.arguments ?? [];
+      if (callee.name === "require" && takesTarget(unwrap(arg)?.value))
+        notShown();
+    }
+    for (const key of Object.keys(node)) {
+      const value = node[key];
+      if (value && typeof value === "object")
+        stack.push(value);
+    }
+  }
+  const imports = [];
+  for (const s of body) {
+    const reExport = s.type === "ExportNamedDeclaration" && s.source || s.type === "ExportAllDeclaration";
+    if (s.type !== "ImportDeclaration" && !reExport)
+      continue;
+    if (s.importKind === "type" || s.exportKind === "type")
+      continue;
+    const specifier = s.source.value;
+    if (!takesTarget(specifier))
+      continue;
+    if (reExport)
+      notShown();
+    const entry = inputs.moduleResolver.resolve(clientFile, specifier).filePath;
+    const parsed = clientMod.imports.filter((imp) => imp.specifier === specifier);
+    const names = [];
+    for (const spec of s.specifiers ?? []) {
+      if (spec.importKind === "type")
+        continue;
+      const local = nameOf(spec.local);
+      if (spec.type === "ImportNamespaceSpecifier") {
+        if (parsed.some((imp) => imp.namespaceLocalName === local && imp.namespaceUsedOnlyAsType))
+          continue;
+      } else {
+        const binding = parsed.flatMap((imp) => imp.bindings).find((b) => b.localName === local);
+        if (binding?.isType || binding?.usedOnlyAsType)
+          continue;
+        if (spec.type === "ImportDefaultSpecifier") {
+          names.push("default");
+          continue;
+        }
+        if (spec.type === "ImportSpecifier") {
+          names.push(nameOf(spec.imported));
+          continue;
+        }
+      }
+      notShown();
+    }
+    imports.push({ specifier, entry, names });
+  }
+  return imports;
+}
+async function namesReachNoServerCall(inputs, clientFile, targetFile, proof = new LeakProof(inputs)) {
+  try {
+    const imports = await clientImportsOf(proof, inputs, clientFile, targetFile);
+    for (const imp of imports) {
+      await proof.checkModuleName(clientFile, {
+        specifier: imp.specifier,
+        resolved: inputs.moduleResolver.resolve(clientFile, imp.specifier)
+      }, clientFile);
+    }
+    const loaded = await proof.loadAll(imports.map((imp) => imp.entry), clientFile);
+    if (!loaded.some((file) => file.filePath === targetFile))
+      return false;
+    for (const file of loaded)
+      proof.checkLoad(file.filePath);
+    proof.reach(imports.flatMap((imp) => imp.names.map((name) => proof.follow(imp.entry, name))));
+    return true;
+  } catch (err) {
+    if (err instanceof NotShown)
+      return false;
+    throw err;
+  }
+}
+function memberPath2(node) {
+  if (!node)
+    return void 0;
+  if (node.type === "Identifier")
+    return node.name;
+  if (node.type !== "MemberExpression" || node.computed === true)
+    return void 0;
+  const object = memberPath2(unwrap(node.object));
+  const property = node.property;
+  return object && property.type === "Identifier" ? `${object}.${property.name}` : void 0;
+}
+function isImportMetaProperty(node, property) {
+  if (node?.type !== "MemberExpression" || node.computed === true)
+    return false;
+  const object = node.object;
+  return object.type === "MetaProperty" && object.meta.name === "import" && node.property.name === property;
+}
+function isOwnPathFromUrl(node) {
+  if (node?.type !== "CallExpression")
+    return false;
+  const callee = unwrap(node.callee);
+  const name = callee?.type === "Identifier" ? callee.name : callee?.type === "MemberExpression" && callee.computed !== true ? callee.property.name : void 0;
+  const [arg] = node.arguments ?? [];
+  return name === "fileURLToPath" && isImportMetaProperty(unwrap(arg), "url");
+}
+function addsLoaderForItself(body) {
+  let ownPathName = "global";
+  for (const statement of body) {
+    const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (declaration?.type !== "VariableDeclaration")
+      continue;
+    for (const declarator of declaration.declarations ?? []) {
+      if (declarator.id.name !== "__filename")
+        continue;
+      ownPathName = isOwnPathFromUrl(unwrap(declarator.init)) ? "local" : "other";
+    }
+  }
+  const isOwnPath = (value) => {
+    if (value?.type === "Identifier" && value.name === "__filename")
+      return ownPathName !== "other";
+    return isImportMetaProperty(value, "filename");
+  };
+  const stack = [body];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object")
+      continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const node = current;
+    if (node.type === "CallExpression") {
+      const callee = unwrap(node.callee);
+      const path11 = callee?.type === "MemberExpression" ? memberPath2(callee) : void 0;
+      if (path11 && /\.module\.rules\.(?:push|unshift)$/.test(path11)) {
+        for (const arg of node.arguments ?? []) {
+          const rule = unwrap(arg);
+          if (rule?.type !== "ObjectExpression")
+            continue;
+          const props = /* @__PURE__ */ new Map();
+          for (const prop of rule.properties ?? []) {
+            const key = nameOf(prop.key);
+            if (prop.type === "Property" && prop.computed !== true && key)
+              props.set(key, prop.value);
+          }
+          if (isOwnPath(unwrap(props.get("test"))) && (props.has("use") || props.has("loader")))
+            return true;
+        }
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === "type" || key === "start" || key === "end")
+        continue;
+      const value = node[key];
+      if (value && typeof value === "object")
+        stack.push(value);
+    }
+  }
+  return false;
+}
+function calledNames(body) {
+  const names = /* @__PURE__ */ new Set();
+  const stack = [body];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object")
+      continue;
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const node = current;
+    if (node.type === "CallExpression") {
+      const callee = unwrap(node.callee);
+      if (callee?.type === "Identifier")
+        names.add(callee.name);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === "type" || key === "start" || key === "end")
+        continue;
+      const value = node[key];
+      if (value && typeof value === "object")
+        stack.push(value);
+    }
+  }
+  return names;
+}
+async function markPossibleLeaks(nodes, edges, inputs) {
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  for (const [configPath, mod] of inputs.modules) {
+    if (!mod.hasNextConfig)
+      continue;
+    const configText = await inputs.readSource(configPath);
+    const configBody = configText === void 0 ? void 0 : parse2(configPath, configText);
+    if (!configBody)
+      continue;
+    const called = calledNames(configBody);
+    for (const imp of mod.imports) {
+      if (!imp.bindings.some((b) => !b.isType && called.has(b.localName)))
+        continue;
+      const resolved = inputs.moduleResolver.resolve(configPath, imp.specifier);
+      if (resolved.kind !== "internal")
+        continue;
+      const text = await inputs.readSource(resolved.filePath);
+      const body = text === void 0 ? void 0 : parse2(resolved.filePath, text);
+      const node = nodeById.get(`file:${resolved.filePath}`);
+      if (body && node && addsLoaderForItself(body))
+        node.buildConfigSetsLoader = true;
+    }
+  }
+  const graph = { schemaVersion: GRAPH_IR_SCHEMA_VERSION, nodes, edges };
+  const proof = new LeakProof(inputs);
+  const edgeById = new Map(edges.map((edge) => [edge.id, edge]));
+  for (const leak of detectClientToServerLeaks(graph)) {
+    if (leak.edgeKind !== "import" || leak.reason !== "server_module" || leak.targetTables.length > 0)
+      continue;
+    const edge = edgeById.get(`${leak.sourceNodeId}->${leak.targetNodeId}:import`);
+    const clientFile = nodeById.get(leak.sourceNodeId)?.filePath;
+    const targetFile = nodeById.get(leak.targetNodeId)?.filePath;
+    if (!edge || edge.typeOnly || !clientFile || !targetFile)
+      continue;
+    if (await namesReachNoServerCall(inputs, clientFile, targetFile, proof))
+      edge.namesReachNoServerCall = true;
+  }
+}
+
+// ../packages/analyzer/dist/redactor.js
+import { createHash, randomBytes } from "node:crypto";
+import path4 from "node:path";
+function sha256Hex(salt, namespace, value, length) {
+  return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, length);
+}
+function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) {
+  const salt = saltOverride ?? randomBytes(16).toString("hex");
+  const redactedNodes = ir.nodes.map((node) => {
+    const hashSymbol = (sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;
+    if (node.filePath) {
+      const ext = path4.extname(node.filePath);
+      const pathHash = sha256Hex(salt, "path", node.filePath, 16);
+      const redactedPath = `redacted/${pathHash}${ext}`;
+      const isFileNode = node.id.startsWith("file:");
+      const redactedId = isFileNode ? `file:${redactedPath}` : node.id;
+      nodeIdMap.set(node.id, redactedId);
+      const { summary: _omitSummary2, ...rest2 } = node;
+      return {
+        ...rest2,
+        id: redactedId,
+        label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
+        filePath: redactedPath,
+        exportedSymbols: node.exportedSymbols.map(hashSymbol)
+      };
+    }
+    nodeIdMap.set(node.id, node.id);
+    const { summary: _omitSummary, ...rest } = node;
+    return {
+      ...rest,
+      exportedSymbols: node.exportedSymbols.map(hashSymbol)
+    };
+  });
+  const edgeBuckets = /* @__PURE__ */ new Map();
+  for (const edge of ir.edges) {
+    const newSource = nodeIdMap.get(edge.source) ?? edge.source;
+    const newTarget = nodeIdMap.get(edge.target) ?? edge.target;
+    const newId = `${newSource}->${newTarget}:${edge.kind}`;
+    const newSymbols = edge.kind === "sdk_call" ? edge.symbols : edge.symbols.map((sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`);
+    const existing = edgeBuckets.get(newId);
+    if (existing) {
+      const merged = /* @__PURE__ */ new Set([...existing.symbols, ...newSymbols]);
+      existing.symbols = [...merged];
+      if (edge.line !== void 0 && (existing.line === void 0 || edge.line < existing.line)) {
+        existing.line = edge.line;
+      }
+      if (existing.namesReachNoServerCall && !edge.namesReachNoServerCall) {
+        const { namesReachNoServerCall: _notOnBoth, ...unmarked } = existing;
+        edgeBuckets.set(newId, unmarked);
+      }
+    } else {
+      edgeBuckets.set(newId, {
+        ...edge,
+        id: newId,
+        source: newSource,
+        target: newTarget,
+        symbols: newSymbols
+      });
+    }
+  }
+  const redactedDomains = ir.domains.map((domain) => {
+    const { summary: _omitSummary, ...rest } = domain;
+    return rest;
+  });
+  const nodes = redactedNodes;
+  const edges = [...edgeBuckets.values()];
+  return {
+    ...ir,
+    redacted: true,
+    domains: redactedDomains,
+    nodes,
+    edges,
+    stats: {
+      ...ir.stats,
+      totalNodes: nodes.length,
+      totalEdges: edges.length
+    }
+  };
+}
+
+// ../packages/analyzer/dist/resolver.js
+import { readFile as readFile2, realpath } from "node:fs/promises";
+import path6 from "node:path";
+
+// ../packages/analyzer/dist/scanner.js
+import { readFile, readdir } from "node:fs/promises";
+import path5 from "node:path";
+
+// ../packages/analyzer/dist/gitignore.js
+function trimTrailingSpaces(line) {
+  let end = line.length;
+  while (end > 0 && line[end - 1] === " ") {
+    let backslashes = 0;
+    for (let i = end - 2; i >= 0 && line[i] === "\\"; i--)
+      backslashes++;
+    if (backslashes % 2 === 1)
+      break;
+    end--;
+  }
+  return line.slice(0, end);
+}
+function escapeRegex(char) {
+  return /[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${char}` : char;
+}
+var NAMED_CLASSES = {
+  alnum: "A-Za-z0-9",
+  alpha: "A-Za-z",
+  blank: " \\t",
+  cntrl: "\\x00-\\x1f\\x7f",
+  digit: "0-9",
+  graph: "!-~",
+  lower: "a-z",
+  print: " -~",
+  punct: "!-\\/:-@\\[-`{-~",
+  space: " \\t\\n\\r\\f\\v",
+  upper: "A-Z",
+  xdigit: "0-9A-Fa-f"
+};
+function escapeClassChar(char) {
+  return /[\\\]\[^-]/.test(char) ? `\\${char}` : char;
+}
+function bracketToRegex(pattern, start) {
+  let i = start + 1;
+  const negated = pattern[i] === "!" || pattern[i] === "^";
+  if (negated)
+    i++;
+  let body = "";
+  let previous = null;
+  let first = true;
+  while (first || pattern[i] !== "]") {
+    first = false;
+    let char = pattern[i];
+    if (char === void 0)
+      return null;
+    if (char === "\\") {
+      i++;
+      char = pattern[i];
+      if (char === void 0)
+        return null;
+      body += escapeClassChar(char);
+      previous = char;
+    } else if (char === "-" && previous !== null && pattern[i + 1] !== void 0 && pattern[i + 1] !== "]") {
+      i++;
+      let high = pattern[i];
+      if (high === "\\") {
+        i++;
+        const escaped = pattern[i];
+        if (escaped === void 0)
+          return null;
+        high = escaped;
+      }
+      if (previous <= high)
+        body += `${escapeClassChar(previous)}-${escapeClassChar(high)}`;
+      previous = null;
+    } else if (char === "[" && pattern[i + 1] === ":") {
+      const close = pattern.indexOf("]", i + 2);
+      if (close === -1)
+        return null;
+      if (pattern[close - 1] !== ":" || close - 1 < i + 2) {
+        body += escapeClassChar("[");
+        previous = "[";
+      } else {
+        const named = NAMED_CLASSES[pattern.slice(i + 2, close - 1)];
+        if (named === void 0)
+          return null;
+        body += named;
+        i = close;
+        previous = null;
+      }
+    } else {
+      body += escapeClassChar(char);
+      previous = char;
+    }
+    i++;
+  }
+  const source = negated ? `[^/${body}]` : body === "" ? "(?!)" : `(?!/)[${body}]`;
+  return { source, end: i };
+}
+function patternToRegex(pattern) {
+  let out = "";
+  let i = 0;
+  while (i < pattern.length) {
+    const char = pattern[i];
+    if (char === "\\") {
+      const next = pattern[i + 1];
+      if (next === void 0)
+        return null;
+      out += escapeRegex(next);
+      i += 2;
+      continue;
+    }
+    if (char === "*") {
+      let end = i;
+      while (pattern[end] === "*")
+        end++;
+      const atStart = i === 0 || pattern[i - 1] === "/";
+      const atEnd = end === pattern.length || pattern[end] === "/";
+      if (end - i >= 2 && atStart && atEnd) {
+        if (end === pattern.length) {
+          out += ".*";
+          i = end;
+        } else {
+          out += "(?:.*/)?";
+          i = end + 1;
+        }
+        continue;
+      }
+      out += "[^/]*";
+      i = end;
+      continue;
+    }
+    if (char === "?") {
+      out += "[^/]";
+      i++;
+      continue;
+    }
+    if (char === "[") {
+      const bracket = bracketToRegex(pattern, i);
+      if (bracket === null)
+        return null;
+      out += bracket.source;
+      i = bracket.end + 1;
+      continue;
+    }
+    out += escapeRegex(char);
+    i++;
+  }
+  return out;
+}
+function parseGitignore(content, base) {
+  const rules = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    let line = trimTrailingSpaces(rawLine);
+    if (line === "" || line.startsWith("#"))
+      continue;
+    const negated = line.startsWith("!");
+    if (negated)
+      line = line.slice(1);
+    const directoryOnly = line.endsWith("/") && !line.endsWith("\\/");
+    if (directoryOnly)
+      line = line.slice(0, -1);
+    if (line === "")
+      continue;
+    const anchored = line.includes("/");
+    if (line.startsWith("/"))
+      line = line.slice(1);
+    const source = patternToRegex(line);
+    if (source === null)
+      continue;
+    let regex;
+    try {
+      regex = new RegExp(`^${source}$`);
+    } catch {
+      continue;
+    }
+    rules.push({ base, negated, directoryOnly, regex, anchored });
+  }
+  return rules;
+}
+function isIgnored(rules, relPath, isDirectory) {
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.directoryOnly && !isDirectory)
+      continue;
+    let subject;
+    if (rule.base === "") {
+      subject = relPath;
+    } else if (relPath.startsWith(`${rule.base}/`)) {
+      subject = relPath.slice(rule.base.length + 1);
+    } else {
+      continue;
+    }
+    if (!rule.anchored)
+      subject = subject.slice(subject.lastIndexOf("/") + 1);
+    if (rule.regex.test(subject))
+      ignored = !rule.negated;
+  }
+  return ignored;
+}
+
+// ../packages/analyzer/dist/scanner.js
+var TOP_LEVEL_IGNORED_DIRS = /* @__PURE__ */ new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".output",
+  "dist",
+  "build",
+  "out",
+  ".turbo",
+  "coverage",
+  ".vercel",
+  ".cache",
+  ".pnpm-store",
+  ".yarn",
+  "vendor",
+  "__pycache__",
+  ".venv"
+]);
+var ALWAYS_IGNORED_DIRS = /* @__PURE__ */ new Set([".git", "node_modules"]);
+var BABEL_CONFIG_FILES = [
+  ".babelrc",
+  ".babelrc.json",
+  ".babelrc.js",
+  ".babelrc.mjs",
+  ".babelrc.cjs",
+  "babel.config.js",
+  "babel.config.json",
+  "babel.config.mjs",
+  "babel.config.cjs"
+];
+var BABEL_CONFIG_NAMES = new Set(BABEL_CONFIG_FILES);
+var SETTINGS_FILE_NAMES = /* @__PURE__ */ new Set([".gitignore", "tsconfig.json"]);
+var CODE_EXTENSIONS = /* @__PURE__ */ new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"]);
+var UnreadableIgnoreFileError = class extends Error {
+  filePath;
+  constructor(filePath) {
+    super(`Cannot read ${filePath}. The ignore rules are unknown, so this run stopped and wrote no map.`);
+    this.name = "UnreadableIgnoreFileError";
+    this.filePath = filePath;
+  }
+};
+function isOpenError(err) {
+  const code = err?.code;
+  return code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR";
+}
+function compareLex5(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function toPosixPath(relPath) {
+  return relPath.split(path5.sep).join("/");
+}
+function isSupportedCodeFile(relPath) {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith(".d.ts") || lower.endsWith(".d.mts") || lower.endsWith(".d.cts")) {
+    return false;
+  }
+  const ext = path5.extname(lower);
+  return CODE_EXTENSIONS.has(ext);
+}
+function isIgnoredDirName(name, atTopLevel) {
+  return ALWAYS_IGNORED_DIRS.has(name) || atTopLevel && TOP_LEVEL_IGNORED_DIRS.has(name);
+}
+function mapInputKind(relPath) {
+  if (relPath.split("/").slice(0, -1).some((dir, index) => isIgnoredDirName(dir, index === 0)))
+    return void 0;
+  if (relPath.endsWith(".sql"))
+    return "sql";
+  if (relPath.endsWith(".prisma"))
+    return "prisma";
+  return isSupportedCodeFile(relPath) ? "code" : void 0;
+}
+async function scanRepositoryFiles(rootDir, maxFiles) {
+  if (maxFiles !== void 0 && (!Number.isSafeInteger(maxFiles) || maxFiles < 0)) {
+    throw new Error("maxFiles must be a non-negative whole number");
+  }
+  const resolvedRoot = path5.resolve(rootDir);
+  const codeFiles = [];
+  const prismaFiles = [];
+  const sqlFiles = [];
+  const packageJsonFiles = [];
+  const babelConfigFiles = [];
+  let skippedFolders = 0;
+  const ignoredFolders = [];
+  const unreadableFolders = [];
+  const unreadableTsconfigs = [];
+  const readableTsconfigDirs = [];
+  let tsconfigOpenAttempts = 0;
+  let ignoredFiles = 0;
+  let skippedLinks = 0;
+  let otherTypeFiles = 0;
+  async function readRules(currentDir, relDir) {
+    const relFile = relDir === "" ? ".gitignore" : `${relDir}/.gitignore`;
+    try {
+      const content = await readFile(path5.join(currentDir, ".gitignore"), "utf8");
+      return parseGitignore(content, relDir);
+    } catch (err) {
+      if (isOpenError(err))
+        throw new UnreadableIgnoreFileError(relFile);
+      throw err;
+    }
+  }
+  async function noteTsconfig(fullPath, rel, relDir) {
+    tsconfigOpenAttempts++;
+    try {
+      await readFile(fullPath);
+      readableTsconfigDirs.push(relDir === "" ? "." : relDir);
+    } catch (err) {
+      if (err.code === "ENOENT")
+        return;
+      if (isOpenError(err))
+        unreadableTsconfigs.push(rel);
+      else
+        throw err;
+    }
+  }
+  async function walk(currentDir, inheritedRules) {
+    const entries = await readdir(currentDir, { withFileTypes: true }).catch((err) => {
+      if (!isOpenError(err))
+        throw err;
+      const rel = toPosixPath(path5.relative(resolvedRoot, currentDir));
+      unreadableFolders.push(rel === "" ? "." : rel);
+      return void 0;
+    });
+    if (!entries)
+      return;
+    entries.sort((a, b) => compareLex5(a.name, b.name));
+    const relDir = toPosixPath(path5.relative(resolvedRoot, currentDir));
+    const hasGitignore = entries.some((e) => e.name === ".gitignore" && e.isFile());
+    const rules = hasGitignore ? [...inheritedRules, ...await readRules(currentDir, relDir)] : inheritedRules;
+    for (const entry of entries) {
+      const fullPath = path5.join(currentDir, entry.name);
+      const rel = toPosixPath(path5.relative(resolvedRoot, fullPath));
+      if (entry.isDirectory()) {
+        if (entry.name === ".git")
+          continue;
+        const fixedName = isIgnoredDirName(entry.name, relDir === "");
+        const ignoredByFile = isIgnored(rules, rel, true);
+        if (fixedName || ignoredByFile) {
+          skippedFolders++;
+          if (ignoredByFile)
+            ignoredFolders.push(rel);
+          continue;
+        }
+        await walk(fullPath, rules);
+        continue;
+      }
+      if (isIgnored(rules, rel, false)) {
+        ignoredFiles++;
+        continue;
+      }
+      if (entry.name === "tsconfig.json") {
+        await noteTsconfig(fullPath, rel, relDir);
+      }
+      if (entry.isSymbolicLink()) {
+        skippedLinks++;
+        continue;
+      }
+      if (!entry.isFile()) {
+        otherTypeFiles++;
+        continue;
+      }
+      const kind = mapInputKind(rel);
+      if (BABEL_CONFIG_NAMES.has(entry.name))
+        babelConfigFiles.push(rel);
+      if (entry.name === "package.json") {
+        packageJsonFiles.push(rel);
+      } else if (kind === "prisma") {
+        prismaFiles.push(rel);
+      } else if (kind === "sql") {
+        sqlFiles.push(rel);
+      } else if (kind === "code") {
+        codeFiles.push(rel);
+      } else if (!SETTINGS_FILE_NAMES.has(entry.name)) {
+        otherTypeFiles++;
+      }
+    }
+  }
+  await walk(resolvedRoot, []);
+  codeFiles.sort(compareLex5);
+  prismaFiles.sort(compareLex5);
+  sqlFiles.sort(compareLex5);
+  packageJsonFiles.sort(compareLex5);
+  babelConfigFiles.sort(compareLex5);
+  const totalFilesDiscovered = codeFiles.length + prismaFiles.length + sqlFiles.length;
+  const droppedCodeFiles = maxFiles === void 0 ? 0 : Math.max(0, codeFiles.length - maxFiles);
+  if (maxFiles !== void 0 && droppedCodeFiles > 0)
+    codeFiles.length = maxFiles;
+  return {
+    codeFiles,
+    prismaFiles,
+    sqlFiles,
+    packageJsonFiles,
+    babelConfigFiles,
+    totalFilesDiscovered,
+    truncated: droppedCodeFiles > 0,
+    droppedCodeFiles,
+    skippedFolders,
+    ignoredFolders: ignoredFolders.sort(compareLex5),
+    unreadableFolders: unreadableFolders.sort(compareLex5),
+    unreadableTsconfigs: unreadableTsconfigs.sort(compareLex5),
+    readableTsconfigDirs,
+    tsconfigOpenAttempts,
+    ignoredFiles,
+    skippedLinks,
+    otherTypeFiles
+  };
+}
+
 // ../packages/analyzer/dist/resolver.js
 var AUTOMATIC_JSX_MODES = /* @__PURE__ */ new Set(["react-jsx", "react-jsxdev"]);
 function toPosixPath2(p) {
-  return p.split(path5.sep).join("/");
+  return p.split(path6.sep).join("/");
 }
 function findEntryInCodeSet(dirRel, candidates, codeFileSet) {
   for (const candidate of candidates) {
@@ -9980,7 +11407,7 @@ var ModuleResolver = class _ModuleResolver {
   readableTsconfigDirs = /* @__PURE__ */ new Set();
   unreadablePackageJsons = /* @__PURE__ */ new Set();
   constructor(rootDir, codeFileSet, workspacePackages) {
-    this.rootDir = path5.resolve(rootDir);
+    this.rootDir = path6.resolve(rootDir);
     this.codeFileSet = codeFileSet;
     this.workspacePackages = workspacePackages;
     const options = {
@@ -10014,9 +11441,9 @@ var ModuleResolver = class _ModuleResolver {
   }
   /** The nearest tsconfig.json cannot be opened, so resolution must not depend on it. */
   nearestTsconfigUnreadable(absFile) {
-    let dir = path5.dirname(absFile);
+    let dir = path6.dirname(absFile);
     while (dir.startsWith(this.rootDir)) {
-      const relDir = toPosixPath2(path5.relative(this.rootDir, dir));
+      const relDir = toPosixPath2(path6.relative(this.rootDir, dir));
       const relFile = relDir === "" ? "tsconfig.json" : `${relDir}/tsconfig.json`;
       if (this.unreadableTsconfigs.has(relFile))
         return true;
@@ -10024,7 +11451,7 @@ var ModuleResolver = class _ModuleResolver {
         return false;
       if (dir === this.rootDir)
         break;
-      const parent = path5.dirname(dir);
+      const parent = path6.dirname(dir);
       if (parent === dir)
         break;
       dir = parent;
@@ -10036,11 +11463,11 @@ var ModuleResolver = class _ModuleResolver {
     const file = message ? TSCONFIG_LOAD_ERROR.exec(message)?.[1] : void 0;
     if (!file)
       return false;
-    this.unreadableTsconfigs.add(toPosixPath2(path5.relative(this.rootDir, file)));
+    this.unreadableTsconfigs.add(toPosixPath2(path6.relative(this.rootDir, file)));
     return true;
   }
   static async create(rootDir, codeFiles, packageJsonFiles) {
-    const absInput = path5.resolve(rootDir);
+    const absInput = path6.resolve(rootDir);
     const resolvedRoot = await realpath(absInput).catch(() => absInput);
     const codeFileSet = new Set(codeFiles);
     const workspacePackages = /* @__PURE__ */ new Map();
@@ -10048,7 +11475,7 @@ var ModuleResolver = class _ModuleResolver {
     for (const pkgRel of packageJsonFiles) {
       let raw;
       try {
-        raw = await readFile2(path5.join(resolvedRoot, pkgRel), "utf8");
+        raw = await readFile2(path6.join(resolvedRoot, pkgRel), "utf8");
       } catch (err) {
         const code = err.code;
         if (code === "EACCES" || code === "EPERM" || code === "EIO" || code === "ELOOP" || code === "EISDIR" || code === "ENOTDIR") {
@@ -10062,7 +11489,7 @@ var ModuleResolver = class _ModuleResolver {
         if (typeof parsed.name !== "string" || parsed.name.length === 0) {
           continue;
         }
-        const dirRel = toPosixPath2(path5.dirname(pkgRel)).replace(/^\.$/, "");
+        const dirRel = toPosixPath2(path6.dirname(pkgRel)).replace(/^\.$/, "");
         const candidates = [
           "src/index.ts",
           "src/index.tsx",
@@ -10091,8 +11518,8 @@ var ModuleResolver = class _ModuleResolver {
     return resolver;
   }
   mapResolvedAbsToRepoFile(absPath) {
-    const rel = toPosixPath2(path5.relative(this.rootDir, absPath));
-    if (rel.startsWith("..") || path5.isAbsolute(rel)) {
+    const rel = toPosixPath2(path6.relative(this.rootDir, absPath));
+    if (rel.startsWith("..") || path6.isAbsolute(rel)) {
       return null;
     }
     if (rel.includes("/node_modules/") || rel.startsWith("node_modules/")) {
@@ -10136,10 +11563,25 @@ var ModuleResolver = class _ModuleResolver {
     ];
     return findEntryInCodeSet(ws.dirRel, candidates, this.codeFileSet);
   }
+  /** The folder of the workspace package with this name, relative to the root, or undefined. */
+  workspacePackageDir(packageName) {
+    return this.workspacePackages.get(packageName)?.dirRel;
+  }
+  /** The tsconfig.json that applies to the file, relative to the root, or undefined when none does. */
+  nearestTsconfig(relPath) {
+    try {
+      const found = this.resolver.findTsconfigSync(path6.join(this.rootDir, relPath));
+      const file = found?.tsconfigFilePaths[0];
+      return file ? toPosixPath2(path6.relative(this.rootDir, file)) : void 0;
+    } catch (err) {
+      this.noteTsconfigError(err instanceof Error ? err.message : String(err));
+      return void 0;
+    }
+  }
   typeScriptEmitOptions(relPath) {
     let options = {};
     try {
-      const found = this.resolver.findTsconfigSync(path5.join(this.rootDir, relPath));
+      const found = this.resolver.findTsconfigSync(path6.join(this.rootDir, relPath));
       options = found?.tsconfig.compilerOptions ?? {};
     } catch (err) {
       this.noteTsconfigError(err instanceof Error ? err.message : String(err));
@@ -10162,7 +11604,7 @@ var ModuleResolver = class _ModuleResolver {
     if (workspaceFile) {
       return { kind: "internal", filePath: workspaceFile };
     }
-    const absFromFile = path5.join(this.rootDir, fromRelPath);
+    const absFromFile = path6.join(this.rootDir, fromRelPath);
     const plain = this.unreadableTsconfigs.size > 0 && this.nearestTsconfigUnreadable(absFromFile);
     let result = plain ? this.plainResolver.resolveFileSync(absFromFile, specifier) : this.resolver.resolveFileSync(absFromFile, specifier);
     if (!plain && this.noteTsconfigError(result.error)) {
@@ -10177,8 +11619,8 @@ var ModuleResolver = class _ModuleResolver {
       if (repoFile) {
         return { kind: "internal", filePath: repoFile };
       }
-      const rel = toPosixPath2(path5.relative(this.rootDir, result.path));
-      inRepository = !rel.startsWith("..") && !path5.isAbsolute(rel) && !rel.startsWith("node_modules/") && !rel.includes("/node_modules/");
+      const rel = toPosixPath2(path6.relative(this.rootDir, result.path));
+      inRepository = !rel.startsWith("..") && !path6.isAbsolute(rel) && !rel.startsWith("node_modules/") && !rel.includes("/node_modules/");
     }
     const pkgName = extractPackageName(specifier);
     if (pkgName && isOutsidePackageSpecifier(specifier)) {
@@ -10193,14 +11635,14 @@ var ModuleResolver = class _ModuleResolver {
   }
   isGeneratedEntry(fromFile, specifier, entries, target) {
     const matches = (candidate) => {
-      const rel = toPosixPath2(path5.relative(this.rootDir, candidate));
-      return entries.has(rel) || entries.has(path5.posix.join(rel, "index")) || isSupportedCodeFile(rel) && entries.has(rel.slice(0, -path5.posix.extname(rel).length));
+      const rel = toPosixPath2(path6.relative(this.rootDir, candidate));
+      return entries.has(rel) || entries.has(path6.posix.join(rel, "index")) || isSupportedCodeFile(rel) && entries.has(rel.slice(0, -path6.posix.extname(rel).length));
     };
     if (target.kind === "internal")
-      return matches(path5.join(this.rootDir, target.filePath));
-    const importer = path5.join(this.rootDir, fromFile);
+      return matches(path6.join(this.rootDir, target.filePath));
+    const importer = path6.join(this.rootDir, fromFile);
     if (specifier.startsWith("."))
-      return matches(path5.resolve(path5.dirname(importer), specifier));
+      return matches(path6.resolve(path6.dirname(importer), specifier));
     let found;
     try {
       found = this.resolver.findTsconfigSync(importer);
@@ -10221,7 +11663,7 @@ var ModuleResolver = class _ModuleResolver {
     }).sort((a, b) => b.indexOf("*") - a.indexOf("*"));
     const pattern = patterns[0];
     if (!pattern)
-      return !!config.baseUrl && matches(path5.resolve(config.baseUrl, specifier));
+      return !!config.baseUrl && matches(path6.resolve(config.baseUrl, specifier));
     const replacements = paths[pattern];
     if (replacements?.length !== 1 || !replacements[0])
       return false;
@@ -10828,13 +12270,13 @@ async function babelConfigAboveRoot(rootDir) {
   const exists = (file) => access(file).then(() => true, () => false);
   let dir = rootDir;
   while (true) {
-    const parent = path6.dirname(dir);
-    if (await exists(path6.join(dir, ".git")))
+    const parent = path7.dirname(dir);
+    if (await exists(path7.join(dir, ".git")))
       return false;
     if (parent === dir)
       return false;
     dir = parent;
-    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path6.join(dir, name))));
+    const hits = await Promise.all(BABEL_CONFIG_FILES.map((name) => exists(path7.join(dir, name))));
     if (hits.some(Boolean))
       return true;
   }
@@ -10848,7 +12290,7 @@ function buildEnvSummary(envKeys) {
   return joined.length <= 400 ? joined : `${joined.slice(0, 397)}...`;
 }
 async function analyzeRepositoryWithCoverage(options) {
-  const resolvedInput = path6.resolve(options.rootDir);
+  const resolvedInput = path7.resolve(options.rootDir);
   const rootDir = await realpath2(resolvedInput).catch(() => resolvedInput);
   const scanned = await scanRepositoryFiles(rootDir, options.maxFiles);
   const moduleResolver = await ModuleResolver.create(rootDir, scanned.codeFiles, scanned.packageJsonFiles);
@@ -10858,7 +12300,7 @@ async function analyzeRepositoryWithCoverage(options) {
   const usesBabel = scanned.babelConfigFiles.length > 0 || await babelConfigAboveRoot(rootDir);
   const readSource = async (relPath) => {
     try {
-      return await readFile3(path6.join(rootDir, relPath), "utf8");
+      return await readFile3(path7.join(rootDir, relPath), "utf8");
     } catch (err) {
       const code = err.code;
       if (code === "EACCES" || code === "EPERM" || code === "EISDIR" || code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT" || code === "EIO") {
@@ -11394,6 +12836,12 @@ async function analyzeRepositoryWithCoverage(options) {
     ...acc.line !== void 0 ? { line: acc.line } : {},
     ...acc.typeOnly ? { typeOnly: true } : {}
   }));
+  await markPossibleLeaks(nodes, edgeList, {
+    modules,
+    moduleResolver,
+    readSource,
+    packageJsonFiles: scanned.packageJsonFiles
+  });
   const domains = buildDomains(nodes);
   let ir = {
     schemaVersion: GRAPH_IR_SCHEMA_VERSION,
@@ -11499,7 +12947,7 @@ function detectActionDefaultBranch(env) {
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { mkdir, mkdtemp, readFile as readFile4, rm } from "node:fs/promises";
 import os from "node:os";
-import path7 from "node:path";
+import path8 from "node:path";
 function changedFileImpact(ir, changedFiles) {
   const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
   const changedNodeIds = ir.nodes.filter(
@@ -11554,13 +13002,13 @@ async function scoreAncestor(options, base, removed, files) {
   const cwd = options.workingDirectory;
   const root = git2(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
   const prefix = git2(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
-  const tmp = await mkdtemp(path7.join(os.tmpdir(), "gittopo-base-"));
-  const snapshot = path7.join(tmp, "snapshot");
-  const env = { GIT_INDEX_FILE: path7.join(tmp, "index") };
+  const tmp = await mkdtemp(path8.join(os.tmpdir(), "gittopo-base-"));
+  const snapshot = path8.join(tmp, "snapshot");
+  const env = { GIT_INDEX_FILE: path8.join(tmp, "index") };
   try {
     await mkdir(snapshot);
     git2(root, ["read-tree", "--no-sparse-checkout", `${base}:${prefix}`], env);
-    git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path7.sep, "/")}/`], env);
+    git2(root, ["checkout-index", "--all", `--prefix=${snapshot.replaceAll(path8.sep, "/")}/`], env);
     const {
       ir: graph,
       droppedCodeFiles,
@@ -11651,7 +13099,7 @@ async function readPullRequestChanges(eventPath, options) {
 
 // src/runner.ts
 import { appendFile, mkdir as mkdir2, writeFile } from "node:fs/promises";
-import path8 from "node:path";
+import path9 from "node:path";
 import { gzipSync } from "node:zlib";
 
 // src/response.ts
@@ -12093,7 +13541,7 @@ async function runZeroTrustAction(options) {
     droppedCodeFiles,
     coverage
   } = await analyzeRepositoryWithCoverage({
-    rootDir: path8.resolve(options.workingDirectory),
+    rootDir: path9.resolve(options.workingDirectory),
     owner: options.owner,
     name: options.name,
     commitSha: options.commitSha,
@@ -12144,8 +13592,8 @@ async function runZeroTrustAction(options) {
   const riskWarning = options.pullRequest && "warning" in options.pullRequest ? options.pullRequest.warning : riskLevel !== "unknown" ? void 0 : !options.pullRequest && !options.changedFiles ? "Risk is unknown because there is no pull request change list. Run on the pull_request event to score changes." : "Risk is unknown because none of the changed files matched the map.";
   let writtenOutFile;
   if (options.outFile && options.outFile.trim().length > 0) {
-    const resolvedOut = path8.resolve(options.outFile.trim());
-    await mkdir2(path8.dirname(resolvedOut), { recursive: true });
+    const resolvedOut = path9.resolve(options.outFile.trim());
+    await mkdir2(path9.dirname(resolvedOut), { recursive: true });
     if (resolvedOut.endsWith(".gz")) {
       await writeFile(resolvedOut, prepared.gzipped);
     } else {
@@ -12295,7 +13743,7 @@ function readActionOptionsFromEnv(env) {
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
   const [slugOwner, slugName] = repositorySlug.split("/");
   const owner = slugOwner?.trim() || "local";
-  const name = slugName?.trim() || path9.basename(path9.resolve(workingDirectory)) || "repo";
+  const name = slugName?.trim() || path10.basename(path10.resolve(workingDirectory)) || "repo";
   const rawSha = env.GITHUB_SHA?.trim() ?? "";
   const commitSha = rawSha.length >= 7 ? rawSha : "0000000";
   const oidcRequestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
@@ -12352,7 +13800,7 @@ async function runMain(env = process.env, fetchImpl) {
     ...fetchImpl ? { fetchImpl } : {}
   });
 }
-var isEntrypoint = process.argv[1] !== void 0 && path9.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var isEntrypoint = process.argv[1] !== void 0 && path10.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 function escapeCommandData(message) {
   return message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }

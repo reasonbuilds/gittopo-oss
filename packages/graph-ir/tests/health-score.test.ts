@@ -1837,9 +1837,18 @@ describe("client-to-server leaks need proof of server code", () => {
     expect(lines).toContain("1. Remove the use of table `User` from `components/stats.tsx`.");
     expect(lines).toContain('4. Confirm no `"use client"` file uses a database table.');
 
+    const leakLines = (graph: GraphIR) =>
+      generateCompactAgentContext(graph)
+        .split("\n")
+        .filter((l) => l.startsWith("  - `components/"));
+    expect(leakLines(named)).toContain("  - `components/users.tsx` -> `lib/db.ts` (`getUsers`)");
+    expect(leakLines(hidden)).toContain("  - `components/users.tsx` -> `lib/db.ts`");
+    expect(leakLines(hidden)).toHaveLength(leakLines(named).length);
+
     const hiddenWords = [
       ...hiddenText.values(),
       ...[...hiddenPrompts.values()].map((p) => p.prompt),
+      ...leakLines(hidden),
     ];
     for (const text of hiddenWords) {
       expect(text).not.toMatch(

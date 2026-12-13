@@ -690,6 +690,7 @@ export function generateCompactAgentContext(
   const score = health ?? scoreRepoHealth(graph);
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const leaks = detectClientToServerLeaks(graph);
+  const namesHidden = mapHidesLinkNames(graph);
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
   const hotspots = findHighBlastRadiusHotspots(graph);
   const serverOnlyFiles = findServerOnlyModules(graph);
@@ -815,7 +816,7 @@ export function generateCompactAgentContext(
     );
     for (const leak of leaks.slice(0, 5)) {
       lines.push(
-        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\` (${formatSymbols(leak.symbols)})${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
+        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\`${namesHidden ? "" : ` (${formatSymbols(leak.symbols)})`}${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
       );
     }
     if (leaks.length > 5) {

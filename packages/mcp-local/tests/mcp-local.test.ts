@@ -7,6 +7,7 @@ import {
   type GraphIR,
   areaNameFromId,
   detectClientToServerLeaks,
+  projectSemanticZoom,
   scoreRepoHealth,
 } from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -834,6 +835,65 @@ describe("@gittopo/mcp-local", () => {
       expect(none.areaNames).toContain("Billing");
       expect(serializeCompactToolOutput(none).indexOf("areaNames")).toBeLessThan(400);
     }
+  });
+
+  it("says no area matches in the same words as the area view of the map", () => {
+    for (const query of ["no-such-area", "domain:apps:none:billing"]) {
+      const answer = getArchitectureOverview({ ir: fixtureIr }, { domain: query });
+      const view = projectSemanticZoom(fixtureIr, { level: "L2", focusDomainId: query });
+      expect(view.notFound).toBeDefined();
+      expect(answer.note?.startsWith(view.notFound ?? "-")).toBe(true);
+    }
+  });
+
+  it("lists an area's own files first and says how many outside items the area view left out", () => {
+    const own = Array.from({ length: 200 }, (_, i) => `file:packages/ui/c${i}.tsx`);
+    const outside = Array.from({ length: 160 }, (_, i) => `file:apps/web/app/r${i}/page.tsx`);
+    const ir: GraphIR = {
+      ...fixtureIr,
+      domains: [
+        { id: "domain:ui", label: "UI", lane: "ui", nodeCount: 200 },
+        { id: "domain:web", label: "Web", lane: "ui", nodeCount: 160 },
+      ],
+      nodes: [
+        ...own.map((id) => ({
+          id,
+          label: id,
+          kind: "component" as const,
+          lane: "ui" as const,
+          filePath: id.slice("file:".length),
+          domainId: "domain:ui",
+          exportedSymbols: [],
+        })),
+        ...outside.map((id) => ({
+          id,
+          label: id,
+          kind: "route" as const,
+          lane: "ui" as const,
+          filePath: id.slice("file:".length),
+          domainId: "domain:web",
+          exportedSymbols: [],
+        })),
+      ],
+      edges: outside.map((id, i) => ({
+        id: `${id}->${own[i]}:import`,
+        source: id,
+        target: own[i] ?? "",
+        kind: "import" as const,
+        confidence: "deterministic" as const,
+        symbols: [],
+      })),
+    };
+    const answer = getArchitectureOverview({ ir }, { domain: "ui" });
+    expect(answer.focusDomain).toBe("domain:ui");
+    expect(answer.domainNodes?.length).toBeGreaterThan(0);
+    expect(answer.domainNodes?.every((n) => own.includes(n.id) && n.isGhost === undefined)).toBe(
+      true,
+    );
+    expect(answer.hiddenNodeCount).toBe(200 - 149 + 160);
+    expect(answer.hiddenGhostCount).toBe(160);
+
+    expect(getArchitectureOverview({ ir }, { zoom_level: "L1" }).hiddenGhostCount).toBeUndefined();
   });
 
   it("finds an area by an id of the other form", () => {

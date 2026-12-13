@@ -418,4 +418,12 @@ export interface ProjectedGraph {
   edges: ProjectedEdge[];
   utilityDock: GraphNode[];
   hiddenNodeCount: number;
+  /** In an area view (L2), how many of the hidden boxes are outside items. */
+  hiddenGhostCount?: number;
+  /**
+   * Set when the view has nothing to show for its input: an area id that no area of
+   * the map has, or a file view with no file or with no file the map has. The view
+   * then has no boxes and no links.
+   */
+  notFound?: string;
 }

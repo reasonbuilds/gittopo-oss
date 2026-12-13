@@ -16,6 +16,7 @@ import {
   type ProjectedEdge,
   type ProjectedGraph,
   type ProjectedNode,
+  type ZoomLevel,
   type ZoomQuery,
 } from "./schema.js";
 import { scoreUtilities } from "./utility-scorer.js";
@@ -141,8 +142,25 @@ function toProjectedNode(node: GraphNode, extra?: Partial<ProjectedNode>): Proje
   };
 }
 
+function isOutsideAnyArea(node: GraphNode): boolean {
+  return node.kind === "db_table" || node.kind === "external_sdk";
+}
+
+function areaIdOf(node: GraphNode): string {
+  return node.domainId ?? "domain:core";
+}
+
+function notFoundView(
+  level: ZoomLevel,
+  notFound: string,
+  utilityDock: GraphNode[],
+): ProjectedGraph {
+  return { level, nodes: [], edges: [], utilityDock, hiddenNodeCount: 0, notFound };
+}
+
 export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGraph {
-  const maxNodes = Math.min(query.maxNodes ?? MAX_MOUNTED_NODES, MAX_MOUNTED_NODES);
+  const requestedMaxNodes = query.maxNodes ?? MAX_MOUNTED_NODES;
+  const maxNodes = requestedMaxNodes > 0 ? Math.min(requestedMaxNodes, MAX_MOUNTED_NODES) : 0;
   const includeUtilities = query.includeUtilities ?? false;
   const { utilityNodeIds, utilityDock } = scoreUtilities(ir);
   const degreeMap = buildDegreeMap(ir);
@@ -268,10 +286,21 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
   if (query.level === "L2") {
     const focusDomainId = query.focusDomainId ?? ir.domains[0]?.id ?? "domain:core";
     const domainMeta = ir.domains.find((d) => d.id === focusDomainId);
+    if (
+      query.focusDomainId !== undefined &&
+      !domainMeta &&
+      !ir.nodes.some((n) => !isOutsideAnyArea(n) && areaIdOf(n) === focusDomainId)
+    ) {
+      return notFoundView(
+        "L2",
+        `No area matches "${focusDomainId}", so no area is shown.`,
+        utilityDock,
+      );
+    }
     const domainLane = domainMeta?.lane ?? "domain";
 
     const insideNodes = visibleRawNodes.filter(
-      (n) => (n.domainId ?? "domain:core") === focusDomainId,
+      (n) => !isOutsideAnyArea(n) && areaIdOf(n) === focusDomainId,
     );
     const insideIds = new Set(insideNodes.map((n) => n.id));
 
@@ -311,13 +340,14 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
     }
 
     const remainingBudget = Math.max(0, maxNodes - 1);
-    const { kept: keptChildrenAndGhosts, hiddenCount } = enforceNodeCap(
-      [...childCandidates, ...ghostCandidates],
-      remainingBudget,
+    const children = enforceNodeCap(childCandidates, remainingBudget, degreeMap);
+    const ghosts = enforceNodeCap(
+      ghostCandidates,
+      remainingBudget - children.kept.length,
       degreeMap,
     );
 
-    const nodes = [parentContainer, ...keptChildrenAndGhosts];
+    const nodes = maxNodes > 0 ? [parentContainer, ...children.kept, ...ghosts.kept] : [];
     const allowed = new Set(nodes.map((n) => n.id));
 
     const edges = aggregateSuperEdges(
@@ -331,26 +361,36 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
       nodes,
       edges,
       utilityDock,
-      hiddenNodeCount: hiddenCount,
+      hiddenNodeCount: (maxNodes > 0 ? 0 : 1) + children.hiddenCount + ghosts.hiddenCount,
+      hiddenGhostCount: ghosts.hiddenCount,
     };
   }
 
   // L3: Focused File / PR Blast-Radius Slice
   const blast = query.blastRadius;
   const targetIds = new Set<string>(blast ? blast.subgraphNodeIds : (query.focusNodeIds ?? []));
+  if (!blast && targetIds.size === 0) {
+    return notFoundView("L3", "No file is given, so no file is shown.", utilityDock);
+  }
 
+  const nodeById = new Map(ir.nodes.map((n) => [n.id, n]));
   const sliceCandidates: ProjectedNode[] = [];
   for (const id of [...targetIds].sort(compareLex)) {
-    const node = ir.nodes.find((n) => n.id === id);
+    const node = nodeById.get(id);
     if (!node) continue;
     const impact = blast?.impactByNodeId[id];
     sliceCandidates.push(toProjectedNode(node, impact ? { impact } : undefined));
   }
+  if (!blast && sliceCandidates.length === 0) {
+    const given = [...targetIds].map((id) => `"${id}"`).join(" or ");
+    return notFoundView("L3", `No file matches ${given}, so no file is shown.`, utilityDock);
+  }
 
   const { kept, hiddenCount } = enforceNodeCap(sliceCandidates, maxNodes, degreeMap);
   const allowed = new Set(kept.map((n) => n.id));
+  const subgraphEdgeIds = new Set(blast?.subgraphEdgeIds);
   const sliceEdges = blast
-    ? ir.edges.filter((e) => blast.subgraphEdgeIds.includes(e.id))
+    ? ir.edges.filter((e) => subgraphEdgeIds.has(e.id))
     : ir.edges.filter((e) => allowed.has(e.source) && allowed.has(e.target));
 
   return {

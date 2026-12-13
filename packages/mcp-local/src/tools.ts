@@ -132,7 +132,7 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
   }>;
   utilityCount: number;
   hiddenNodeCount: number;
-  /** In an area view, how many of the hidden boxes are outside items (isGhost). */
+  /** In an area view that hides boxes, how many of them are outside items (isGhost). */
   hiddenGhostCount?: number;
   canvasUrl?: string;
 }
@@ -646,7 +646,7 @@ export function getArchitectureOverview(
     ...choice,
     zoomLevel: focusDomainId ? "L2" : requestedZoom,
     ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
-    ...(projected.hiddenGhostCount !== undefined
+    ...(projected.hiddenNodeCount > 0 && projected.hiddenGhostCount !== undefined
       ? { hiddenGhostCount: projected.hiddenGhostCount }
       : {}),
     stats: ctx.ir.stats,

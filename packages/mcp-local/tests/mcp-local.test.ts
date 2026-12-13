@@ -897,6 +897,11 @@ describe("@gittopo/mcp-local", () => {
     expect(sent.indexOf("hiddenGhostCount")).toBeLessThan(sent.indexOf("domainNodes"));
 
     expect(getArchitectureOverview({ ir }, { zoom_level: "L1" }).hiddenGhostCount).toBeUndefined();
+
+    const whole = getArchitectureOverview({ ir: fixtureIr }, { domain: "billing" });
+    expect(whole.focusDomain).toBe("domain:billing");
+    expect(whole.hiddenNodeCount).toBe(0);
+    expect(whole.hiddenGhostCount).toBeUndefined();
   });
 
   it("finds an area by an id of the other form", () => {

@@ -120,6 +120,29 @@ describe("@gittopo/cli", () => {
     expect(crossed).not.toMatch(/Billing, Billing/);
   });
 
+  it("lists areas of two apps that share a name with their app in analyze", async () => {
+    const dir = await makeTempDir();
+    for (const app of ["web", "admin"]) {
+      await mkdir(path.join(dir, `apps/${app}/features/billing`), { recursive: true });
+      await writeFile(
+        path.join(dir, `apps/${app}/features/billing/plan.ts`),
+        "export const plan = 1;\n",
+      );
+    }
+    await mkdir(path.join(dir, "apps/web/features/invoices"), { recursive: true });
+    await writeFile(
+      path.join(dir, "apps/web/features/invoices/list.ts"),
+      "export const list = 1;\n",
+    );
+    const cap = createCaptureIO();
+    expect(await runCli(["analyze", dir, "--dry-run"], cap.io)).toBe(0);
+    const domains = cap.stdout.find((line) => line.includes("Domains:")) ?? "";
+    expect(domains).toContain("Billing (apps/admin)");
+    expect(domains).toContain("Billing (apps/web)");
+    expect(domains).toContain("Invoices");
+    expect(domains).not.toContain("Invoices (");
+  });
+
   it("lists the files that import a file of types as a build-time impact in blast", async () => {
     const dir = await makeTempDir();
     await mkdir(path.join(dir, "app/orders"), { recursive: true });

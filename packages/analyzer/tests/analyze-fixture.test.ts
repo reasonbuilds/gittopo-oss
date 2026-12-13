@@ -233,10 +233,11 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     // Semantic zoom L0, L1, L2 projections work seamlessly on analyzer output
     const l0 = projectSemanticZoom(ir, { level: "L0" });
     const l1 = projectSemanticZoom(ir, { level: "L1" });
-    const l2 = projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:billing" });
+    const l2 = projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:main:billing" });
     expect(l0.nodes.length).toBeGreaterThan(0);
     expect(l1.nodes.length).toBeGreaterThan(0);
     expect(l2.nodes.length).toBeGreaterThan(0);
+    expect(l2.nodes.some((node) => node.id === "file:lib/billing.ts")).toBe(true);
   });
 
   it("produces 100% deterministic output across repeated runs (ignoring generatedAt)", async () => {
@@ -367,7 +368,11 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(() => parseGraphIR(ir)).not.toThrow();
     expect(ir.stats.totalFiles).toBeGreaterThanOrEqual(25);
     expect(ir.domains.map((d) => d.id)).toEqual(
-      expect.arrayContaining(["domain:analyzer", "domain:cli", "domain:graph-ir"]),
+      expect.arrayContaining([
+        "domain:packages:analyzer:analyzer",
+        "domain:packages:cli:cli",
+        "domain:packages:graph-ir:graph-ir",
+      ]),
     );
 
     // Proves workspace package barrel resolution: analyzer imports from @gittopo/graph-ir resolve straight to graph-ir/src/*

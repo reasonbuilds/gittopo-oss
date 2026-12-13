@@ -1250,6 +1250,49 @@ describe("@gittopo/mcp-local", () => {
     expect(JSON.parse(sent).areaTotals).toEqual({ ownFiles: 300, outsideItems: 1 });
   });
 
+  it("gives the totals of a folder's area that is short of the limit without them and lists only part of it", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-near-limit-"));
+    try {
+      await mkdir(path.join(dir, "ui"), { recursive: true });
+      await mkdir(path.join(dir, "lib"), { recursive: true });
+      for (let i = 0; i < 5; i += 1) {
+        await writeFile(path.join(dir, `lib/l${i}.ts`), `export const l${i} = ${i};\n`);
+      }
+      for (let i = 0; i < 300; i += 1) {
+        const next = (i + 1) % 300;
+        await writeFile(
+          path.join(dir, `ui/file-number-${i}.ts`),
+          `import { v${next} } from "./file-number-${next}";\nimport { l0 } from "../lib/l0";\nexport const v${i} = v${next} + l0;\n`,
+        );
+      }
+      const ir = await analyzeRepository({
+        rootDir: dir,
+        owner: "local",
+        name: "onlyts",
+        commitSha: "0000000",
+      });
+      const answer = getArchitectureOverview(
+        { ir, coverage: ignoredBuildFolders(0) },
+        { domain: "domain:ui" },
+      );
+      expect(answer.coverageNotices).toBeUndefined();
+      expect(answer.domainNodes).toHaveLength(30);
+      expect(answer.areaTotals).toEqual({ ownFiles: 300, outsideItems: 1 });
+      const { areaTotals: _totals, ...withoutTotals } = answer;
+      expect(JSON.stringify(withoutTotals).length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS);
+      expect(JSON.stringify(answer).length).toBeGreaterThan(MAX_TOOL_OUTPUT_CHARS);
+      const sent = serializeCompactToolOutput(answer);
+      expect(sent.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS);
+      expect(
+        sent.startsWith(
+          '{"truncated":true,"maxChars":7600,"areaTotals":{"ownFiles":300,"outsideItems":1},"preview":',
+        ),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("gives no totals when the answer is whole and lists every file and outside item", () => {
     const answer = getArchitectureOverview({ ir: areaMap(3, 1) }, { domain: "ui" });
     expect(answer.areaTotals).toBeUndefined();

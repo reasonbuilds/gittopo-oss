@@ -758,7 +758,7 @@ function loadsAtRunTime(edge) {
   return (edge.kind === "import" || edge.kind === "server_action_call") && edge.typeOnly !== true;
 }
 function mayPassOnUnrecordedImports(node) {
-  return node.isUtility === true || node.kind === "utility" || node.kind === "route" || node.kind === "api_route" || node.kind === "server_action";
+  return node.kind === "utility" || node.kind === "route" || node.kind === "api_route";
 }
 function onlyTestMaterialImports(graph, nodeMap) {
   const imports = /* @__PURE__ */ new Map();
@@ -780,7 +780,7 @@ function onlyTestMaterialImports(graph, nodeMap) {
     }
   }
   return (node) => {
-    if (reachedFromOutside.has(node.id) || mayPassOnUnrecordedImports(node))
+    if (reachedFromOutside.has(node.id))
       return false;
     const seen = /* @__PURE__ */ new Set([node.id]);
     const way = [node.id];

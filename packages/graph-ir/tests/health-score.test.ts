@@ -2126,7 +2126,8 @@ describe("the rule that decides what proves server code", () => {
     const unshown = [
       "tests/helpers/imports-app-file.tsx",
       "tests/helpers/through-index.tsx",
-      "tests/helpers/is-utility.tsx",
+      "tests/helpers/through-route.tsx",
+      "tests/helpers/through-page.tsx",
     ];
     const onlyTests = [
       "stories/unused.tsx",
@@ -2155,14 +2156,11 @@ describe("the rule that decides what proves server code", () => {
         codeNode("app/tests/page.tsx", { kind: "route", lane: "ui" }),
         codeNode("tests/actions/save.ts", { kind: "server_action", lane: "api" }),
         codeNode("instrumentation-client.ts"),
-        codeNode("tests/helpers/index.ts", { kind: "utility", isUtility: true }),
+        codeNode("tests/helpers/index.ts", { kind: "utility" }),
+        codeNode("tests/pages/index.tsx", { kind: "route", lane: "ui" }),
+        codeNode("tests/pages/api/index.ts", { kind: "api_route", lane: "api" }),
         codeNode("tests/helpers/test-db.ts"),
-        ...[...imported, ...unshown, ...onlyTests].map((f) =>
-          codeNode(
-            f,
-            f === "tests/helpers/is-utility.tsx" ? { ...client, kind: "utility" } : client,
-          ),
-        ),
+        ...[...imported, ...unshown, ...onlyTests].map((f) => codeNode(f, client)),
       ],
       [
         edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
@@ -2189,6 +2187,12 @@ describe("the rule that decides what proves server code", () => {
         edge("file:tests/helpers/through-index.tsx", "file:tests/helpers/index.ts", "import", [
           "count",
         ]),
+        edge("file:tests/helpers/through-route.tsx", "file:tests/pages/api/index.ts", "import", [
+          "count",
+        ]),
+        edge("file:tests/helpers/through-page.tsx", "file:tests/pages/index.tsx", "import", [
+          "count",
+        ]),
         edge("file:tests/helpers/own-db.tsx", "file:tests/helpers/test-db.ts", "import", ["count"]),
         edge("file:tests/helpers/test-db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
         edge("file:tests/helpers/imports-app-file.tsx", "file:lib/db.ts", "import", ["count"]),
@@ -2198,7 +2202,7 @@ describe("the rule that decides what proves server code", () => {
       ],
     );
 
-    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual(
+    expect([...new Set(detectClientToServerLeaks(graph).map((l) => l.sourceRef))]).toEqual(
       [...imported, ...unshown].sort(),
     );
   });

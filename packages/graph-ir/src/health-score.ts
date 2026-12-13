@@ -299,16 +299,11 @@ function loadsAtRunTime(edge: GraphEdge): boolean {
  * Whether a file may pass on imports the map does not record. An import of a name that a file
  * re-exports is recorded from the importer straight to the file that defines the name, and a file
  * that only re-exports records no links of its own. The analyzer gives such a file the kind
- * utility, route, API route or server action.
+ * utility, route or API route. A file with a directive, such as "use client", has code of its own,
+ * so the map records its re-exports as links.
  */
 function mayPassOnUnrecordedImports(node: GraphNode): boolean {
-  return (
-    node.isUtility === true ||
-    node.kind === "utility" ||
-    node.kind === "route" ||
-    node.kind === "api_route" ||
-    node.kind === "server_action"
-  );
+  return node.kind === "utility" || node.kind === "route" || node.kind === "api_route";
 }
 
 /**
@@ -340,7 +335,7 @@ function onlyTestMaterialImports(
     }
   }
   return (node) => {
-    if (reachedFromOutside.has(node.id) || mayPassOnUnrecordedImports(node)) return false;
+    if (reachedFromOutside.has(node.id)) return false;
     const seen = new Set([node.id]);
     const way = [node.id];
     for (const id of way) {

@@ -2496,6 +2496,13 @@ describe("the words of the client-to-server check", () => {
     expect(summaryOf("a proven server client next to a likely query")).toBe(
       `"use client" file components/panel.tsx imports lookup from lib/lookup.ts. The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if lookup runs server code itself, call it through a server route or Server Action instead.`,
     );
+    expect(
+      generateCompactAgentContext(
+        cases["a proven server client next to a likely query"] as GraphIR,
+      ),
+    ).toContain(
+      "  - `components/panel.tsx` -> `lib/lookup.ts` (`lookup`) The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma.",
+    );
     expect(summaryOf("only a likely query")).toBe(
       '"use client" file components/panel.tsx imports lib/lookup.ts. The query to Order is likely, not proven. This is the only evidence of a leak.',
     );

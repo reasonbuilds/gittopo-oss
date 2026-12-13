@@ -191,3 +191,34 @@ it.each([true, false])(
     expect(result.log.includes(`::warning::${note}`)).toBe(enabled);
   },
 );
+
+it("documents the leak check by what the source shows, never by what a build does", async () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const read = (file: string) => readFile(path.join(root, file), "utf8");
+  const limit =
+    "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser.";
+  const guide = await read("action/README.md");
+  const readme = await read("README.md");
+  const metadata = await read("action/action.yml");
+  expect(guide).toContain(limit);
+  expect(guide).toContain(
+    "To fail when GitTopo finds such a use, even in a dry run, set `fail-on-leaks`:",
+  );
+  expect(guide).toContain(
+    "An import whose names the file uses only as types does not count, so it does not fail the step.",
+  );
+  expect(readme).toContain(
+    `${limit} To be safe, keep the server code in a server route or Server Action and call it from the client.`,
+  );
+  expect(readme).toContain(
+    "An import link marked `typeOnly` in the map is one whose names the importing file uses only as types.",
+  );
+  expect(metadata).toContain(
+    'description: "Fail the step when GitTopo finds client code that uses server code."',
+  );
+  for (const text of [guide, readme, metadata]) {
+    expect(text).not.toMatch(
+      /browser bundle|built code|does not run in the browser|confirmed use|GitTopo confirms/,
+    );
+  }
+});

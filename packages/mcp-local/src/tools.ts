@@ -646,6 +646,9 @@ export function getArchitectureOverview(
     ...choice,
     zoomLevel: focusDomainId ? "L2" : requestedZoom,
     ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
+    ...(projected.hiddenGhostCount !== undefined
+      ? { hiddenGhostCount: projected.hiddenGhostCount }
+      : {}),
     stats: ctx.ir.stats,
     domains,
     dbTables,
@@ -654,9 +657,6 @@ export function getArchitectureOverview(
     topSuperEdges,
     utilityCount: projected.utilityDock.length,
     hiddenNodeCount: projected.hiddenNodeCount,
-    ...(projected.hiddenGhostCount !== undefined
-      ? { hiddenGhostCount: projected.hiddenGhostCount }
-      : {}),
     ...mapLinks(ctx, canvasPath),
   });
 }

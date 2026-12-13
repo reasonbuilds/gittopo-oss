@@ -892,6 +892,9 @@ describe("@gittopo/mcp-local", () => {
     );
     expect(answer.hiddenNodeCount).toBe(200 - 149 + 160);
     expect(answer.hiddenGhostCount).toBe(160);
+    const sent = serializeCompactToolOutput(answer);
+    expect(sent.indexOf("hiddenGhostCount")).toBeGreaterThan(0);
+    expect(sent.indexOf("hiddenGhostCount")).toBeLessThan(sent.indexOf("domainNodes"));
 
     expect(getArchitectureOverview({ ir }, { zoom_level: "L1" }).hiddenGhostCount).toBeUndefined();
   });

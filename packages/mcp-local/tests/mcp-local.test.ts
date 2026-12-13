@@ -4,9 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeRepository } from "@gittopo/analyzer";
 import {
+  GRAPH_IR_SCHEMA_VERSION,
   type GraphIR,
   areaNameFromId,
   detectClientToServerLeaks,
+  parseGraphIR,
   scoreRepoHealth,
 } from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -37,6 +39,87 @@ describe("@gittopo/mcp-local", () => {
       commitSha: "abcdef1234567890",
       defaultBranch: "main",
     });
+  });
+
+  it("check_boundary_health says why a possible leak cannot be confirmed, and still counts it", () => {
+    const withMarks = (marked: boolean, loader: boolean) =>
+      parseGraphIR({
+        schemaVersion: GRAPH_IR_SCHEMA_VERSION,
+        repo: { owner: "acme", name: "status", commitSha: "2222222" },
+        generatedAt: "2026-12-13T00:00:00.000Z",
+        analyzerVersion: "0.1.0",
+        redacted: false,
+        stats: { totalFiles: 2, totalNodes: 3, totalEdges: 2, truncated: false },
+        domains: [],
+        nodes: [
+          {
+            id: "file:app/panel.tsx",
+            label: "panel.tsx",
+            kind: "component",
+            lane: "ui",
+            filePath: "app/panel.tsx",
+            directive: "use_client",
+            exportedSymbols: [],
+          },
+          {
+            id: "file:lib/checker.ts",
+            label: "checker.ts",
+            kind: "service",
+            lane: "domain",
+            filePath: "lib/checker.ts",
+            exportedSymbols: [],
+            ...(loader ? { buildConfigSetsLoader: true } : {}),
+          },
+          {
+            id: "sdk:upstash-redis",
+            label: "Upstash Redis",
+            kind: "external_sdk",
+            lane: "external",
+            exportedSymbols: [],
+          },
+        ],
+        edges: [
+          {
+            id: "file:app/panel.tsx->file:lib/checker.ts:import",
+            source: "file:app/panel.tsx",
+            target: "file:lib/checker.ts",
+            kind: "import",
+            confidence: "deterministic",
+            symbols: ["format"],
+            line: 2,
+            ...(marked ? { namesReachNoServerCall: true } : {}),
+          },
+          {
+            id: "file:lib/checker.ts->sdk:upstash-redis:sdk_call",
+            source: "file:lib/checker.ts",
+            target: "sdk:upstash-redis",
+            kind: "sdk_call",
+            confidence: "deterministic",
+            symbols: ["Redis"],
+          },
+        ],
+      });
+    const plain = checkBoundaryHealth({ ir: withMarks(false, false) });
+    const names = checkBoundaryHealth({ ir: withMarks(true, false) });
+    const loader = checkBoundaryHealth({ ir: withMarks(false, true) });
+    for (const result of [names, loader]) {
+      expect(result.status).toBe(plain.status);
+      expect(result.clientToServerLeakCount).toBe(1);
+      expect(result.possibleLeakNote).toBe(
+        "1 of 1 findings are possible leaks that GitTopo cannot confirm from the source; each one's possibleNote says why. They still count.",
+      );
+    }
+    expect(names.clientToServerLeaks[0]).toMatchObject({
+      possibleBecause: "names_reach_no_server_call",
+      possibleNote: expect.stringContaining(
+        "GitTopo reads the source and does not run the build, so it cannot confirm",
+      ),
+    });
+    expect(loader.clientToServerLeaks[0]).toMatchObject({
+      possibleBecause: "build_loader",
+      possibleNote: expect.stringContaining("Check what the loader returns for lib/checker.ts."),
+    });
+    expect(JSON.stringify(plain)).not.toMatch(/possible/i);
   });
 
   it("qualifies likely database links in trace, blast, pull request impact and leak answers", () => {

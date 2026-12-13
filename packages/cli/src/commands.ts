@@ -25,11 +25,13 @@ import {
   GITTOPO_CLI_COMMAND,
   type GraphIR,
   type GraphNode,
+  type RepoHealthIssue,
   type RunCoverage,
   areaDisplayName,
   areaDisplayNames,
   assertZeroSourceCodeEgress,
   computeBlastRadius,
+  countPossibleLeaks,
   describeTableQueryEvidence,
   detectCycles,
   fileLimitNotice,
@@ -99,6 +101,23 @@ Options:
   --max-files n        Read at most n code files (default: all); dropped files are reported
   -h, --help           Show help
   -v, --version        Show CLI version`);
+}
+
+/** The possible leaks inside the leak count, one part per reason, or "" when there are none. */
+export function describePossibleLeakCounts(issues: readonly RepoHealthIssue[]): string {
+  const counts = countPossibleLeaks(issues);
+  const parts = [
+    ...(counts.likelyQueries
+      ? [`${counts.likelyQueries} based only on likely database queries, not proven`]
+      : []),
+    ...(counts.namesReachNoServerCall
+      ? [`${counts.namesReachNoServerCall} whose imported names reach no server call, not proven`]
+      : []),
+    ...(counts.buildLoader
+      ? [`${counts.buildLoader} in files the build config sets a loader for, not proven`]
+      : []),
+  ];
+  return parts.length ? ` (${parts.join("; ")})` : "";
 }
 
 function likelyQuerySummary(ir: GraphIR): string | undefined {
@@ -665,7 +684,7 @@ export async function runScoreCommand(args: string[], io: CliIO = DEFAULT_IO): P
       `  Files: ${m.totalFiles} | Routes & APIs: ${m.totalRoutes} | DB Tables: ${m.totalTables} | AI SDKs: ${aiLabel}`,
     );
     io.stdout(
-      `  Boundary Leaks: ${m.clientToServerLeaks}${m.likelyClientToServerLeaks ? ` (${m.likelyClientToServerLeaks} based only on likely database queries, not proven)` : ""} | Circular Deps: ${m.circularDeps} | High-Impact Files: ${m.highBlastRadiusFiles} | Cross-Domain Edges: ${m.crossDomainEdges}`,
+      `  Boundary Leaks: ${m.clientToServerLeaks}${describePossibleLeakCounts(health.issues)} | Circular Deps: ${m.circularDeps} | High-Impact Files: ${m.highBlastRadiusFiles} | Cross-Domain Edges: ${m.crossDomainEdges}`,
     );
     io.stdout("");
     io.stdout("Issues");

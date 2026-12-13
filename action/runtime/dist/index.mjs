@@ -789,6 +789,9 @@ function describeLikelyQueries(likely, certain) {
   const both = likely.filter((table) => certain?.has(table));
   return both.length ? `${note} There is also a proven query to ${joinList(both)}.` : note;
 }
+function marksNoServerCallReached(edge) {
+  return edge.kind === "import" && edge.namesReachNoServerCall === true;
+}
 function collectClientToServerLeaks(graph) {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
@@ -832,6 +835,7 @@ function collectClientToServerLeaks(graph) {
         existing.line = edge.line;
       }
       found.isOwnDatabaseCall ||= isOwnDatabaseCall(edge);
+      found.namesReachNoServerCall &&= marksNoServerCallReached(edge);
       continue;
     }
     const direct = tgt.kind === "db_table";
@@ -855,7 +859,8 @@ function collectClientToServerLeaks(graph) {
         targetServerOnlyMark: tgt.serverOnly === true
       },
       isOwnDatabaseCall: isOwnDatabaseCall(edge),
-      importsTable: reason === "db_table" && edge.kind === "import"
+      importsTable: reason === "db_table" && edge.kind === "import",
+      namesReachNoServerCall: marksNoServerCallReached(edge)
     });
   }
   for (const { leak, importsTable } of leakByPair.values()) {
@@ -880,6 +885,18 @@ function collectClientToServerLeaks(graph) {
       if (proof.length)
         leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
     }
+  }
+  for (const found of leakByPair.values()) {
+    const { leak } = found;
+    if (leak.likelyOnly)
+      continue;
+    if (leak.edgeKind === "import" && nodeMap.get(leak.targetNodeId)?.buildConfigSetsLoader === true) {
+      leak.possibleBecause = "build_loader";
+    } else if (found.namesReachNoServerCall && leak.reason === "server_module" && !leak.targetServerOnlyMark && leak.targetTables.length === 0) {
+      leak.possibleBecause = "names_reach_no_server_call";
+    }
+    if (leak.possibleBecause)
+      leak.likelyOnly = true;
   }
   return [...leakByPair.values()].sort((a, b) => compareLex3(a.leak.sourceRef, b.leak.sourceRef) || compareLex3(a.leak.targetRef, b.leak.targetRef));
 }
@@ -5003,6 +5020,8 @@ var GraphNodeSchema = external_exports.object({
    * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
    */
   serverOnly: external_exports.boolean().optional(),
+  /** True when the app's build config adds a loader rule for this file. */
+  buildConfigSetsLoader: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();
@@ -5015,7 +5034,13 @@ var GraphEdgeSchema = external_exports.object({
   symbols: external_exports.array(external_exports.string().min(1)),
   line: external_exports.number().int().positive().optional(),
   /** True when every name behind this link is used only as a type, so TypeScript removes it. */
-  typeOnly: external_exports.boolean().optional()
+  typeOnly: external_exports.boolean().optional(),
+  /**
+   * True on an import from a "use client" file when every name it imports was followed through
+   * files the analyzer read and none reaches a server call, and every file loaded for the import
+   * runs only code that creates no client when it loads.
+   */
+  namesReachNoServerCall: external_exports.boolean().optional()
 }).strict();
 var GraphDomainSchema = external_exports.object({
   id: external_exports.string().min(1),
@@ -11855,12 +11880,22 @@ function computeActionRisk(ir, options) {
   const depends = (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) && (current?.riskLevel !== riskLevel || current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
   return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends), ...notes };
 }
+var POSSIBLE_LEAK_LABEL = {
+  names_reach_no_server_call: "possible leak: the imported names reach no server call",
+  build_loader: "possible leak: the app's build config sets a loader for this file"
+};
+var POSSIBLE_LEAK_NOTE = {
+  names_reach_no_server_call: "For a possible leak where the imported names reach no server call, GitTopo followed every name the client file imports and none reaches the server code in the imported file. GitTopo reads the source and does not run the build, so it cannot confirm that the server code stays out of the browser. To be sure, move those names into a file without server code.",
+  build_loader: "For a possible leak in a file the app's build config sets a loader for, the app's build config adds a loader rule for the imported file. GitTopo does not run the build or the loader, so it cannot confirm whether server code reaches the browser. Check what the loader returns."
+};
 function describePair(pair, html = false) {
   const name = (ref) => {
     const text = JSON.stringify(ref).slice(1, -1);
     return html ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>` : text;
   };
-  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+  const detail = pair.possibleBecause === "names_reach_no_server_call" && pair.importedNames?.length && pair.serverClients?.length ? `possible leak: it imports only ${pair.importedNames.map(name).join(", ")}, which ${pair.importedNames.length === 1 ? "reaches" : "reach"} only built-in values and code in this repository, none of which uses ${pair.serverClients.map(name).join(", ")}` : pair.possibleBecause && POSSIBLE_LEAK_LABEL[pair.possibleBecause];
+  const possible = detail ? ` (${detail})` : "";
+  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}${possible}`;
 }
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
@@ -11920,8 +11955,12 @@ function renderActionStepSummary(params) {
     for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
       lines.push(`<li>${describePair(leak, true)}</li>`);
     }
+    lines.push("</ul>");
+    const reasons = new Set(params.leaks.flatMap((leak) => leak.possibleBecause ?? []));
+    for (const reason of [...reasons].sort()) {
+      lines.push("", `${POSSIBLE_LEAK_NOTE[reason]} A possible leak still counts.`);
+    }
     lines.push(
-      "</ul>",
       "",
       "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
       "",
@@ -12079,10 +12118,24 @@ async function runZeroTrustAction(options) {
   const redactedNames = redact ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label])) : void 0;
   const displayName = (id, ref) => redactedNames ? redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown" : ref;
   const leaks = detectClientToServerLeaks(analyzed).map(
-    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+    ({
+      sourceNodeId,
+      sourceRef,
+      targetNodeId,
+      targetRef,
+      edgeKind,
+      possibleBecause,
+      symbols,
+      targetServerClients
+    }) => ({
       source: displayName(sourceNodeId, sourceRef),
       target: displayName(targetNodeId, targetRef),
-      imports: edgeKind === "import"
+      imports: edgeKind === "import",
+      ...possibleBecause ? { possibleBecause } : {},
+      ...possibleBecause && !redact ? {
+        importedNames: symbols.filter((s) => s !== "*" && s !== "import()"),
+        serverClients: targetServerClients
+      } : {}
     })
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });

@@ -33,11 +33,15 @@ export interface RepoHealthIssue {
   impactCount: number;
   pointsDeducted: number;
   likelyOnly?: true;
+  possibleBecause?: PossibleLeakReason;
 }
 
 export interface RepoHealthMetrics {
   clientToServerLeaks: number;
-  /** Included in clientToServerLeaks. The only evidence is a likely database query. */
+  /**
+   * Included in clientToServerLeaks. Possible leaks: the only evidence is a likely database query,
+   * or the leak's possibleBecause names another reason the source cannot confirm it.
+   */
   likelyClientToServerLeaks?: number;
   circularDeps: number;
   highBlastRadiusFiles: number;
@@ -63,6 +67,14 @@ export interface RepoHealthScore {
 
 export type BoundaryLeakReason = "db_table" | "api_route" | "server_module" | "server_sdk";
 
+/**
+ * Why the source shows a leak only as possible, other than likely database queries. The leak is
+ * also `likelyOnly`, so it is counted and shown with the other possible leaks.
+ * - names_reach_no_server_call: the map marks every import behind it `namesReachNoServerCall`.
+ * - build_loader: the app's build config adds a loader rule for the imported file.
+ */
+export type PossibleLeakReason = "names_reach_no_server_call" | "build_loader";
+
 export interface ClientToServerLeakDetail {
   sourceNodeId: string;
   sourceRef: string;
@@ -75,9 +87,14 @@ export interface ClientToServerLeakDetail {
   targetTables: string[];
   /** Tables with at least one likely query, even when another query is proven. */
   likelyTargetTables?: string[];
-  /** The only evidence for this leak is one or more likely database queries. */
+  /**
+   * The source shows this leak only as possible. Without possibleBecause, the only evidence is one
+   * or more likely database queries.
+   */
   likelyOnly?: true;
   queryNote?: string;
+  /** Set when the leak is possible for a reason other than likely queries. */
+  possibleBecause?: PossibleLeakReason;
   targetServerClients: string[];
   targetServerOnlyMark: boolean;
 }
@@ -554,6 +571,8 @@ interface FoundClientToServerLeak {
   leak: ClientToServerLeakDetail;
   isOwnDatabaseCall: boolean;
   importsTable: boolean;
+  /** Every link behind the leak is an import marked namesReachNoServerCall. */
+  namesReachNoServerCall: boolean;
 }
 
 export function describeUnconfirmedClientToServerLeaks(count: number): string {
@@ -567,6 +586,36 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
       : `The queries to ${joinList(likely)} are likely, not proven.`;
   const both = likely.filter((table) => certain?.has(table));
   return both.length ? `${note} There is also a proven query to ${joinList(both)}.` : note;
+}
+
+function marksNoServerCallReached(edge: GraphEdge): boolean {
+  return edge.kind === "import" && edge.namesReachNoServerCall === true;
+}
+
+function importedNames(leak: ClientToServerLeakDetail): string[] {
+  return leak.symbols.filter((s) => s !== "*" && s !== "import()");
+}
+
+/**
+ * What the source shows for a possible leak with a reason in possibleBecause, what GitTopo cannot
+ * confirm, and what to do. Undefined for any other leak.
+ */
+export function describePossibleLeak(leak: ClientToServerLeakDetail): string | undefined {
+  if (leak.possibleBecause === "build_loader") {
+    return `The app's build config adds a loader rule for ${leak.targetRef}. GitTopo reads the source and does not run the build or the loader, so it cannot confirm whether server code reaches the browser. Check what the loader returns for ${leak.targetRef}.`;
+  }
+  if (leak.possibleBecause === "names_reach_no_server_call") {
+    const names = importedNames(leak);
+    const clients = joinList(leak.targetServerClients);
+    const taken = names.length
+      ? `${leak.sourceRef} imports only ${joinList(names)}, and GitTopo followed ${names.length === 1 ? "it" : "each of them"} through the files it read: ${names.length === 1 ? "it reaches" : "they reach"} only built-in values and code in this repository, none of which uses ${clients}`
+      : `${leak.sourceRef} imports the file only for what it does when it loads`;
+    const move = names.length
+      ? `move ${joinList(names)} into a file without server code, or keep the server code in a file that ${leak.sourceRef} does not import`
+      : `keep the server code in a file that ${leak.sourceRef} does not import`;
+    return `${leak.targetRef} also holds code that uses the server client ${clients}. ${taken}, and the files loaded with the import create no client when they load. GitTopo reads the source and does not run the build, so it cannot confirm that the server code stays out of the browser. To be sure, ${move}.`;
+  }
+  return undefined;
 }
 
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
@@ -613,6 +662,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
         existing.line = edge.line;
       }
       found.isOwnDatabaseCall ||= isOwnDatabaseCall(edge);
+      found.namesReachNoServerCall &&= marksNoServerCallReached(edge);
       continue;
     }
 
@@ -641,6 +691,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
       },
       isOwnDatabaseCall: isOwnDatabaseCall(edge),
       importsTable: reason === "db_table" && edge.kind === "import",
+      namesReachNoServerCall: marksNoServerCallReached(edge),
     });
   }
 
@@ -668,6 +719,25 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
       if (proof.length)
         leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
     }
+  }
+
+  for (const found of leakByPair.values()) {
+    const { leak } = found;
+    if (leak.likelyOnly) continue;
+    if (
+      leak.edgeKind === "import" &&
+      nodeMap.get(leak.targetNodeId)?.buildConfigSetsLoader === true
+    ) {
+      leak.possibleBecause = "build_loader";
+    } else if (
+      found.namesReachNoServerCall &&
+      leak.reason === "server_module" &&
+      !leak.targetServerOnlyMark &&
+      leak.targetTables.length === 0
+    ) {
+      leak.possibleBecause = "names_reach_no_server_call";
+    }
+    if (leak.possibleBecause) leak.likelyOnly = true;
   }
 
   return [...leakByPair.values()].sort(
@@ -1008,9 +1078,13 @@ export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string
 
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} Database tables can be used only from server code.`;
+    const possible = describePossibleLeak(leak);
+    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} Database tables can be used only from server code.${possible ? ` ${possible}` : ""}`;
   }
   if (leak.reason === "api_route") {
+    const possible = describePossibleLeak(leak);
+    if (possible)
+      return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef}. ${possible}`;
     return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
   }
   if (leak.reason === "server_sdk") {
@@ -1019,9 +1093,11 @@ function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
   }
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
   const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}`;
-  const risk = "Loading it at run time puts that server code in the browser bundle.";
+  const possible = describePossibleLeak(leak);
+  if (leak.possibleBecause === "names_reach_no_server_call") return `${introduction}. ${possible}`;
+  const risk = possible ?? "Loading it at run time puts that server code in the browser bundle.";
   if (leak.queryNote)
-    return `${introduction}. ${leak.queryNote}${leak.likelyOnly ? "" : ` ${risk}`}`;
+    return `${introduction}. ${leak.queryNote}${leak.likelyOnly && !possible ? "" : ` ${risk}`}`;
   return `${introduction}, which is server code: it ${joinList(proof)}. ${risk}`;
 }
 
@@ -1065,15 +1141,46 @@ function buildHighBlastSummary(hotspot: HighBlastRadiusDetail): string {
   return `Editing ${hotspot.filePath} affects ${hotspot.upstreamCount} dependent files (${hotspot.impactCount} connected items total)${exampleSuffix}.`;
 }
 
-function buildHealthSummary(metrics: RepoHealthMetrics): string {
+/** How many of the possible leaks have each reason; likely queries are the possible leaks without one. */
+export function countPossibleLeaks(
+  leaks: readonly { likelyOnly?: true; possibleBecause?: PossibleLeakReason }[],
+): {
+  likelyQueries: number;
+  namesReachNoServerCall: number;
+  buildLoader: number;
+} {
+  const count = (reason: PossibleLeakReason) =>
+    leaks.filter((leak) => leak.possibleBecause === reason).length;
+  return {
+    likelyQueries: leaks.filter((leak) => leak.likelyOnly && !leak.possibleBecause).length,
+    namesReachNoServerCall: count("names_reach_no_server_call"),
+    buildLoader: count("build_loader"),
+  };
+}
+
+function buildHealthSummary(
+  metrics: RepoHealthMetrics,
+  leaks: readonly ClientToServerLeakDetail[],
+): string {
   const parts: string[] = [];
   if (metrics.clientToServerLeaks > 0) {
-    const likely = metrics.likelyClientToServerLeaks ?? 0;
-    const certain = metrics.clientToServerLeaks - likely;
+    const possible = countPossibleLeaks(leaks);
+    const likely = possible.likelyQueries;
+    const unreached = possible.namesReachNoServerCall;
+    const loader = possible.buildLoader;
+    const certain = metrics.clientToServerLeaks - (metrics.likelyClientToServerLeaks ?? 0);
     if (certain) parts.push(pluralize(certain, "client-to-server boundary leak"));
     if (likely)
       parts.push(
         `${pluralize(likely, "possible client-to-server boundary leak")} based only on likely queries (not proven)`,
+      );
+    if (unreached)
+      parts.push(
+        `${pluralize(unreached, "possible client-to-server boundary leak")} whose imported names reach no server call (not proven)`,
+      );
+    if (loader)
+      parts.push(
+        `${pluralize(loader, "possible client-to-server boundary leak")} in files the app's build config sets a loader for (not proven)`,
       );
   }
   if (metrics.circularDeps > 0) {
@@ -1162,6 +1269,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       title: buildBoundaryLeakTitle(leak),
       summary: buildBoundaryLeakSummary(leak),
       ...(leak.likelyOnly ? { likelyOnly: true } : {}),
+      ...(leak.possibleBecause ? { possibleBecause: leak.possibleBecause } : {}),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
       impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,
       pointsDeducted,
@@ -1304,7 +1412,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     aiSdksDetected,
   };
 
-  let summary = buildHealthSummary(metrics);
+  let summary = buildHealthSummary(metrics, leaks);
   if (
     issues.length > 0 &&
     metrics.clientToServerLeaks === 0 &&

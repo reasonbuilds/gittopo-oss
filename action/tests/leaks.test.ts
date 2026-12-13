@@ -164,6 +164,60 @@ it("shows quotes, tabs and newlines in file names without splitting the pair", a
   );
 });
 
+it("marks a possible leak in the list, says once why it cannot be confirmed, and names no file in that note", async () => {
+  const irResult = await runMain({
+    INPUT_WORKING_DIRECTORY: await project(),
+    INPUT_DRY_RUN: "true",
+  });
+  const summary = renderActionStepSummary({
+    ...irResult,
+    failedCycleGate: false,
+    failedLeakGate: true,
+    leaks: [
+      {
+        source: "a1.tsx",
+        target: "b2.ts",
+        imports: true,
+        possibleBecause: "names_reach_no_server_call",
+      },
+      {
+        source: "c3.tsx",
+        target: "b2.ts",
+        imports: true,
+        possibleBecause: "names_reach_no_server_call",
+        importedNames: ["fmt", "<x>"],
+        serverClients: ["Upstash Redis"],
+      },
+      { source: "d4.tsx", target: "e5.js", imports: true, possibleBecause: "build_loader" },
+      { source: "f6.tsx", target: "g7.ts", imports: true },
+    ],
+  });
+  expect(summary).toContain(
+    "<li><code>a1.tsx</code> imports <code>b2.ts</code> (possible leak: the imported names reach no server call)</li>",
+  );
+  expect(summary).toContain(
+    "<li><code>c3.tsx</code> imports <code>b2.ts</code> (possible leak: it imports only <code>fmt</code>, <code>&lt;x&gt;</code>, which reach only built-in values and code in this repository, none of which uses <code>Upstash Redis</code>)</li>",
+  );
+  expect(summary).toContain(
+    "<li><code>d4.tsx</code> imports <code>e5.js</code> (possible leak: the app's build config sets a loader for this file)</li>",
+  );
+  expect(summary).toContain("<li><code>f6.tsx</code> imports <code>g7.ts</code></li>");
+  const notes = summary.split("\n").filter((line) => line.startsWith("For a possible leak"));
+  expect(notes).toHaveLength(2);
+  for (const note of notes) {
+    expect(note).toContain("A possible leak still counts.");
+    expect(note).not.toMatch(/a1|b2|c3|d4|e5|f6|g7/);
+  }
+  expect(summary).toContain("With `fail-on-leaks` on, this fails the step");
+  const plain = renderActionStepSummary({
+    ...irResult,
+    failedCycleGate: false,
+    failedLeakGate: true,
+    leaks: [{ source: "f6.tsx", target: "g7.ts", imports: true }],
+  });
+  expect(plain).not.toContain("possible");
+});
+
 it.each([true, false])(
   "says files left out by the file limit were not checked for server code (enabled=%s)",
   async (enabled) => {

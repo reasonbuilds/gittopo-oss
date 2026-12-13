@@ -10,6 +10,7 @@ import {
   type GraphNode,
   type ImpactDirection,
   type NodeKind,
+  type PossibleLeakReason,
   type RiskLevel,
   type RunCoverage,
   appKeyOfFilePath,
@@ -18,6 +19,7 @@ import {
   areaNameFromId,
   computeBlastRadius,
   computePrArchitectureDiff,
+  describePossibleLeak,
   describeTableQueryEvidence,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
@@ -256,6 +258,9 @@ export interface ClientToServerLeak {
   symbols: string[];
   line?: number;
   queryNote?: string;
+  /** Why the source shows this leak only as possible; it still counts. */
+  possibleBecause?: PossibleLeakReason;
+  possibleNote?: string;
 }
 
 export interface CoupledNodeMetric {
@@ -276,6 +281,7 @@ export interface BoundaryHealthResult extends FileLimitFields {
   cycles: Array<{ nodes: string[]; size: number }>;
   clientToServerLeakCount: number;
   likelyLeakNote?: string;
+  possibleLeakNote?: string;
   clientToServerLeaks: ClientToServerLeak[];
   /** Possible leaks in a map made before type-only links were marked; they do not make the status unhealthy. */
   unconfirmedClientToServerLeakCount: number;
@@ -1128,13 +1134,18 @@ export function checkBoundaryHealth(
   const cycleReport = detectCycles(ctx.ir, { excludeUtilities });
 
   const leakDetails = detectClientToServerLeaks(ctx.ir);
-  const likelyOnly = leakDetails.filter((leak) => leak.likelyOnly).length;
+  const likelyOnly = leakDetails.filter((leak) => leak.likelyOnly && !leak.possibleBecause).length;
+  const possible = leakDetails.filter((leak) => leak.possibleBecause).length;
   const clientToServerLeaks: ClientToServerLeak[] = leakDetails.map((leak) => ({
     source: leak.sourceRef,
     target: leak.targetRef,
     edgeKind: leak.edgeKind,
     reason: leak.reason,
     ...(leak.queryNote && { queryNote: leak.queryNote }),
+    ...(leak.possibleBecause && {
+      possibleBecause: leak.possibleBecause,
+      possibleNote: describePossibleLeak(leak) ?? "",
+    }),
     symbols: leak.symbols.slice(0, 6),
     ...(leak.line !== undefined ? { line: leak.line } : {}),
   }));
@@ -1197,6 +1208,9 @@ export function checkBoundaryHealth(
     clientToServerLeakCount: clientToServerLeaks.length,
     ...(likelyOnly > 0 && {
       likelyLeakNote: `${likelyOnly} of ${clientToServerLeaks.length} findings rely only on likely database queries, not proven queries.`,
+    }),
+    ...(possible > 0 && {
+      possibleLeakNote: `${possible} of ${clientToServerLeaks.length} findings are possible leaks that GitTopo cannot confirm from the source; each one's possibleNote says why. They still count.`,
     }),
     clientToServerLeaks: clientToServerLeaks.slice(0, 20),
     unconfirmedClientToServerLeakCount: unconfirmedLeakCount,

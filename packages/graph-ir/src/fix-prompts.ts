@@ -9,6 +9,7 @@ import {
   type RepoHealthScore,
   type TangleWithLinkKinds,
   describeDatabaseTableUse,
+  describePossibleLeak,
   describeServerCodeProof,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
@@ -139,6 +140,42 @@ function buildBoundaryLeakPrompt(
   const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
   const callsDatabase = leak ? leakCallsDatabase(leak) : false;
   const howText = describeImportForPrompt(leak, targetRef);
+  const possible = leak ? describePossibleLeak(leak) : undefined;
+  if (leak && possible) {
+    const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
+    const proof =
+      leak.possibleBecause === "build_loader" && leak.reason === "server_module"
+        ? describeServerCodeProof(leak)
+        : [];
+    const steps =
+      leak.possibleBecause === "build_loader"
+        ? [
+            `Open the loader rule that the app's build config adds for \`${targetRef}\` and check what the loader returns. If it holds no server code, no repair is needed for this finding.`,
+            `If it does, keep that code in a server file and give \`${sourceRef}\` the data through props, an API route, or a Server Action instead.`,
+          ]
+        : [
+            names.length > 0
+              ? `Move ${formatSymbols(names)} into a file without server code and import it from there, or keep the server code of \`${targetRef}\` in a file that \`${sourceRef}\` does not import.`
+              : `Keep the server code of \`${targetRef}\` in a file that \`${sourceRef}\` does not import.`,
+          ];
+    return {
+      id: `fix:${issue.id}`,
+      issueId: issue.id,
+      severity: issue.severity,
+      category: issue.category,
+      title: `Check a possible client-to-server leak in ${sourceRef}`,
+      estimatedImpact: "Checks a possible leak before changing client code",
+      affectedFiles: issue.affectedFiles,
+      prompt: [
+        `Check the possible client-to-server leak where \`${sourceRef}\` (\`"use client"\`) ${howText}${lineText}.`,
+        ...(proof.length > 0 ? [`\`${targetRef}\` is server code: it ${proof.join("; ")}.`] : []),
+        possible,
+        "",
+        ...steps,
+        ...rerunLines(command, `- After a repair, run the tests and re-run \`${command}\`.`),
+      ].join("\n"),
+    };
+  }
   if (leak?.likelyOnly) {
     return {
       id: `fix:${issue.id}`,
@@ -796,7 +833,7 @@ export function generateCompactAgentContext(
     );
     for (const leak of leaks.slice(0, 5)) {
       lines.push(
-        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\` (${formatSymbols(leak.symbols)})${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
+        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\` (${formatSymbols(leak.symbols)})${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}${leak.possibleBecause ? ` ${describePossibleLeak(leak)}` : ""}`,
       );
     }
     if (leaks.length > 5) {

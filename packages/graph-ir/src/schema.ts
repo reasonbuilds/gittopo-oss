@@ -76,6 +76,8 @@ export const GraphNodeSchema = z
      * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
      */
     serverOnly: z.boolean().optional(),
+    /** True when the app's build config adds a loader rule for this file. */
+    buildConfigSetsLoader: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })
@@ -94,6 +96,12 @@ export const GraphEdgeSchema = z
     line: z.number().int().positive().optional(),
     /** True when every name behind this link is used only as a type, so TypeScript removes it. */
     typeOnly: z.boolean().optional(),
+    /**
+     * True on an import from a "use client" file when every name it imports was followed through
+     * files the analyzer read and none reaches a server call, and every file loaded for the import
+     * runs only code that creates no client when it loads.
+     */
+    namesReachNoServerCall: z.boolean().optional(),
   })
   .strict();
 

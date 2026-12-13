@@ -17,8 +17,9 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { GITTOPO_CLI_COMMAND, parseGraphIR } from "@gittopo/graph-ir";
+import { GITTOPO_CLI_COMMAND, type RepoHealthIssue, parseGraphIR } from "@gittopo/graph-ir";
 import { afterEach, describe, expect, it } from "vitest";
+import { describePossibleLeakCounts } from "../src/commands.js";
 import { type CliIO, runCli } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
@@ -362,6 +363,33 @@ describe("@gittopo/cli", () => {
     const missingChanged = createCaptureIO();
     expect(await runCli(["blast", "missing.json"], missingChanged.io)).toBe(1);
     expect(missingChanged.stderr.join("\n")).toContain("--changed");
+  });
+
+  it("counts each kind of possible leak apart inside the leak count on `gittopo score`", () => {
+    const issue = (extra: Partial<RepoHealthIssue>): RepoHealthIssue => ({
+      id: "leak",
+      category: "boundary_leak",
+      severity: "high",
+      title: "",
+      summary: "",
+      affectedFiles: [],
+      impactCount: 1,
+      pointsDeducted: 1,
+      ...extra,
+    });
+    expect(describePossibleLeakCounts([issue({}), issue({})])).toBe("");
+    expect(
+      describePossibleLeakCounts([
+        issue({}),
+        issue({ likelyOnly: true }),
+        ...[1, 2].map(() =>
+          issue({ likelyOnly: true, possibleBecause: "names_reach_no_server_call" }),
+        ),
+        ...[1, 2, 3].map(() => issue({ likelyOnly: true, possibleBecause: "build_loader" })),
+      ]),
+    ).toBe(
+      " (1 based only on likely database queries, not proven; 2 whose imported names reach no server call, not proven; 3 in files the build config sets a loader for, not proven)",
+    );
   });
 
   it("prints Architecture Audit with grade, metrics, issues, refactoring prompt preview, and next steps via `gittopo score`", async () => {

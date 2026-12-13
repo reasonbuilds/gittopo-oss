@@ -5,6 +5,7 @@ import { analyzeRepositoryWithCoverage, redactGraphIR } from "@gittopo/analyzer"
 import {
   type CycleReport,
   type GraphIR,
+  type PossibleLeakReason,
   type RiskLevel,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
@@ -211,7 +212,23 @@ interface LeakPair {
   source: string;
   target: string;
   imports: boolean;
+  possibleBecause?: PossibleLeakReason;
+  /** The names the client imports and the server clients of the file, left out when names are hidden. */
+  importedNames?: string[];
+  serverClients?: string[];
 }
+
+const POSSIBLE_LEAK_LABEL: Record<PossibleLeakReason, string> = {
+  names_reach_no_server_call: "possible leak: the imported names reach no server call",
+  build_loader: "possible leak: the app's build config sets a loader for this file",
+};
+
+const POSSIBLE_LEAK_NOTE: Record<PossibleLeakReason, string> = {
+  names_reach_no_server_call:
+    "For a possible leak where the imported names reach no server call, GitTopo followed every name the client file imports and none reaches the server code in the imported file. GitTopo reads the source and does not run the build, so it cannot confirm that the server code stays out of the browser. To be sure, move those names into a file without server code.",
+  build_loader:
+    "For a possible leak in a file the app's build config sets a loader for, the app's build config adds a loader rule for the imported file. GitTopo does not run the build or the loader, so it cannot confirm whether server code reaches the browser. Check what the loader returns.",
+};
 
 function describePair(pair: LeakPair, html = false): string {
   const name = (ref: string) => {
@@ -220,7 +237,14 @@ function describePair(pair: LeakPair, html = false): string {
       ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>`
       : text;
   };
-  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+  const detail =
+    pair.possibleBecause === "names_reach_no_server_call" &&
+    pair.importedNames?.length &&
+    pair.serverClients?.length
+      ? `possible leak: it imports only ${pair.importedNames.map(name).join(", ")}, which ${pair.importedNames.length === 1 ? "reaches" : "reach"} only built-in values and code in this repository, none of which uses ${pair.serverClients.map(name).join(", ")}`
+      : pair.possibleBecause && POSSIBLE_LEAK_LABEL[pair.possibleBecause];
+  const possible = detail ? ` (${detail})` : "";
+  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}${possible}`;
 }
 
 export function renderActionStepSummary(params: {
@@ -314,8 +338,12 @@ export function renderActionStepSummary(params: {
     for (const leak of params.leaks.slice(0, SUMMARY_LIST_LIMIT)) {
       lines.push(`<li>${describePair(leak, true)}</li>`);
     }
+    lines.push("</ul>");
+    const reasons = new Set(params.leaks.flatMap((leak) => leak.possibleBecause ?? []));
+    for (const reason of [...reasons].sort()) {
+      lines.push("", `${POSSIBLE_LEAK_NOTE[reason]} A possible leak still counts.`);
+    }
     lines.push(
-      "</ul>",
       "",
       "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
       "",
@@ -500,10 +528,26 @@ export async function runZeroTrustAction(
   const displayName = (id: string, ref: string) =>
     redactedNames ? (redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown") : ref;
   const leaks = detectClientToServerLeaks(analyzed).map(
-    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+    ({
+      sourceNodeId,
+      sourceRef,
+      targetNodeId,
+      targetRef,
+      edgeKind,
+      possibleBecause,
+      symbols,
+      targetServerClients,
+    }) => ({
       source: displayName(sourceNodeId, sourceRef),
       target: displayName(targetNodeId, targetRef),
       imports: edgeKind === "import",
+      ...(possibleBecause ? { possibleBecause } : {}),
+      ...(possibleBecause && !redact
+        ? {
+            importedNames: symbols.filter((s) => s !== "*" && s !== "import()"),
+            serverClients: targetServerClients,
+          }
+        : {}),
     }),
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });

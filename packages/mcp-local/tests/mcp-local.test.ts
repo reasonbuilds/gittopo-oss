@@ -1149,6 +1149,107 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
+  const KEPT_ORDER = [
+    "areaTotals",
+    "fileLimitNotice",
+    "baseFileLimitNotice",
+    "coverageNotices",
+    "baseCoverageNotices",
+  ] as const;
+  const keptFields: Record<(typeof KEPT_ORDER)[number], unknown> = {
+    areaTotals: { ownFiles: 1, outsideItems: 2 },
+    fileLimitNotice: "File limit: 7 code files dropped.",
+    baseFileLimitNotice: "File limit on the base map: 3 code files dropped.",
+    coverageNotices: ["Folders not read: 2."],
+    baseCoverageNotices: ["Base folders not read: 1."],
+  };
+  const withFields = (keys: readonly string[], filler: string) =>
+    Object.fromEntries([
+      ...KEPT_ORDER.filter((key) => keys.includes(key)).map((key) => [key, keptFields[key]]),
+      ["filler", filler],
+    ]);
+
+  it("keeps each kept field of a cut answer whole and in one order, whichever of them are present", () => {
+    const filler = "x".repeat(9000);
+    const subsets: string[][] = [[...KEPT_ORDER]];
+    for (const key of KEPT_ORDER) {
+      subsets.push([key]);
+      subsets.push(KEPT_ORDER.filter((other) => other !== key));
+    }
+    for (const keys of subsets) {
+      const sent = serializeCompactToolOutput(withFields(keys, filler));
+      const cut = JSON.parse(sent);
+      expect(Object.keys(cut)).toEqual([
+        "truncated",
+        "maxChars",
+        ...KEPT_ORDER.filter((key) => keys.includes(key)),
+        "preview",
+      ]);
+      for (const key of keys) expect(cut[key]).toEqual(keptFields[key as keyof typeof keptFields]);
+      expect(sent.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS);
+      expect(cut.preview.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("cuts a long answer the same way with or without the totals, apart from keeping them", () => {
+    const quotes = '"'.repeat(9000);
+    // No kept field: cut as on main, at a fixed preview length, so escaped characters can pass the limit.
+    const bare = serializeCompactToolOutput({ filler: quotes });
+    expect(Object.keys(JSON.parse(bare))).toEqual(["truncated", "maxChars", "preview"]);
+    expect(JSON.parse(bare).preview).toHaveLength(MAX_TOOL_OUTPUT_CHARS - 82);
+    expect(bare.length).toBeGreaterThan(MAX_TOOL_OUTPUT_CHARS);
+    // Any kept field: the preview is shortened until the answer fits the limit, totals alone included.
+    for (const keys of [["coverageNotices"], ["areaTotals"], ["areaTotals", "coverageNotices"]]) {
+      const sent = serializeCompactToolOutput(withFields(keys, quotes));
+      expect(sent.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS);
+      expect(JSON.parse(sent).preview.length).toBeGreaterThan(0);
+    }
+    // Kept fields longer than the limit: kept whole, with an empty preview, over the limit.
+    const long = { ...keptFields, coverageNotices: ["n".repeat(8000)], filler: "x" };
+    const over = JSON.parse(serializeCompactToolOutput(long));
+    expect(over.areaTotals).toEqual(keptFields.areaTotals);
+    expect(over.coverageNotices).toEqual(long.coverageNotices);
+    expect(over.preview).toBe("");
+    // An answer within the limit is never cut, whatever it keeps.
+    const short = withFields([...KEPT_ORDER], "x");
+    expect(serializeCompactToolOutput(short)).toBe(JSON.stringify(short));
+  });
+
+  it("gives the totals of an area that is not listed whole even when they take the answer past the limit", () => {
+    const withTable = (labelLength: number): GraphIR => {
+      const map = areaMap(300, 1);
+      return {
+        ...map,
+        nodes: [
+          ...map.nodes,
+          {
+            id: "table:pad",
+            label: "x".repeat(labelLength),
+            kind: "db_table",
+            lane: "data",
+            exportedSymbols: [],
+          },
+        ],
+      };
+    };
+    const withoutTotals = (n: number) => {
+      const { areaTotals: _totals, ...rest } = getArchitectureOverview(
+        { ir: withTable(n) },
+        { domain: "ui" },
+      );
+      return JSON.stringify(rest).length;
+    };
+    const pad = MAX_TOOL_OUTPUT_CHARS - 10 - withoutTotals(0);
+    expect(withoutTotals(pad)).toBe(MAX_TOOL_OUTPUT_CHARS - 10);
+    const answer = getArchitectureOverview({ ir: withTable(pad) }, { domain: "ui" });
+    expect(answer.domainNodes).toHaveLength(30);
+    expect(answer.areaTotals).toEqual({ ownFiles: 300, outsideItems: 1 });
+    expect(JSON.stringify(answer).length).toBeGreaterThan(MAX_TOOL_OUTPUT_CHARS);
+    const sent = serializeCompactToolOutput(answer);
+    expect(isCut(answer)).toBe(true);
+    expect(JSON.parse(sent).areaTotals).toEqual({ ownFiles: 300, outsideItems: 1 });
+  });
+
   it("gives no totals when the answer is whole and lists every file and outside item", () => {
     const answer = getArchitectureOverview({ ir: areaMap(3, 1) }, { domain: "ui" });
     expect(answer.areaTotals).toBeUndefined();

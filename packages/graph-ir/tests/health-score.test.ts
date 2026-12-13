@@ -2676,6 +2676,24 @@ describe("the words of the client-to-server check", () => {
     });
   });
 
+  it("words a proven leak by the import form only where the map can show it", () => {
+    const named = graphWith(
+      [clientNode, codeNode("lib/lookup.ts"), table("Order")],
+      [
+        edge("file:lib/lookup.ts", "table:Order", "db_query", ["order.findMany"]),
+        edge(client, "file:lib/lookup.ts", "import", ["import()"]),
+      ],
+    );
+    const hidden: GraphIR = { ...named, redacted: true };
+    const first = (graph: GraphIR) => scoreRepoHealth(graph).issues[0]?.summary;
+    expect(first(named)).toBe(
+      '"use client" file components/panel.tsx loads lib/lookup.ts with a dynamic import(), which holds server code: it queries Order. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads.',
+    );
+    expect(first(hidden)).toBe(
+      '"use client" file components/panel.tsx imports lib/lookup.ts, which holds server code: it queries Order. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads.',
+    );
+  });
+
   it("gives repair prompts the same limit and an impact line that names no bundle", () => {
     const promptOf = (name: string) => generateFixPrompts(cases[name] as GraphIR)[0];
     const lines = (name: string) => promptOf(name)?.prompt.split("\n") ?? [];

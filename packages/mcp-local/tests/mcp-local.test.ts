@@ -1204,6 +1204,11 @@ describe("@gittopo/mcp-local", () => {
       expect(sent.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS);
       expect(JSON.parse(sent).preview.length).toBeGreaterThan(0);
     }
+    for (const keys of [["coverageNotices"], ["areaTotals"], [...KEPT_ORDER]]) {
+      expect(serializeCompactToolOutput(withFields(keys, "a".repeat(9000)))).toHaveLength(
+        MAX_TOOL_OUTPUT_CHARS,
+      );
+    }
     // Kept fields longer than the limit: kept whole, with an empty preview, over the limit.
     const long = { ...keptFields, coverageNotices: ["n".repeat(8000)], filler: "x" };
     const over = JSON.parse(serializeCompactToolOutput(long));

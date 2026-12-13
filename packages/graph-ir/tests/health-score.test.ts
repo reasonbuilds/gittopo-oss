@@ -2122,6 +2122,10 @@ describe("the rule that decides what proves server code", () => {
         codeNode("tests/helpers/action-only.tsx", client),
         codeNode("e2e/demo/app/page.tsx", client),
         codeNode("e2e/demo/components/stub.tsx", client),
+        codeNode("tests/api/rows.ts", { kind: "api_route", lane: "api" }),
+        codeNode("tests/helpers/route-call-only.tsx", client),
+        codeNode("app/tests/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("tests/helpers/test-page-row.tsx", client),
       ],
       [
         edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
@@ -2137,6 +2141,9 @@ describe("the rule that decides what proves server code", () => {
         edge("file:app/shop/page.tsx", "file:app/shop/actions.ts", "server_action_call", ["save"]),
         edge("file:app/shop/actions.ts", "file:tests/helpers/action-only.tsx", "import", ["Row"]),
         edge("file:e2e/demo/app/page.tsx", "file:e2e/demo/components/stub.tsx", "import", ["S"]),
+        edge("file:app/shop/page.tsx", "file:tests/api/rows.ts", "route_call", ["GET"]),
+        edge("file:tests/api/rows.ts", "file:tests/helpers/route-call-only.tsx", "import", ["Row"]),
+        edge("file:app/tests/page.tsx", "file:tests/helpers/test-page-row.tsx", "import", ["Row"]),
         ...[
           "stories/price-tag.tsx",
           "fixtures/basket.tsx",
@@ -2146,6 +2153,8 @@ describe("the rule that decides what proves server code", () => {
           "tests/helpers/api-only.tsx",
           "tests/helpers/action-only.tsx",
           "e2e/demo/components/stub.tsx",
+          "tests/helpers/route-call-only.tsx",
+          "tests/helpers/test-page-row.tsx",
         ].map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
       ],
     );
@@ -2156,6 +2165,7 @@ describe("the rule that decides what proves server code", () => {
       "tests/helpers/action-only.tsx",
       "tests/helpers/api-only.tsx",
       "tests/helpers/order-row.tsx",
+      "tests/helpers/test-page-row.tsx",
     ]);
   });
 

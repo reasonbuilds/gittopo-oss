@@ -69,7 +69,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     {
       title: "Architecture Overview",
       description:
-        "Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link).",
+        "Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link). Areas that share a name are shown with their app. If several areas match the domain you ask for, the answer lists them in matchingAreas instead; if none does, it says so and lists every area name.",
       inputSchema: GetArchitectureOverviewInputSchema.shape,
     },
     async (args) => answer(() => getArchitectureOverview(ctx, args)),

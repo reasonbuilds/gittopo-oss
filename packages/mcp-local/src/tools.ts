@@ -12,6 +12,10 @@ import {
   type NodeKind,
   type RiskLevel,
   type RunCoverage,
+  appKeyOfFilePath,
+  areaDisplayName,
+  areaDisplayNames,
+  areaNameFromId,
   computeBlastRadius,
   computePrArchitectureDiff,
   describeTableQueryEvidence,
@@ -54,7 +58,13 @@ const FILE_LIMIT_KEYS = [
 
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
-  domain: z.string().min(1).optional(),
+  domain: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "An area id or name, or part of one. When several areas match, the answer lists them in matchingAreas and shows no area; ask again with one of their ids. When none matches, the answer says so and lists every area name in areaNames.",
+    ),
 });
 export type GetArchitectureOverviewInput = z.infer<typeof GetArchitectureOverviewInputSchema>;
 
@@ -91,6 +101,14 @@ export type CheckBoundaryHealthInput = z.infer<typeof CheckBoundaryHealthInputSc
 
 export interface ArchitectureOverviewResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
+  /**
+   * Says why no area or another area is shown: several areas match the requested domain
+   * (listed in matchingAreas), none does (all names in areaNames), or the map names the
+   * area by an older form of id.
+   */
+  note?: string;
+  matchingAreas?: Array<{ id: string; label: string; nodeCount: number }>;
+  areaNames?: string[];
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
   stats: GraphIR["stats"];
@@ -407,24 +425,137 @@ export function resolvePrimaryNode(ir: GraphIR, rawQuery: string): GraphNode | n
   return candidates[0] ?? null;
 }
 
-function resolveDomainId(ir: GraphIR, query: string): string | null {
+type DomainLookup =
+  | { id: string; note?: string }
+  | { matches: GraphIR["domains"] }
+  | { none: true };
+
+function byId(a: { id: string }, b: { id: string }): number {
+  return compareLex(a.id, b.id);
+}
+
+/** The folder of a file's app as the file's path writes it, such as `apps/Web App`. */
+function appFolderOfFilePath(filePath: string): { appKey: string; folder: string } {
+  const appKey = appKeyOfFilePath(filePath);
+  return {
+    appKey,
+    folder: appKey === "main" ? "the root folder" : filePath.split("/").slice(0, 2).join("/"),
+  };
+}
+
+function listWords(items: readonly string[]): string {
+  return items.length > 1
+    ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+    : (items[0] ?? "");
+}
+
+/**
+ * An id that carries its app, such as `domain:main:mcp`, asked of a map whose area ids
+ * do not carry one. Its area is the one area with that area part that, by the map's own
+ * file paths, holds a file of that app's folder. A map whose paths are hidden cannot
+ * show this, so no area is found there.
+ */
+function olderFormArea(
+  ir: GraphIR,
+  names: ReadonlyMap<string, string>,
+  query: string,
+): { id: string; note: string } | undefined {
+  if (ir.redacted || !query.startsWith("domain:")) return undefined;
+  const body = query.slice("domain:".length);
+  const colon = body.lastIndexOf(":");
+  if (colon === -1) return undefined;
+  const appKey = body.slice(0, colon);
+  const area = body.slice(colon + 1);
+  const foldersOf = (domainId: string) => {
+    const folders = new Map<string, string>();
+    for (const node of ir.nodes) {
+      if (node.domainId !== domainId || node.filePath === undefined) continue;
+      const { appKey: key, folder } = appFolderOfFilePath(node.filePath);
+      folders.set(folder, key);
+    }
+    return [...folders]
+      .map(([folder, key]) => ({ folder, appKey: key }))
+      .sort((a, b) => compareLex(a.appKey, b.appKey) || compareLex(a.folder, b.folder));
+  };
+  const candidates = ir.domains.filter(
+    (d) =>
+      !d.id.slice("domain:".length).includes(":") &&
+      areaNameFromId(d.id).toLowerCase() === area &&
+      foldersOf(d.id).some((f) => f.appKey === appKey),
+  );
+  const [match] = candidates;
+  if (!match || candidates.length > 1) return undefined;
+  const folders = foldersOf(match.id);
+  const asked = folders.filter((f) => f.appKey === appKey).map((f) => f.folder);
+  const others = folders.filter((f) => f.appKey !== appKey).map((f) => f.folder);
+  const shown = areaDisplayName(names, match.id);
+  return {
+    id: match.id,
+    note: `This map has no area ${query}, because its area ids do not carry their app. Shown instead: ${match.id} ("${shown}"), the area of that name that holds files of ${listWords(asked)}.${
+      others.length > 0
+        ? ` It also holds files of ${others.length === 1 ? "1 other folder" : `${others.length} other folders`}: ${others.join(", ")}.`
+        : ""
+    }`,
+  };
+}
+
+function resolveDomain(
+  ir: GraphIR,
+  names: ReadonlyMap<string, string>,
+  query: string,
+): DomainLookup {
   const trimmed = query.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { none: true };
   const lower = trimmed.toLowerCase();
 
-  const exact = ir.domains.find(
-    (d) =>
-      d.id === trimmed ||
-      d.id.toLowerCase() === lower ||
-      d.id.toLowerCase() === `domain:${lower}` ||
-      d.label.toLowerCase() === lower,
-  );
-  if (exact) return exact.id;
+  const exact = ir.domains.find((d) => d.id === trimmed || d.id.toLowerCase() === lower);
+  if (exact) return { id: exact.id };
+
+  const name = lower.startsWith("domain:") ? lower.slice("domain:".length) : lower;
+  const named = ir.domains
+    .filter(
+      (d) =>
+        d.label.toLowerCase() === name ||
+        areaDisplayName(names, d.id).toLowerCase() === name ||
+        areaNameFromId(d.id).toLowerCase() === name,
+    )
+    .sort(byId);
+  if (named.length > 1) return { matches: named };
+  if (named[0]) return { id: named[0].id };
+
+  const older = olderFormArea(ir, names, lower);
+  if (older) return older;
 
   const partial = ir.domains
     .filter((d) => d.id.toLowerCase().includes(lower) || d.label.toLowerCase().includes(lower))
-    .sort((a, b) => compareLex(a.id, b.id));
-  return partial[0]?.id ?? null;
+    .sort(byId);
+  if (partial.length > 1) return { matches: partial };
+  return partial[0] ? { id: partial[0].id } : { none: true };
+}
+
+function areaChoice(
+  ir: GraphIR,
+  names: ReadonlyMap<string, string>,
+  query: string,
+  lookup: DomainLookup,
+): Pick<ArchitectureOverviewResult, "note" | "matchingAreas" | "areaNames"> | undefined {
+  if ("matches" in lookup) {
+    return {
+      note: `${lookup.matches.length} areas match "${query}", so no single area is shown. Ask again with domain set to one of the ids in matchingAreas.`,
+      matchingAreas: lookup.matches.map((d) => ({
+        id: d.id,
+        label: areaDisplayName(names, d.id),
+        nodeCount: d.nodeCount,
+      })),
+    };
+  }
+  if ("none" in lookup) {
+    return {
+      note: `No area matches "${query}", so no area is shown. areaNames lists every area of this map; ask again with domain set to one of these names or to an id from domains.`,
+      areaNames: ir.domains.map((d) => areaDisplayName(names, d.id)).sort(compareLex),
+    };
+  }
+  return lookup.note ? { note: lookup.note } : undefined;
 }
 
 export function getArchitectureOverview(
@@ -433,11 +564,17 @@ export function getArchitectureOverview(
 ): ArchitectureOverviewResult {
   const input = GetArchitectureOverviewInputSchema.parse(rawInput);
   const requestedZoom = input.zoom_level ?? "L1";
+  const names = areaDisplayNames(ctx.ir.domains);
+  const repo = {
+    owner: ctx.ir.repo.owner,
+    name: ctx.ir.repo.name,
+    commitSha: ctx.ir.repo.commitSha,
+  };
 
-  const focusDomainId = input.domain
-    ? (resolveDomainId(ctx.ir, input.domain) ??
-      (input.domain.startsWith("domain:") ? input.domain : `domain:${input.domain.toLowerCase()}`))
-    : undefined;
+  const lookup = input.domain ? resolveDomain(ctx.ir, names, input.domain) : undefined;
+  const choice =
+    input.domain && lookup ? areaChoice(ctx.ir, names, input.domain, lookup) : undefined;
+  const focusDomainId = lookup && "id" in lookup ? lookup.id : undefined;
 
   const projected = focusDomainId
     ? projectSemanticZoom(ctx.ir, { level: "L2", focusDomainId })
@@ -448,7 +585,7 @@ export function getArchitectureOverview(
     .slice(0, 30)
     .map((d) => ({
       id: d.id,
-      label: d.label,
+      label: areaDisplayName(names, d.id),
       lane: d.lane,
       nodeCount: d.nodeCount,
     }));
@@ -501,13 +638,10 @@ export function getArchitectureOverview(
     ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
     : `?zoom=${requestedZoom}`;
 
-  return {
+  return noteShownPartOfList({
     ...fileLimitFields(ctx),
-    repo: {
-      owner: ctx.ir.repo.owner,
-      name: ctx.ir.repo.name,
-      commitSha: ctx.ir.repo.commitSha,
-    },
+    repo,
+    ...choice,
     zoomLevel: focusDomainId ? "L2" : requestedZoom,
     ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
     stats: ctx.ir.stats,
@@ -519,7 +653,53 @@ export function getArchitectureOverview(
     utilityCount: projected.utilityDock.length,
     hiddenNodeCount: projected.hiddenNodeCount,
     ...mapLinks(ctx, canvasPath),
-  };
+  });
+}
+
+/** How many entries of a list in the answer stay whole when the answer is cut to its preview. */
+function shownListEntries(
+  answer: ArchitectureOverviewResult,
+  key: "matchingAreas" | "areaNames",
+): number {
+  const list: readonly unknown[] = answer[key] ?? [];
+  const output = serializeCompactToolOutput(answer);
+  const cut = JSON.parse(output) as { truncated?: boolean; preview?: string };
+  if (cut.truncated !== true) return list.length;
+  const previewLength = cut.preview?.length ?? 0;
+  let end = JSON.stringify(answer).indexOf(`"${key}":[`) + key.length + 4;
+  let shown = 0;
+  for (const entry of list) {
+    end += JSON.stringify(entry).length + (shown > 0 ? 1 : 0);
+    if (end > previewLength) break;
+    shown += 1;
+  }
+  return shown;
+}
+
+/**
+ * An answer longer than the tool's output limit comes back cut. When the cut ends a list
+ * of areas early, the note says how many of the areas the answer still shows.
+ *
+ * Every count written with the same number of characters gives the note the same length,
+ * so the cut falls in the same place. The note takes the count that fits its own width.
+ * Where no width fits, such as 100 areas shown with a count of two digits and 99 with a
+ * count of three, the count is written with a space before it to the width of the total.
+ */
+function noteShownPartOfList(answer: ArchitectureOverviewResult): ArchitectureOverviewResult {
+  const key = answer.matchingAreas ? "matchingAreas" : answer.areaNames ? "areaNames" : undefined;
+  if (!key || answer.note === undefined) return answer;
+  const total = (answer[key] ?? []).length;
+  if (shownListEntries(answer, key) >= total) return answer;
+  const withNote = (shown: string): ArchitectureOverviewResult => ({
+    ...answer,
+    note: `${answer.note} This answer is longer than the tool's output limit, so it is cut and ${key} shows only the first ${shown} of these ${total} areas.`,
+  });
+  const width = String(total).length;
+  for (let digits = width; digits > 0; digits -= 1) {
+    const shown = String(shownListEntries(withNote("0".repeat(digits)), key));
+    if (shown.length === digits) return withNote(shown);
+  }
+  return withNote(String(shownListEntries(withNote("0".repeat(width)), key)).padStart(width));
 }
 
 export function getBlastRadius(
@@ -531,7 +711,7 @@ export function getBlastRadius(
   const downstreamHops = input.downstream_hops;
 
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
-  const domainMap = new Map(ctx.ir.domains.map((d) => [d.id, d.label]));
+  const domainNames = areaDisplayNames(ctx.ir.domains);
 
   const resolvedIds: string[] = [];
   const unresolvedTargets: string[] = [];
@@ -641,7 +821,7 @@ export function getBlastRadius(
     })),
     crossedDomains: blast.crossedDomains.slice(0, 20).map((id) => ({
       id,
-      label: domainMap.get(id) ?? id,
+      label: domainNames.get(id) ?? id,
     })),
     hopBreakdown,
     ...summarizeBuildTimeImpact(blast, nodeMap),

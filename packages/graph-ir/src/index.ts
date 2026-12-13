@@ -1,4 +1,11 @@
 export {
+  appDisplayName,
+  areaDisplayName,
+  areaDisplayNames,
+  appKeyOfFilePath,
+  areaNameFromId,
+} from "./area-names.js";
+export {
   type BlastRadiusOptions,
   computeBlastRadius,
   computePrArchitectureDiff,
@@ -36,6 +43,7 @@ export {
   extractServerEnvKeys,
   findHighBlastRadiusHotspots,
   isPublicOrBundlerEnvKey,
+  isSharedArea,
   scoreRepoHealth,
 } from "./health-score.js";
 export {

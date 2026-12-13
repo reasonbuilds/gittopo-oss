@@ -1,3 +1,4 @@
+import { areaDisplayName, areaDisplayNames, areaNameFromId } from "./area-names.js";
 import { computeBlastRadius } from "./blast-radius.js";
 import { detectCycles, isSourceImport } from "./cycles.js";
 import { sharedHelperIds } from "./helper-rule.js";
@@ -283,16 +284,20 @@ function isTestOrExampleNode(node: GraphNode): boolean {
   );
 }
 
-function isSharedFoundationDomain(domainId: string): boolean {
-  const slug = domainId.replace(/^domain:/, "");
-  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(slug);
+/**
+ * Whether an area is one that many parts of an app build on: a shared, foundation,
+ * test or example area such as Ui, Lib, Config, Core, Tests or Examples. Works for
+ * area ids with and without their app, such as `domain:ui` and `domain:apps:web:ui`.
+ */
+export function isSharedArea(domainId: string): boolean {
+  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(areaNameFromId(domainId));
 }
 
 function isExemptHotspotModule(helpers: ReadonlySet<string>, node: GraphNode): boolean {
   if (isUtilityNode(helpers, node)) return true;
   if (node.kind === "component" || node.lane === "ui") return true;
   if (isTestOrExampleNode(node)) return true;
-  const domainSlug = node.domainId?.replace(/^domain:/, "") ?? "";
+  const domainSlug = node.domainId ? areaNameFromId(node.domainId) : "";
   if (EXEMPT_HOTSPOT_DOMAIN_SLUGS.has(domainSlug)) return true;
   const candidatePath = node.filePath ?? node.label ?? "";
   if (REACT_HOOK_FILE_RE.test(candidatePath)) return true;
@@ -830,7 +835,7 @@ export type TangleWithLinkKinds = Omit<CrossDomainTangleDetail, "edges"> & {
 
 export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: ReadonlySet<string>) {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
-  const domainLabelMap = new Map<string, string>(graph.domains.map((d) => [d.id, d.label]));
+  const domainNames = areaDisplayNames(graph.domains);
   const knownCycleEdges =
     cycleEdgeIds ?? new Set(detectCycles(graph, { excludeUtilities: true }).cycleEdgeIds);
 
@@ -877,7 +882,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     const bidirectional = forwardEdges.length > 0 && reverseEdges.length > 0;
     const totalEdges = forwardEdges.length + reverseEdges.length;
 
-    const involvesSharedLayer = isSharedFoundationDomain(pairA) || isSharedFoundationDomain(pairB);
+    const involvesSharedLayer = isSharedArea(pairA) || isSharedArea(pairB);
     const edgeDensity = totalModuleEdges > 0 ? totalEdges / totalModuleEdges : 0;
 
     // Flag only meaningful bidirectional coupling between peer feature domains,
@@ -924,9 +929,9 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
 
     tangles.push({
       domainAId: pairA,
-      domainALabel: domainLabelMap.get(pairA) ?? pairA.replace(/^domain:/, ""),
+      domainALabel: areaDisplayName(domainNames, pairA),
       domainBId: pairB,
-      domainBLabel: domainLabelMap.get(pairB) ?? pairB.replace(/^domain:/, ""),
+      domainBLabel: areaDisplayName(domainNames, pairB),
       bidirectional,
       edgeCount: totalEdges,
       edges: formattedEdges,

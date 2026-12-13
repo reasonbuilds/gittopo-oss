@@ -26,6 +26,8 @@ import {
   type GraphIR,
   type GraphNode,
   type RunCoverage,
+  areaDisplayName,
+  areaDisplayNames,
   assertZeroSourceCodeEgress,
   computeBlastRadius,
   describeTableQueryEvidence,
@@ -125,7 +127,7 @@ function summarizeGraphIR(ir: GraphIR, elapsedMs: number, unlinkedDatabaseCalls:
     `  Edges:     ${ir.stats.totalEdges}`,
     ...(likely ? [`  ${likely}`] : []),
     `  Possible database calls without a table link: ${unlinkedDatabaseCalls}`,
-    `  Domains:   ${ir.domains.length} (${ir.domains.map((d) => d.label).join(", ") || "none"})`,
+    `  Domains:   ${ir.domains.length} (${[...areaDisplayNames(ir.domains).values()].join(", ") || "none"})`,
   ];
 }
 
@@ -391,7 +393,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     return 0;
   }
 
-  const domainMap = new Map(ir.domains.map((d) => [d.id, d.label]));
+  const domainNames = areaDisplayNames(ir.domains);
   io.stdout("GitTopo Blast Radius Report");
   io.stdout(`  Risk Level:         ${result.riskLevel.toUpperCase()}`);
   if (result.tableQueryEvidence) io.stdout(`  ${result.tableQueryEvidence.riskNote}`);
@@ -429,7 +431,7 @@ export async function runBlastCommand(args: string[], io: CliIO = DEFAULT_IO): P
     `  Impacted SDKs:      ${result.impactedExternals.length > 0 ? result.impactedExternals.map((id) => nodeMap.get(id)?.label ?? id).join(", ") : "none"}`,
   );
   io.stdout(
-    `  Crossed Domains:    ${result.crossedDomains.length > 0 ? result.crossedDomains.map((d) => domainMap.get(d) ?? d).join(", ") : "none"}`,
+    `  Crossed Domains:    ${result.crossedDomains.length > 0 ? result.crossedDomains.map((d) => areaDisplayName(domainNames, d)).join(", ") : "none"}`,
   );
   const buildTime = result.buildTimeImpact;
   if (buildTime) {

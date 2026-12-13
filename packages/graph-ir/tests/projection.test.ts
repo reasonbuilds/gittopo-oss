@@ -363,6 +363,18 @@ describe("area view (L2)", () => {
     ).toBe('No area matches "domain:core", so no area is shown.');
   });
 
+  it("shows the first area when no area id is given, also on a map with no area", () => {
+    const ir = areaWithOutsideRoutes(3, 2);
+    const first = projectSemanticZoom(ir, { level: "L2" });
+    expect(first.notFound).toBeUndefined();
+    expect(first.nodes[0]).toMatchObject({ id: "domain:a", memberCount: 3 });
+
+    const tablesOnly = mapOf([node("table:users", { kind: "db_table", lane: "data" })], []);
+    const empty = projectSemanticZoom(tablesOnly, { level: "L2" });
+    expect(empty.notFound).toBeUndefined();
+    expect(empty.nodes.map((n) => [n.id, n.memberCount])).toEqual([["domain:core", 0]]);
+  });
+
   it("checks id, kind, partition, parentId and isGhost of every box, for all five lanes", () => {
     const ir = mapOf(
       [

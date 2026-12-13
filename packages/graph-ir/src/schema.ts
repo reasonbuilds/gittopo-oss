@@ -82,10 +82,13 @@ export const GraphNodeSchema = z
      */
     testFile: z.boolean().optional(),
     /**
-     * True when the file is in a test, story or fixture folder, or has a test or story name, and
-     * Next.js does not serve it as a route file. Written on maps with hidden names, which no longer
-     * hold the folder and file names, so the client-to-server check leaves out the same files as
-     * on the map with real names.
+     * True when the file is in a test, story or fixture folder, or has a test or story name, and is
+     * not a file Next.js serves by its file conventions (pages, layouts and the other routing
+     * files, route handlers, files under pages/api, and metadata files such as opengraph-image and
+     * sitemap; see isServedByNextjs in health-score.ts). Written only on maps with hidden names,
+     * which no longer hold the folder and file names. On those maps the client-to-server check
+     * reads this field instead of the path, so it leaves out the same files as on the map with real
+     * names. On maps with real names the check reads the path and ignores this field.
      */
     testMaterial: z.boolean().optional(),
     summary: z.string().max(400).optional(),

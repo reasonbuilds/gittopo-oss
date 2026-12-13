@@ -15,6 +15,8 @@ import {
   detectCrossDomainTangles,
   generateCompactAgentContext,
   generateFixPrompts,
+  isServedByNextjs,
+  isTestMaterialPath,
   parseGraphIR,
   scoreRepoHealth,
   sharedHelperIds,
@@ -90,6 +92,17 @@ function hide(ir: GraphIR): GraphIR {
       source: hidden(link.source),
       target: hidden(link.target),
     })),
+  };
+}
+
+/** Hides names as the analyzer does: it also marks `testMaterial` by the path rule. */
+function hideAsAnalyzer(ir: GraphIR): GraphIR {
+  const hidden = hide(ir);
+  return {
+    ...hidden,
+    nodes: hidden.nodes.map((item, index) =>
+      isTestMaterialPath(ir.nodes[index]?.filePath ?? "") ? { ...item, testMaterial: true } : item,
+    ),
   };
 }
 
@@ -487,14 +500,15 @@ describe("test files in the map", () => {
 
     for (const make of [payTests, moneyGraph, clientTest]) {
       const named = make(true);
-      expect(answers(hide(named))).toEqual(answers(named));
+      expect(answers(hideAsAnalyzer(named))).toEqual(answers(named));
     }
     expect(answers(hide(payTests(false))).metrics.highBlastRadiusFiles).toBe(1);
     expect(answers(payTests(true)).metrics.highBlastRadiusFiles).toBe(0);
     expect(answers(hide(moneyGraph(true))).issues).toContainEqual(["circular_dep", "high", 8]);
     expect(answers(hide(clientTest(false))).leaks).toBe(1);
     expect(answers(clientTest(true)).leaks).toBe(0);
-    expect(answers(hide(clientTest(true))).leaks).toBe(0);
+    expect(answers(hideAsAnalyzer(clientTest(true))).leaks).toBe(0);
+    expect(answers(hide(clientTest(true))).leaks).toBe(1);
   });
 
   const userTable: GraphNode = {
@@ -577,9 +591,7 @@ describe("test files in the map", () => {
     ];
 
     expect(leaks(named)).toEqual(imported);
-    expect(leaks(hide(named))).toEqual(
-      [...imported, "components/__tests__/fixture-only.tsx"].sort(),
-    );
+    expect(leaks(hideAsAnalyzer(named))).toEqual(imported);
   });
 
   it("never treats a file Next.js serves as a route as test material, even when the map marks it", () => {
@@ -599,6 +611,108 @@ describe("test files in the map", () => {
         .map((leak) => leak.sourceRef)
         .sort(),
     ).toEqual([...routes].sort());
+  });
+
+  it("lets the path, not a mark, decide what is test material on a map with real names", () => {
+    const only = node("components/__tests__/only.ts", "component", {
+      lane: "ui",
+      directive: "use_client",
+      testFile: true,
+    });
+    const alone = node("components/widget.tsx", "component", {
+      lane: "ui",
+      directive: "use_client",
+    });
+    for (const mark of [
+      { testMaterial: true },
+      { testFile: true },
+      { testMaterial: true, testFile: true },
+    ]) {
+      const map = graph(
+        [userTable, only, node("lib/x.ts", "service", mark), { ...alone, ...mark }],
+        [
+          edge("lib/x.ts", "components/__tests__/only.ts"),
+          query("components/__tests__/only.ts"),
+          query("components/widget.tsx"),
+        ],
+      );
+      expect([mark, leakSources(map, map)]).toEqual([
+        mark,
+        ["components/__tests__/only.ts", "components/widget.tsx"],
+      ]);
+      expect(countTestClientFilesLeftOut(map)).toBe(0);
+    }
+  });
+
+  it("serves every routing, route handler, pages/api and metadata file, unless a test folder holds the app", () => {
+    const served = [
+      "app/api/test/route.ts",
+      "pages/api/tests/ping.ts",
+      "pages/api/health.test.ts",
+      "app/stories/opengraph-image.tsx",
+      "app/fixtures/sitemap.ts",
+      "apps/web/app/(ee)/api/stripe/integration/webhook/test/route.ts",
+      "apps/web/app/api/v3/workflows/[workflowId]/test/route.ts",
+      "apps/web/src/app/api/checker/test/http/route.ts",
+      "templates/website/src/app/(frontend)/next/seed/route.ts",
+      "apps/web/pages/api/book/recurring-event.test.ts",
+      "app/tests/twitter-image.jsx",
+      "app/mocks/icon2.tsx",
+      "app/stories/apple-icon.js",
+      "app/fixtures/robots.ts",
+      "app/fixtures/manifest.ts",
+      "app/e2e/global-not-found.tsx",
+      "app/tests/(group)/@slot/default.tsx",
+      "src/app/tests/forbidden.tsx",
+      "app/tests/unauthorized.tsx",
+    ];
+    const notServed = [
+      "test/admin-bar/app/(payload)/api/graphql/route.ts",
+      "tools/bundler-tests/fixture/app/api/check/route.ts",
+      "packages/registry/test/fixtures/frameworks/next-pages/pages/api/hello.ts",
+      "test/drizzle-kit-runtime/instrumentation.js",
+      "app/__tests__/route.ts",
+      "app/tests/route.test.ts",
+      "app/tests/opengraph-image.test.tsx",
+      "app/stories/robots.txt.ts",
+      "app/stories/icon-dark.tsx",
+      "components/__tests__/sitemap.ts",
+      "tests/middleware.ts",
+    ];
+    for (const filePath of served) {
+      expect([filePath, isServedByNextjs(filePath), isTestMaterialPath(filePath)]).toEqual([
+        filePath,
+        true,
+        false,
+      ]);
+    }
+    for (const filePath of notServed) {
+      expect([filePath, isServedByNextjs(filePath), isTestMaterialPath(filePath)]).toEqual([
+        filePath,
+        false,
+        true,
+      ]);
+    }
+
+    const client = { lane: "ui", directive: "use_client" } as const;
+    const map = graph(
+      [
+        userTable,
+        node("app/api/test/route.ts", "api_route", { lane: "api" }),
+        node("test/app/api/check/route.ts", "api_route", { lane: "api" }),
+        node("components/__tests__/served-user.tsx", "component", client),
+        node("components/__tests__/test-app-user.tsx", "component", client),
+      ],
+      [
+        edge("app/api/test/route.ts", "components/__tests__/served-user.tsx"),
+        edge("test/app/api/check/route.ts", "components/__tests__/test-app-user.tsx"),
+        query("components/__tests__/served-user.tsx"),
+        query("components/__tests__/test-app-user.tsx"),
+      ],
+    );
+    expect(leakSources(map, map)).toEqual(["components/__tests__/served-user.tsx"]);
+    expect(leakSources(map, hideAsAnalyzer(map))).toEqual(leakSources(map, map));
+    expect(countTestClientFilesLeftOut(hideAsAnalyzer(map))).toBe(1);
   });
 
   it("leaves links from marked test files out of the count of links between features, with hidden names too", () => {
@@ -692,11 +806,11 @@ describe("test files in the map", () => {
     expect(health.summary.endsWith(` ${sentence}`)).toBe(true);
     expect(generateCompactAgentContext(named, health)).toContain(`\n- ${sentence}\n`);
 
-    const hidden = hideWithMaterial(named, ["fixtures/setup.tsx"]);
+    const hidden = hideAsAnalyzer(named);
     expect(leakSources(named, hidden)).toEqual(leakSources(named, named));
     expect(scoreRepoHealth(hidden).metrics.testClientFilesLeftOut).toBe(3);
     expect(scoreRepoHealth(hidden).summary).toContain(sentence);
-    expect(countTestClientFilesLeftOut(hide(named))).toBe(2);
+    expect(countTestClientFilesLeftOut(hide(named))).toBe(0);
 
     const none = scoreRepoHealth(payGraph(true));
     expect(none.metrics.testClientFilesLeftOut).toBeUndefined();
@@ -718,11 +832,17 @@ describe("test files in the map", () => {
       }).success,
     ).toBe(false);
     expect(leakSources(named, hide(named))).toEqual(
-      leakSources(named, named).concat("components/__tests__/fixture-only.tsx").sort(),
+      [...leakSources(named, named), ...leftOut].sort(),
     );
     expect(leakSources(named, hideWithMaterial(named, []))).toEqual(
       leakSources(named, hide(named)),
     );
+    expect(leakSources(named, hideWithMaterial(named, ["fixtures/setup.tsx"]))).toEqual(
+      leakSources(named, hide(named)),
+    );
+    expect(
+      leakSources(named, hideWithMaterial(named, ["fixtures/setup.tsx", leftOut[0] ?? ""])),
+    ).toEqual(leakSources(named, hide(named)).filter((filePath) => filePath !== leftOut[0]));
   });
 
   it("leaves out no client file in tests when the map says its run did not read every code file", () => {
@@ -741,7 +861,7 @@ describe("test files in the map", () => {
       const ir = { ...named, stats: { ...named.stats, [key]: value } };
       expect([key, leakSources(named, ir)]).toEqual([key, all]);
       expect([key, countTestClientFilesLeftOut(ir)]).toEqual([key, 0]);
-      expect([key, scoreRepoHealth(hide(ir)).metrics.testClientFilesLeftOut]).toEqual([
+      expect([key, scoreRepoHealth(hideAsAnalyzer(ir)).metrics.testClientFilesLeftOut]).toEqual([
         key,
         undefined,
       ]);

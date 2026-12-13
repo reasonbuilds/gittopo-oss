@@ -731,16 +731,10 @@ var TEST_OR_STORY_PATH_RE = /\.(?:test|spec|stories|story|e2e)\.[cm]?[tj]sx?$|(^
 function compareLex3(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
-function isTestOrStoryNode(node) {
-  if (node.testFile === true || node.testMaterial === true)
-    return true;
-  const filePath = node.filePath ?? "";
-  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
-}
-var APP_ROUTER_ROUTE_FILE_RE = /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;
-var PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
-function isRouteFile(node) {
-  const segments = (node.filePath ?? "").split("/");
+var APP_ROUTER_SERVED_FILE_RE = /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon)\d*|opengraph-image|twitter-image|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
+var PAGES_ROUTER_SERVED_FILE_RE = /^pages\/.*\.(?:tsx|ts|jsx|js)$/;
+function isServedByNextjs(filePath) {
+  const segments = filePath.split("/");
   return segments.some((segment, index) => {
     if (segment !== "app" && segment !== "pages")
       return false;
@@ -748,11 +742,14 @@ function isRouteFile(node) {
     if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`))
       return false;
     const routePath = segments.slice(index).join("/");
-    return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
+    return APP_ROUTER_SERVED_FILE_RE.test(routePath) || PAGES_ROUTER_SERVED_FILE_RE.test(routePath);
   });
 }
-function isLeakCheckTestMaterial(node) {
-  return isTestOrStoryNode(node) && !isRouteFile(node);
+function isTestMaterialPath(filePath) {
+  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
+}
+function isLeakCheckTestMaterial(graph, node) {
+  return graph.redacted ? node.testMaterial === true : isTestMaterialPath(node.filePath ?? "");
 }
 function loadsAtRunTime(edge) {
   return (edge.kind === "import" || edge.kind === "server_action_call") && edge.typeOnly !== true;
@@ -770,7 +767,7 @@ function recordsNoImporterOutsideTestMaterial(graph, nodeMap) {
     imports.set(edge.source, targets);
   }
   const reachedFromOutside = /* @__PURE__ */ new Set();
-  const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(node)).map((node) => node.id);
+  const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(graph, node)).map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
       if (reachedFromOutside.has(target))
@@ -814,7 +811,7 @@ function mapSaysCodeWasNotRead(graph) {
 function testClientFilesLeftOutOfLeakCheck(graph, nodeMap) {
   if (mapSaysCodeWasNotRead(graph))
     return /* @__PURE__ */ new Set();
-  const candidates = graph.nodes.filter((node) => node.directive === "use_client" && isLeakCheckTestMaterial(node));
+  const candidates = graph.nodes.filter((node) => node.directive === "use_client" && isLeakCheckTestMaterial(graph, node));
   if (candidates.length === 0)
     return /* @__PURE__ */ new Set();
   const leftOut = recordsNoImporterOutsideTestMaterial(graph, nodeMap);
@@ -5114,10 +5111,13 @@ var GraphNodeSchema = external_exports.object({
    */
   testFile: external_exports.boolean().optional(),
   /**
-   * True when the file is in a test, story or fixture folder, or has a test or story name, and
-   * Next.js does not serve it as a route file. Written on maps with hidden names, which no longer
-   * hold the folder and file names, so the client-to-server check leaves out the same files as
-   * on the map with real names.
+   * True when the file is in a test, story or fixture folder, or has a test or story name, and is
+   * not a file Next.js serves by its file conventions (pages, layouts and the other routing
+   * files, route handlers, files under pages/api, and metadata files such as opengraph-image and
+   * sitemap; see isServedByNextjs in health-score.ts). Written only on maps with hidden names,
+   * which no longer hold the folder and file names. On those maps the client-to-server check
+   * reads this field instead of the path, so it leaves out the same files as on the map with real
+   * names. On maps with real names the check reads the path and ignores this field.
    */
   testMaterial: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),

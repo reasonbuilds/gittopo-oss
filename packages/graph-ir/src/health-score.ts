@@ -246,53 +246,63 @@ function isCodeNode(node: GraphNode): boolean {
 }
 
 /**
- * A file the map marks as a test counts as test material in every check, as a test name does. A
- * map with hidden names marks the files that are test material by their folder or name.
- */
-function isTestOrStoryNode(node: GraphNode): boolean {
-  if (node.testFile === true || node.testMaterial === true) return true;
-  const filePath = node.filePath ?? "";
-  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
-}
-
-/**
- * Route files that Next.js ships to the browser, found below an `app` or `pages` folder.
- * App Router: layout, page, loading, not-found, error, global-error, template and default
- * (nextjs.org/docs/app/getting-started/project-structure, "Routing Files"; `route` is an API
- * endpoint and never a client file), and forbidden and unauthorized
- * (nextjs.org/docs/app/api-reference/file-conventions/forbidden and
- * nextjs.org/docs/app/api-reference/file-conventions/unauthorized; Next.js
- * 15.5.8 and 16.5.1 build them into the browser bundle without the experimental flag), outside
- * private `_folder` folders, which the project-structure page says
- * opt the folder and all its subfolders out of routing. Pages Router: every file outside
- * `pages/api` (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts).
- * Both with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
+ * Files Next.js serves by its file conventions, found below an `app` or `pages` folder: the files
+ * by which it answers a request.
+ *
+ * App Router (nextjs.org/docs/app/getting-started/project-structure, "Routing Files" and
+ * "Metadata file conventions"; nextjs.org/docs/app/api-reference/file-conventions/metadata):
+ * - routing files: layout, page, loading, not-found, error, global-error, route, template and
+ *   default; forbidden and unauthorized (file-conventions/forbidden, file-conventions/unauthorized);
+ *   global-not-found (file-conventions/not-found);
+ * - metadata files made by code: icon and apple-icon, also with a number suffix such as icon1
+ *   (metadata/app-icons), opengraph-image and twitter-image (metadata/opengraph-image), sitemap
+ *   (metadata/sitemap), robots (metadata/robots) and manifest (metadata/manifest). Next.js serves
+ *   robots and manifest only at the root of `app`; this rule takes them in any folder.
+ * Outside private `_folder` folders, which the project-structure page says opt the folder and all
+ * its subfolders out of routing.
+ *
+ * Pages Router: every file below `pages`, `pages/api` included
+ * (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts and
+ * nextjs.org/docs/pages/building-your-application/routing/api-routes).
+ *
+ * Each with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
  * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions).
- * An `app` or `pages` folder that itself stands inside a test, story or fixture folder is
- * test material, so the skip of those folders applies to it.
+ *
+ * An `app` or `pages` folder that itself stands inside a test, story or fixture folder holds a test
+ * app, so its files are test material and not served here.
  */
-const APP_ROUTER_ROUTE_FILE_RE =
-  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;
-const PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
+const APP_ROUTER_SERVED_FILE_RE =
+  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon)\d*|opengraph-image|twitter-image|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
+const PAGES_ROUTER_SERVED_FILE_RE = /^pages\/.*\.(?:tsx|ts|jsx|js)$/;
 
-function isRouteFile(node: GraphNode): boolean {
-  const segments = (node.filePath ?? "").split("/");
+export function isServedByNextjs(filePath: string): boolean {
+  const segments = filePath.split("/");
   return segments.some((segment, index) => {
     if (segment !== "app" && segment !== "pages") return false;
     const folder = segments.slice(0, index).join("/");
     if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`)) return false;
     const routePath = segments.slice(index).join("/");
-    return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
+    return APP_ROUTER_SERVED_FILE_RE.test(routePath) || PAGES_ROUTER_SERVED_FILE_RE.test(routePath);
   });
 }
 
 /**
- * Test, story or fixture material for the client-to-server check: a file the map marks as a test,
- * or whose name or folder says so, unless Next.js serves it as a route file by its file
- * conventions.
+ * The one rule for test, story or fixture material by path: a file in a test, story or fixture
+ * folder, or with a test or story name, that Next.js does not serve. The client-to-server check
+ * uses it on maps with real names, and the analyzer writes it as `testMaterial` when it hides
+ * names.
  */
-function isLeakCheckTestMaterial(node: GraphNode): boolean {
-  return isTestOrStoryNode(node) && !isRouteFile(node);
+export function isTestMaterialPath(filePath: string): boolean {
+  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
+}
+
+/**
+ * Test material for the client-to-server check. On a map with real names the path decides, so a
+ * mark never leaves out a file the path does not. On a map with hidden names only the
+ * `testMaterial` mark can say it.
+ */
+function isLeakCheckTestMaterial(graph: GraphIR, node: GraphNode): boolean {
+  return graph.redacted ? node.testMaterial === true : isTestMaterialPath(node.filePath ?? "");
 }
 
 /** A link that loads the target at run time: an import, or an import of a server action file. */
@@ -331,7 +341,9 @@ function recordsNoImporterOutsideTestMaterial(
     imports.set(edge.source, targets);
   }
   const reachedFromOutside = new Set<string>();
-  const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(node)).map((node) => node.id);
+  const queue = graph.nodes
+    .filter((node) => !isLeakCheckTestMaterial(graph, node))
+    .map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
       if (reachedFromOutside.has(target)) continue;
@@ -387,7 +399,7 @@ function testClientFilesLeftOutOfLeakCheck(
 ): Set<string> {
   if (mapSaysCodeWasNotRead(graph)) return new Set();
   const candidates = graph.nodes.filter(
-    (node) => node.directive === "use_client" && isLeakCheckTestMaterial(node),
+    (node) => node.directive === "use_client" && isLeakCheckTestMaterial(graph, node),
   );
   if (candidates.length === 0) return new Set();
   const leftOut = recordsNoImporterOutsideTestMaterial(graph, nodeMap);

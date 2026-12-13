@@ -47,7 +47,9 @@ export {
   extractServerEnvKeys,
   findHighBlastRadiusHotspots,
   isPublicOrBundlerEnvKey,
+  isServedByNextjs,
   isSharedArea,
+  isTestMaterialPath,
   scoreRepoHealth,
 } from "./health-score.js";
 export {

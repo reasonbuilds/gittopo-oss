@@ -290,29 +290,71 @@ function isLeakCheckTestMaterial(node: GraphNode): boolean {
   return isTestOrStoryNode(node) && !isRouteFile(node);
 }
 
+/** A link that loads the target at run time: an import, or an import of a server action file. */
+function loadsAtRunTime(edge: GraphEdge): boolean {
+  return (edge.kind === "import" || edge.kind === "server_action_call") && edge.typeOnly !== true;
+}
+
 /**
- * Files that a file outside test material imports at run time, directly or through a chain of
- * imports. A test-material client file among them is checked like every other client file,
- * whatever imports it, so the check does not rely on a list of the ways a file gets shipped.
+ * Whether a file may pass on imports the map does not record. An import of a name that a file
+ * re-exports is recorded from the importer straight to the file that defines the name, and a file
+ * that only re-exports records no links of its own. The analyzer gives such a file the kind
+ * utility, route, API route or server action.
  */
-function filesImportedOutsideTests(graph: GraphIR, nodeMap: Map<string, GraphNode>): Set<string> {
+function mayPassOnUnrecordedImports(node: GraphNode): boolean {
+  return (
+    node.isUtility === true ||
+    node.kind === "utility" ||
+    node.kind === "route" ||
+    node.kind === "api_route" ||
+    node.kind === "server_action"
+  );
+}
+
+/**
+ * Decides whether the map shows that only test material imports a test-material file. A file
+ * outside test material can import it directly, through a chain of imports, or by importing a name
+ * the file re-exports, which the map records as a link to a file the test-material file imports.
+ * So the file counts as imported only by tests when nothing outside test material reaches it or
+ * any file it imports at run time, and no file on that way may pass on unrecorded imports. Any
+ * other importer, whatever it is, and anything the map cannot show, means the file is checked.
+ */
+function onlyTestMaterialImports(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+): (node: GraphNode) => boolean {
   const imports = new Map<string, string[]>();
   for (const edge of graph.edges) {
-    if (edge.kind !== "import" || edge.typeOnly === true) continue;
+    if (!loadsAtRunTime(edge)) continue;
     const targets = imports.get(edge.source) ?? [];
     targets.push(edge.target);
     imports.set(edge.source, targets);
   }
-  const reached = new Set<string>();
+  const reachedFromOutside = new Set<string>();
   const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(node)).map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
-      if (reached.has(target) || !nodeMap.has(target)) continue;
-      reached.add(target);
+      if (reachedFromOutside.has(target)) continue;
+      reachedFromOutside.add(target);
       queue.push(target);
     }
   }
-  return reached;
+  return (node) => {
+    if (reachedFromOutside.has(node.id) || mayPassOnUnrecordedImports(node)) return false;
+    const seen = new Set([node.id]);
+    const way = [node.id];
+    for (const id of way) {
+      for (const target of imports.get(id) ?? []) {
+        if (seen.has(target)) continue;
+        seen.add(target);
+        const imported = nodeMap.get(target);
+        if (!imported || reachedFromOutside.has(target)) return false;
+        if (mayPassOnUnrecordedImports(imported)) return false;
+        way.push(target);
+      }
+    }
+    return true;
+  };
 }
 
 function isTestOrExampleNode(node: GraphNode): boolean {
@@ -611,11 +653,7 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let importedOutsideTests: Set<string> | undefined;
-  const onlyTestsImport = (node: GraphNode) => {
-    importedOutsideTests ??= filesImportedOutsideTests(graph, nodeMap);
-    return !importedOutsideTests.has(node.id);
-  };
+  let onlyTestsImport: ((node: GraphNode) => boolean) | undefined;
 
   const leakByPair = new Map<string, FoundClientToServerLeak>();
 
@@ -629,7 +667,10 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
     if (src.directive !== "use_client") continue;
-    if (isLeakCheckTestMaterial(src) && onlyTestsImport(src)) continue;
+    if (isLeakCheckTestMaterial(src)) {
+      onlyTestsImport ??= onlyTestMaterialImports(graph, nodeMap);
+      if (onlyTestsImport(src)) continue;
+    }
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;

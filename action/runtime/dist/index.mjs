@@ -754,26 +754,51 @@ function isRouteFile(node) {
 function isLeakCheckTestMaterial(node) {
   return isTestOrStoryNode(node) && !isRouteFile(node);
 }
-function filesImportedOutsideTests(graph, nodeMap) {
+function loadsAtRunTime(edge) {
+  return (edge.kind === "import" || edge.kind === "server_action_call") && edge.typeOnly !== true;
+}
+function mayPassOnUnrecordedImports(node) {
+  return node.isUtility === true || node.kind === "utility" || node.kind === "route" || node.kind === "api_route" || node.kind === "server_action";
+}
+function onlyTestMaterialImports(graph, nodeMap) {
   const imports = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
-    if (edge.kind !== "import" || edge.typeOnly === true)
+    if (!loadsAtRunTime(edge))
       continue;
     const targets = imports.get(edge.source) ?? [];
     targets.push(edge.target);
     imports.set(edge.source, targets);
   }
-  const reached = /* @__PURE__ */ new Set();
+  const reachedFromOutside = /* @__PURE__ */ new Set();
   const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(node)).map((node) => node.id);
   for (const id of queue) {
     for (const target of imports.get(id) ?? []) {
-      if (reached.has(target) || !nodeMap.has(target))
+      if (reachedFromOutside.has(target))
         continue;
-      reached.add(target);
+      reachedFromOutside.add(target);
       queue.push(target);
     }
   }
-  return reached;
+  return (node) => {
+    if (reachedFromOutside.has(node.id) || mayPassOnUnrecordedImports(node))
+      return false;
+    const seen = /* @__PURE__ */ new Set([node.id]);
+    const way = [node.id];
+    for (const id of way) {
+      for (const target of imports.get(id) ?? []) {
+        if (seen.has(target))
+          continue;
+        seen.add(target);
+        const imported = nodeMap.get(target);
+        if (!imported || reachedFromOutside.has(target))
+          return false;
+        if (mayPassOnUnrecordedImports(imported))
+          return false;
+        way.push(target);
+      }
+    }
+    return true;
+  };
 }
 function formatNodeRef(node, fallbackId) {
   if (!node)
@@ -839,11 +864,7 @@ function describeLikelyQueries(likely, certain) {
 function collectClientToServerLeaks(graph) {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
-  let importedOutsideTests;
-  const onlyTestsImport = (node) => {
-    importedOutsideTests ??= filesImportedOutsideTests(graph, nodeMap);
-    return !importedOutsideTests.has(node.id);
-  };
+  let onlyTestsImport;
   const leakByPair = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
     if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
@@ -857,8 +878,11 @@ function collectClientToServerLeaks(graph) {
       continue;
     if (src.directive !== "use_client")
       continue;
-    if (isLeakCheckTestMaterial(src) && onlyTestsImport(src))
-      continue;
+    if (isLeakCheckTestMaterial(src)) {
+      onlyTestsImport ??= onlyTestMaterialImports(graph, nodeMap);
+      if (onlyTestsImport(src))
+        continue;
+    }
     if (tgt.kind === "server_action" || tgt.directive === "use_client")
       continue;
     let reason = null;

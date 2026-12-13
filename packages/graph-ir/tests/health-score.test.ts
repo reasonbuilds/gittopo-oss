@@ -2059,8 +2059,10 @@ describe("the rule that decides what proves server code", () => {
       "app/stories/page.tsx",
       "app/test/layout.tsx",
       "app/test/unauthorized.js",
+      "components/button.stories.tsx",
       "pages/fixtures/index.tsx",
       "src/app/test/page.tsx",
+      "tests/helpers/render.tsx",
     ]);
   });
 
@@ -2092,12 +2094,47 @@ describe("the rule that decides what proves server code", () => {
     );
 
     expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "__tests__/app/page.tsx",
+      "app/stories/_parts/page.tsx",
+      "apps/web/app/mocks/error.jsx",
+      "e2e/demo/pages/index.tsx",
+      "fixtures/next-saas-demo/app/checkout/page.tsx",
+    ]);
+    const ownDatabase: GraphIR = {
+      ...graph,
+      edges: [
+        ...graph.edges.filter((link) => link.kind !== "import"),
+        ...files.map((f) => edge(`file:${f}`, "sdk:postgres", "sdk_call", ["Pool"])),
+      ],
+    };
+    expect(detectClientToServerLeaks(ownDatabase).map((l) => l.sourceRef)).toEqual([
       "apps/web/app/mocks/error.jsx",
     ]);
   });
 
-  it("checks a client file in a test, story or fixture folder that a file outside test material imports, and skips one only test material imports", () => {
+  it("checks a client file in a test, story or fixture folder unless the map shows that only test material imports it", () => {
     const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const imported = [
+      "stories/price-tag.tsx",
+      "fixtures/basket.tsx",
+      "tests/helpers/order-row.tsx",
+      "tests/helpers/api-only.tsx",
+      "tests/helpers/action-only.tsx",
+      "tests/helpers/test-page-row.tsx",
+      "tests/helpers/action-row.tsx",
+    ];
+    const unshown = [
+      "tests/helpers/imports-app-file.tsx",
+      "tests/helpers/through-index.tsx",
+      "tests/helpers/is-utility.tsx",
+    ];
+    const onlyTests = [
+      "stories/unused.tsx",
+      "tests/helpers/typed.tsx",
+      "e2e/demo/components/stub.tsx",
+      "tests/helpers/route-call-only.tsx",
+      "tests/helpers/own-db.tsx",
+    ];
     const graph = graphWith(
       [
         {
@@ -2110,22 +2147,22 @@ describe("the rule that decides what proves server code", () => {
         codeNode("lib/db.ts"),
         codeNode("app/shop/page.tsx", { kind: "route", lane: "ui" }),
         codeNode("components/cart.tsx", { kind: "component", lane: "ui" }),
-        codeNode("stories/price-tag.tsx", client),
-        codeNode("fixtures/basket.tsx", client),
         codeNode("pages/orders.tsx", { kind: "route", lane: "ui" }),
-        codeNode("tests/helpers/order-row.tsx", client),
-        codeNode("stories/unused.tsx", client),
-        codeNode("tests/helpers/typed.tsx", client),
         codeNode("pages/api/orders.ts", { kind: "api_route", lane: "api" }),
-        codeNode("tests/helpers/api-only.tsx", client),
         codeNode("app/shop/actions.ts", { kind: "server_action", lane: "api" }),
-        codeNode("tests/helpers/action-only.tsx", client),
         codeNode("e2e/demo/app/page.tsx", client),
-        codeNode("e2e/demo/components/stub.tsx", client),
         codeNode("tests/api/rows.ts", { kind: "api_route", lane: "api" }),
-        codeNode("tests/helpers/route-call-only.tsx", client),
         codeNode("app/tests/page.tsx", { kind: "route", lane: "ui" }),
-        codeNode("tests/helpers/test-page-row.tsx", client),
+        codeNode("tests/actions/save.ts", { kind: "server_action", lane: "api" }),
+        codeNode("instrumentation-client.ts"),
+        codeNode("tests/helpers/index.ts", { kind: "utility", isUtility: true }),
+        codeNode("tests/helpers/test-db.ts"),
+        ...[...imported, ...unshown, ...onlyTests].map((f) =>
+          codeNode(
+            f,
+            f === "tests/helpers/is-utility.tsx" ? { ...client, kind: "utility" } : client,
+          ),
+        ),
       ],
       [
         edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
@@ -2144,29 +2181,26 @@ describe("the rule that decides what proves server code", () => {
         edge("file:app/shop/page.tsx", "file:tests/api/rows.ts", "route_call", ["GET"]),
         edge("file:tests/api/rows.ts", "file:tests/helpers/route-call-only.tsx", "import", ["Row"]),
         edge("file:app/tests/page.tsx", "file:tests/helpers/test-page-row.tsx", "import", ["Row"]),
-        ...[
-          "stories/price-tag.tsx",
-          "fixtures/basket.tsx",
-          "tests/helpers/order-row.tsx",
-          "stories/unused.tsx",
-          "tests/helpers/typed.tsx",
-          "tests/helpers/api-only.tsx",
-          "tests/helpers/action-only.tsx",
-          "e2e/demo/components/stub.tsx",
-          "tests/helpers/route-call-only.tsx",
-          "tests/helpers/test-page-row.tsx",
-        ].map((f) => edge(`file:${f}`, "file:lib/db.ts", "import", ["count"])),
+        edge("file:app/shop/page.tsx", "file:tests/actions/save.ts", "server_action_call", [
+          "save",
+        ]),
+        edge("file:tests/actions/save.ts", "file:tests/helpers/action-row.tsx", "import", ["Row"]),
+        edge("file:instrumentation-client.ts", "file:lib/db.ts", "import", ["count"]),
+        edge("file:tests/helpers/through-index.tsx", "file:tests/helpers/index.ts", "import", [
+          "count",
+        ]),
+        edge("file:tests/helpers/own-db.tsx", "file:tests/helpers/test-db.ts", "import", ["count"]),
+        edge("file:tests/helpers/test-db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        edge("file:tests/helpers/imports-app-file.tsx", "file:lib/db.ts", "import", ["count"]),
+        ...[...imported, ...unshown, ...onlyTests]
+          .filter((f) => f !== "tests/helpers/imports-app-file.tsx")
+          .map((f) => edge(`file:${f}`, "sdk:postgres", "sdk_call", ["Pool"])),
       ],
     );
 
-    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
-      "fixtures/basket.tsx",
-      "stories/price-tag.tsx",
-      "tests/helpers/action-only.tsx",
-      "tests/helpers/api-only.tsx",
-      "tests/helpers/order-row.tsx",
-      "tests/helpers/test-page-row.tsx",
-    ]);
+    expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual(
+      [...imported, ...unshown].sort(),
+    );
   });
 
   it("gives true repair steps for a client file's own database call", () => {

@@ -492,7 +492,7 @@ var SERVER_CLIENT_RULES = [
     sdkId: "sdk:prisma",
     kind: "database",
     exports: ["PrismaClient", ...PRISMA_ADAPTER_CLASSES],
-    reason: "PrismaClient and the Prisma driver adapters open database connections. Enums, types and the Prisma namespace come from Prisma's browser build and hold no database code.",
+    reason: "PrismaClient and the Prisma driver adapters open database connections. GitTopo does not count Prisma's enums, types or the Prisma namespace as server code.",
     source: "@prisma/client 6.19.1 browser build throws 'PrismaClient is unable to run in this browser environment'; adapter class names from the type declarations of @prisma/adapter-* 7.10.1 and @prisma/adapter-libsql 6.16.1; next build of a Prisma 7 client with @prisma/adapter-pg fails: Can't resolve 'fs'"
   },
   {
@@ -656,7 +656,7 @@ var SERVER_CLIENT_RULES = [
   {
     sdkId: "sdk:twilio",
     kind: "node-only",
-    reason: "The Twilio client needs Node's file and network modules, which the browser build cannot provide.",
+    reason: "The Twilio client needs Node's file and network modules.",
     source: "twilio 6.4.0 lib/base/RequestClient.js requires 'fs'; next build fails: Can't resolve 'net'"
   }
 ];
@@ -979,7 +979,7 @@ function collectClientToServerLeaks(graph) {
     } else if (leak.reason === "server_module") {
       const proof = describeServerCodeProof(leak);
       if (proof.length)
-        leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
+        leak.queryNote += ` ${leak.targetRef} holds server code because it ${joinList(proof)}.`;
     }
   }
   return [...leakByPair.values()].sort((a, b) => compareLex3(a.leak.sourceRef, b.leak.sourceRef) || compareLex3(a.leak.targetRef, b.leak.targetRef));
@@ -996,7 +996,7 @@ function describeServerCodeProof(leak, limits = {}) {
     proof.push(`uses the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`);
   }
   if (leak.targetServerOnlyMark) {
-    proof.push(`can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide)`);
+    proof.push(`has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net)`);
   }
   return proof;
 }
@@ -12064,7 +12064,7 @@ function renderActionStepSummary(params) {
       "",
       "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
       "",
-      "Move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded)."
+      "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded)."
     );
     if (ir.redacted) {
       lines.push(

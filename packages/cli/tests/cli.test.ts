@@ -449,6 +449,16 @@ describe("@gittopo/cli", () => {
     expect(out).toContain("https://gittopo.com");
     expect(out).toContain(`${GITTOPO_CLI_COMMAND} context --out CLAUDE.md`);
     expect(out).not.toMatch(/health pts|pts\)|spaghetti|Rescue Pack|PR Guardrail|cursor/i);
+    expect(out).toContain(
+      '     "use client" file app/checkout/page.tsx imports createCheckout from lib/billing.ts, which holds server code: it queries subscriptions and users. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move createCheckout into a file without server code, or keep the server code in a file that no "use client" file imports or loads.',
+    );
+    expect(out).toContain(
+      '  Impact: Removes 1 client-to-server leak · keeps server code out of "use client" files',
+    );
+    expect(out).toContain(
+      "  - GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps the server code of `lib/billing.ts` out of the browser.",
+    );
+    expect(out).not.toMatch(/bundl|\bship|browser builds?\b/i);
   });
 
   it("supports `gittopo score --json` and `--fail-below` threshold checks", async () => {
@@ -470,6 +480,10 @@ describe("@gittopo/cli", () => {
     expect(payload.health.metrics.circularDeps).toBe(1);
     expect(payload.health.metrics.aiSdksDetected).toEqual(["OpenAI"]);
     expect(payload.fixPrompts.length).toBe(payload.health.issues.length);
+    expect(jsonCap.stdout.join("\n")).toContain(
+      "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser.",
+    );
+    expect(jsonCap.stdout.join("\n")).not.toMatch(/bundl|\bship|browser builds?\b/i);
 
     const failCap = createCaptureIO();
     const failCode = await runCli(["score", FIXTURE_DIR, "--fail-below", "95"], failCap.io);

@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   analyzeRepository,
   analyzeRepositoryWithCoverage,
+  redactGraphIR,
   scanRepositoryFiles,
 } from "../src/index.js";
 
@@ -634,6 +635,65 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       ["components/integration-list.tsx", "lib/integrations.ts"],
     ]);
     expect(health.metrics.clientToServerLeaks).toBe(2);
+  });
+
+  it("words a client import of server code by what the source shows, the same with hidden names", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-words-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib/checker"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const files: Record<string, string> = {
+      "lib/checker/utils.ts": `
+        import { Redis } from "@upstash/redis";
+        export function regionFormatter(region: string) {
+          return region.toUpperCase();
+        }
+        export async function storeCheck(id: string) {
+          const redis = Redis.fromEnv();
+          await redis.set(id, "1");
+        }
+      `,
+      "components/region.tsx": `
+        "use client";
+        import { regionFormatter } from "../lib/checker/utils";
+        export function Region(props: { region: string }) {
+          return <p>{regionFormatter(props.region)}</p>;
+        }
+      `,
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-words",
+      commitSha: "eeeeeee",
+    });
+    const named = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
+    expect(named.map((i) => i.summary)).toEqual([
+      '"use client" file components/region.tsx imports regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move regionFormatter into a file without server code, or keep the server code in a file that no "use client" file imports or loads.',
+    ]);
+
+    const ids = new Map<string, string>();
+    const hidden = redactGraphIR(ir, "fixed-salt", ids);
+    const hiddenPath = (file: string) =>
+      hidden.nodes.find((n) => n.id === ids.get(`file:${file}`))?.filePath ?? "";
+    const hiddenName = hidden.edges.find(
+      (e) => e.source === ids.get("file:components/region.tsx") && e.kind === "import",
+    )?.symbols[0];
+    expect(hiddenName).toMatch(/^sym_[0-9a-f]{12}$/);
+    const twin = scoreRepoHealth(hidden);
+    expect(twin.metrics).toEqual(scoreRepoHealth(ir).metrics);
+    expect(twin.issues.filter((i) => i.category === "boundary_leak").map((i) => i.summary)).toEqual(
+      named.map((i) =>
+        i.summary
+          .replaceAll("components/region.tsx", hiddenPath("components/region.tsx"))
+          .replaceAll("lib/checker/utils.ts", hiddenPath("lib/checker/utils.ts"))
+          .replaceAll("regionFormatter", hiddenName ?? ""),
+      ),
+    );
   });
 
   it("follows the compiler settings for kept value imports and reports a client that uses a database driver", async () => {

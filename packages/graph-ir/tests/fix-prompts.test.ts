@@ -234,7 +234,7 @@ describe("generateFixPrompts and generateCompactAgentContext", () => {
     expect(prompt?.prompt).toMatch(/invoices.*likely, not proven/i);
     expect(prompt?.prompt).toMatch(/if .*confirm/i);
     expect(prompt?.prompt).not.toMatch(
-      /Fix the client-to-server boundary leak|is server code|pulls that server code/,
+      /Fix the client-to-server boundary leak|is server code|holds server code|pulls that server code|does not run the build/,
     );
 
     const context = generateCompactAgentContext(graph);
@@ -380,7 +380,7 @@ describe("generateFixPrompts and generateCompactAgentContext", () => {
     expect(prompts[0]?.prompt).toContain("import type");
 
     expect(prompts[0]?.estimatedImpact).toBe(
-      "Removes 1 client-to-server leak · keeps server code out of client bundles",
+      'Removes 1 client-to-server leak · keeps server code out of "use client" files',
     );
 
     const cyclePrompt = prompts.find((p) => p.category === "circular_dep");

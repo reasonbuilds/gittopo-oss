@@ -87,7 +87,10 @@ it.each([true, false])(
         : "run the Action locally with `dry-run` and `fail-on-leaks` set to `true`",
     );
     expect(result.summary).toContain("even if no page uses that client file yet");
-    expect(result.summary).toContain("Move the server code into a server route or Server Action");
+    expect(result.summary).toContain(
+      "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move the server code into a server route or Server Action and call it from the client.",
+    );
+    expect(result.summary).not.toMatch(/bundl|\bship|browser build/i);
     expect(result.summary).toContain(
       "https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded",
     );
@@ -122,7 +125,10 @@ it("logs redacted pairs and explains how to see the paths locally", async () => 
   );
   const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true", INPUT_REDACT: "true" });
   expect(result.exit).toBe(1);
-  expect(result.log + result.summary).not.toMatch(/loom\.ts|spool\.ts/);
+  expect(result.log + result.summary).not.toMatch(/loom\.ts|spool\.ts|thread/);
+  expect(result.summary).toContain(
+    "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser.",
+  );
   const pair = result.summary.match(
     /<code>(redacted\/[^<]*)<\/code> imports <code>(redacted\/[^<]*)<\/code>/,
   );

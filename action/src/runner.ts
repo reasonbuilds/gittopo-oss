@@ -340,7 +340,7 @@ export function renderActionStepSummary(params: {
       "",
       "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
       "",
-      "Move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded).",
+      "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded).",
     );
     if (ir.redacted) {
       lines.push(

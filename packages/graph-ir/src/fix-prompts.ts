@@ -128,6 +128,10 @@ function describeImportForPrompt(
   return ways.join(" and ");
 }
 
+/** GitTopo reads source files and never runs the app's build, so a prompt states nothing about what a build keeps or drops. */
+const BUILD_NOT_RUN =
+  "GitTopo reads the source and does not run the build, so it cannot tell whether a build";
+
 function buildBoundaryLeakPrompt(
   graph: GraphIR,
   nodeMap: Map<string, GraphNode>,
@@ -173,21 +177,21 @@ function buildBoundaryLeakPrompt(
     );
   } else if (leak?.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
-    riskReasons.push(`\`${targetRef}\` can run only on the server. ${reason}`.trim());
+    riskReasons.push(`\`${targetRef}\` is a server client. ${reason}`.trim());
   } else if (!leak?.queryNote) {
     const proof = leak ? describeServerCodeProof(leak) : [];
     const detailSuffix = proof.length > 0 ? `: it ${proof.join("; ")}` : "";
-    riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
+    riskReasons.push(`\`${targetRef}\` holds server code${detailSuffix}.`);
   }
   if (leak?.queryNote) riskReasons.push(leak.queryNote);
   riskReasons.push(
     mixedTable
       ? "The proven use of the database table belongs on the server. Verify the likely query separately before changing it."
       : tableName && callsDatabase
-        ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
+        ? `${BUILD_NOT_RUN} keeps that database call and the database client it uses out of the browser.`
         : tableName
-          ? `Importing table object \`${tableName}\` into \`"use client"\` file \`${sourceRef}\` puts \`${targetRef}\` and the modules it imports into the browser bundle.`
-          : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
+          ? `${BUILD_NOT_RUN} keeps \`${targetRef}\` and the modules it imports out of the browser.`
+          : `${BUILD_NOT_RUN} keeps the server code of \`${targetRef}\` out of the browser.`,
   );
 
   const serverCallers = leak
@@ -280,7 +284,7 @@ function buildBoundaryLeakPrompt(
     ...refactorSteps,
     "",
     "Verification:",
-    "- Run your typecheck, test suite, and production build to confirm client bundling succeeds without regressions.",
+    "- Run your typecheck, test suite, and production build to confirm nothing regressed.",
     ...rerunLines(command, `- Re-run \`${command}\` to confirm the boundary leak is resolved.`),
   ].join("\n");
 
@@ -292,7 +296,8 @@ function buildBoundaryLeakPrompt(
     title: tableName
       ? `Remove ${mixedTable ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
       : `Remove server import from client file ${sourceRef}`,
-    estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
+    estimatedImpact:
+      'Removes 1 client-to-server leak · keeps server code out of "use client" files',
     affectedFiles: issue.affectedFiles,
     prompt,
   };

@@ -819,7 +819,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     } else if (leak.reason === "server_module") {
       const proof = describeServerCodeProof(leak);
       if (proof.length)
-        leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
+        leak.queryNote += ` ${leak.targetRef} holds server code because it ${joinList(proof)}.`;
     }
   }
 
@@ -1159,17 +1159,28 @@ export function describeServerCodeProof(
   }
   if (leak.targetServerOnlyMark) {
     proof.push(
-      `can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide)`,
+      `has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net)`,
     );
   }
   return proof;
 }
 
-/** How the client file loads the target: by name, with a dynamic import(), or for its side effects. */
-export function describeHowImported(leak: ClientToServerLeakDetail): string {
-  const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
+/**
+ * How the client file loads the target: by name, with a dynamic import(), or for its side effects.
+ * With `withNames`, the names the map holds for the import are listed.
+ */
+export function describeHowImported(
+  leak: ClientToServerLeakDetail,
+  options: { withNames?: boolean } = {},
+): string {
+  const names = importedNames(leak);
   const ways: string[] = [];
-  if (names.length > 0) ways.push(`imports ${leak.targetRef}`);
+  if (names.length > 0)
+    ways.push(
+      options.withNames
+        ? `imports ${joinList(names)} from ${leak.targetRef}`
+        : `imports ${leak.targetRef}`,
+    );
   if (leak.symbols.includes("import()"))
     ways.push(`loads ${leak.targetRef} with a dynamic import()`);
   if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef} for its side effects`);
@@ -1193,6 +1204,23 @@ export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string
   return `imports the database table ${table} (defined in ${leak.targetRef})`;
 }
 
+function importedNames(leak: ClientToServerLeakDetail): string[] {
+  return leak.symbols.filter((s) => s !== "*" && s !== "import()");
+}
+
+/**
+ * What GitTopo cannot tell about an import of server code, and what to do to be safe. GitTopo reads
+ * source files and never runs the app's build, so it states nothing about what a build keeps or drops.
+ */
+function describeServerImportLimit(leak: ClientToServerLeakDetail): string {
+  const names = importedNames(leak);
+  const move =
+    names.length > 0
+      ? `move ${joinList(names)} into a file without server code, or keep the server code in a file that no "use client" file imports or loads`
+      : `keep the server code in a file that no "use client" file imports or loads`;
+  return `GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, ${move}.`;
+}
+
 function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
   if (leak.reason === "db_table") {
     return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} Database tables can be used only from server code.`;
@@ -1205,11 +1233,12 @@ function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
     return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} at run time. ${reason}`.trim();
   }
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
-  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}`;
-  const risk = "Loading it at run time puts that server code in the browser bundle.";
-  if (leak.queryNote)
-    return `${introduction}. ${leak.queryNote}${leak.likelyOnly ? "" : ` ${risk}`}`;
-  return `${introduction}, which is server code: it ${joinList(proof)}. ${risk}`;
+  if (leak.queryNote && leak.likelyOnly)
+    return `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}. ${leak.queryNote}`;
+  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { withNames: true })}`;
+  const limit = describeServerImportLimit(leak);
+  if (leak.queryNote) return `${introduction}. ${leak.queryNote} ${limit}`;
+  return `${introduction}, which holds server code: it ${joinList(proof)}. ${limit}`;
 }
 
 function buildBoundaryLeakTitle(leak: ClientToServerLeakDetail): string {

@@ -40,7 +40,7 @@ export const SERVER_CLIENT_RULES: readonly ServerClientRule[] = [
     kind: "database",
     exports: ["PrismaClient", ...PRISMA_ADAPTER_CLASSES],
     reason:
-      "PrismaClient and the Prisma driver adapters open database connections. Enums, types and the Prisma namespace come from Prisma's browser build and hold no database code.",
+      "PrismaClient and the Prisma driver adapters open database connections. GitTopo does not count Prisma's enums, types or the Prisma namespace as server code.",
     source:
       "@prisma/client 6.19.1 browser build throws 'PrismaClient is unable to run in this browser environment'; adapter class names from the type declarations of @prisma/adapter-* 7.10.1 and @prisma/adapter-libsql 6.16.1; next build of a Prisma 7 client with @prisma/adapter-pg fails: Can't resolve 'fs'",
   },
@@ -221,8 +221,7 @@ export const SERVER_CLIENT_RULES: readonly ServerClientRule[] = [
   {
     sdkId: "sdk:twilio",
     kind: "node-only",
-    reason:
-      "The Twilio client needs Node's file and network modules, which the browser build cannot provide.",
+    reason: "The Twilio client needs Node's file and network modules.",
     source:
       "twilio 6.4.0 lib/base/RequestClient.js requires 'fs'; next build fails: Can't resolve 'net'",
   },

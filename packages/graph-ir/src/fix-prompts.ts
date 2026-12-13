@@ -119,8 +119,8 @@ function describeImportForPrompt(
   if (names.length > 0) {
     ways.push(
       leak.reason === "server_sdk"
-        ? `uses ${formatSymbols(names)} from \`${targetRef}\` at run time`
-        : `imports ${formatSymbols(names)} from \`${targetRef}\``,
+        ? `uses \`${targetRef}\` at run time`
+        : `imports \`${targetRef}\``,
     );
   }
   if (leak.symbols.includes("import()")) {
@@ -128,7 +128,11 @@ function describeImportForPrompt(
   }
   if (leak.symbols.includes("*")) ways.push(`loads \`${targetRef}\` for its side effects`);
   if (ways.length === 0) ways.push(`imports \`${targetRef}\``);
-  return ways.join(" and ");
+  const how = ways.join(" and ");
+  if (names.length === 0) return how;
+  return leak.reason === "server_sdk"
+    ? `${how} through ${formatSymbols(names)}`
+    : `${how} (names in its imports: ${formatSymbols(names)})`;
 }
 
 /** GitTopo reads source files and never runs the app's build, so a prompt states nothing about what a build keeps or drops. */

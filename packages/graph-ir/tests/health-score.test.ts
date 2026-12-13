@@ -1368,7 +1368,7 @@ describe("client-to-server leaks need proof of server code", () => {
     });
     const health = scoreRepoHealth(graph);
     expect(health.issues[0]?.summary).toBe(
-      '"use client" file components/role-picker.tsx imports handleApiError from lib/api/errors.ts, which holds server code: it has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net). GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if handleApiError runs server code itself, call it through a server route or Server Action instead.',
+      '"use client" file components/role-picker.tsx imports lib/api/errors.ts, which holds server code: it has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net). Names in its imports of lib/api/errors.ts: handleApiError. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.',
     );
     const prompt = generateFixPrompts(graph)[0]?.prompt;
     expect(prompt).toContain(
@@ -1619,7 +1619,7 @@ describe("client-to-server leaks need proof of server code", () => {
       severity: "critical",
       title: "Client file imports server code: components/role-picker.tsx -> lib/user-queries.ts",
       summary:
-        '"use client" file components/role-picker.tsx imports getSubscription from lib/user-queries.ts, which holds server code: it queries subscriptions and uses the server client Prisma. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if getSubscription runs server code itself, call it through a server route or Server Action instead.',
+        '"use client" file components/role-picker.tsx imports lib/user-queries.ts, which holds server code: it queries subscriptions and uses the server client Prisma. Names in its imports of lib/user-queries.ts: getSubscription. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.',
       impactCount: 3,
     });
   });
@@ -1792,10 +1792,10 @@ describe("client-to-server leaks need proof of server code", () => {
       "loads lib/db.ts for its side effects",
     );
     expect(namedText.get("components/users.tsx")).toContain(
-      "imports getUsers from lib/db.ts, which holds server code",
+      "imports lib/db.ts, which holds server code: it uses the server client Prisma. Names in its imports of lib/db.ts: getUsers.",
     );
     expect(namedText.get("components/users.tsx")).toContain(
-      "if getUsers runs server code itself, call it through a server route or Server Action instead.",
+      "if the imported code runs server code itself, call it through a server route or Server Action instead.",
     );
     expect(namedText.get("components/stats.tsx")).toContain(
       "calls the database itself on table User",
@@ -2143,7 +2143,7 @@ describe("the rule that decides what proves server code", () => {
       "";
     const lines = prompt.split("\n");
     expect(lines[0]).toBe(
-      'Fix the client-to-server boundary leak where `components/c.tsx` (`"use client"`) uses `PrismaClient` from `Prisma` at run time (line 2).',
+      'Fix the client-to-server boundary leak where `components/c.tsx` (`"use client"`) uses `Prisma` at run time through `PrismaClient` (line 2).',
     );
     expect(lines).toContain(
       "- `Prisma` is also used by `lib/db.ts`. Keep its server exports backward-compatible.",
@@ -2623,13 +2623,13 @@ describe("the words of the client-to-server check", () => {
   it("names the imported names, what makes the file server code, what GitTopo cannot tell, and what to do", () => {
     const summaryOf = (name: string) => scoreRepoHealth(cases[name] as GraphIR).issues[0]?.summary;
     expect(summaryOf("names from a file that uses a server client")).toBe(
-      `"use client" file components/panel.tsx imports getTimingPhases and regionFormatter from lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if getTimingPhases or regionFormatter runs server code itself, call it through a server route or Server Action instead.`,
+      `"use client" file components/panel.tsx imports lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. Names in its imports of lib/checker/utils.ts: getTimingPhases and regionFormatter. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
     );
     expect(summaryOf("a side-effect import of a file that queries a table")).toBe(
       `"use client" file components/panel.tsx loads lib/seed.ts for its side effects, which holds server code: it queries User. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads.`,
     );
     expect(summaryOf("a proven server client next to a likely query")).toBe(
-      `"use client" file components/panel.tsx imports lookup from lib/lookup.ts. The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if lookup runs server code itself, call it through a server route or Server Action instead.`,
+      `"use client" file components/panel.tsx imports lib/lookup.ts. Names in its imports of lib/lookup.ts: lookup. The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
     );
     expect(
       generateCompactAgentContext(
@@ -2647,6 +2647,33 @@ describe("the words of the client-to-server check", () => {
     expect(summaryOf("a Twilio client")).toBe(
       '"use client" file components/panel.tsx uses Twilio at run time. The Twilio client needs Node\'s file and network modules.',
     );
+  });
+
+  it("words a possible leak by the import form only where the map can show it", () => {
+    const named = graphWith(
+      [clientNode, codeNode("lib/lookup.ts"), table("Order")],
+      [
+        likely(edge("file:lib/lookup.ts", "table:Order", "db_query", ["order.findMany"])),
+        edge(client, "file:lib/lookup.ts", "import", ["import()"]),
+      ],
+    );
+    const hidden: GraphIR = { ...named, redacted: true };
+    const first = (graph: GraphIR) => ({
+      summary: scoreRepoHealth(graph).issues[0]?.summary,
+      prompt: generateFixPrompts(graph)[0]?.prompt.split("\n")[0],
+    });
+    expect(first(named)).toEqual({
+      summary:
+        '"use client" file components/panel.tsx loads lib/lookup.ts with a dynamic import(). The query to Order is likely, not proven. This is the only evidence of a leak.',
+      prompt:
+        'Check the possible client-to-server leak where `components/panel.tsx` (`"use client"`) loads `lib/lookup.ts` with a dynamic import() (line 3).',
+    });
+    expect(first(hidden)).toEqual({
+      summary:
+        '"use client" file components/panel.tsx imports lib/lookup.ts. The query to Order is likely, not proven. This is the only evidence of a leak.',
+      prompt:
+        'Check the possible client-to-server leak where `components/panel.tsx` (`"use client"`) imports `lib/lookup.ts` (line 3).',
+    });
   });
 
   it("gives repair prompts the same limit and an impact line that names no bundle", () => {

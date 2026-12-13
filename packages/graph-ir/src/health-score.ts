@@ -566,11 +566,11 @@ function pluralize(count: number, singular: string, plural?: string): string {
   return `${count} ${count === 1 ? singular : (plural ?? `${singular}s`)}`;
 }
 
-function joinList(items: string[], word: "and" | "or" = "and"): string {
+function joinList(items: string[]): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0] ?? "";
-  if (items.length === 2) return `${items[0]} ${word} ${items[1]}`;
-  return `${items.slice(0, -1).join(", ")}, ${word} ${items[items.length - 1]}`;
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 }
 
 export function computeHealthGrade(score: number): HealthGrade {
@@ -1166,23 +1166,17 @@ export function describeServerCodeProof(
 }
 
 /**
- * How the client file loads the target: by name, with a dynamic import(), or for its side effects.
- * With `withNames`, the names the map holds for the import are listed. With `namesHidden` (see
- * mapHidesLinkNames) the map cannot show which of these it is, so the text says only "imports".
+ * How the client file loads the target: by a static import, with a dynamic import(), or for its
+ * side effects. With `namesHidden` (see mapHidesLinkNames) the map cannot show which of these it
+ * is, so the text says only "imports".
  */
 export function describeHowImported(
   leak: ClientToServerLeakDetail,
-  options: { withNames?: boolean; namesHidden?: boolean } = {},
+  options: { namesHidden?: boolean } = {},
 ): string {
   if (options.namesHidden) return `imports ${leak.targetRef}`;
-  const names = importedNames(leak);
   const ways: string[] = [];
-  if (names.length > 0)
-    ways.push(
-      options.withNames
-        ? `imports ${joinList(names)} from ${leak.targetRef}`
-        : `imports ${leak.targetRef}`,
-    );
+  if (importedNames(leak).length > 0) ways.push(`imports ${leak.targetRef}`);
   if (leak.symbols.includes("import()"))
     ways.push(`loads ${leak.targetRef} with a dynamic import()`);
   if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef} for its side effects`);
@@ -1227,6 +1221,19 @@ function importedNames(leak: ClientToServerLeakDetail): string[] {
 }
 
 /**
+ * The names the map holds for the client's static imports of the target. For a named import the
+ * map holds the exported name (`import { fmt as f }` holds fmt); for a default or namespace import
+ * it holds the local name (`import p from` holds p, `import * as u from` holds u); a name used only
+ * as a type can sit beside value names (see analyzeRepository in packages/analyzer/src/analyze.ts).
+ * The map cannot tell these apart, so the text lists them as names in the imports and never says
+ * the target exports them.
+ */
+function describeImportNames(leak: ClientToServerLeakDetail, namesHidden: boolean): string {
+  const names = namesHidden ? [] : importedNames(leak);
+  return names.length > 0 ? ` Names in its imports of ${leak.targetRef}: ${joinList(names)}.` : "";
+}
+
+/**
  * What GitTopo cannot tell about an import of server code, and what to do to be safe. GitTopo reads
  * source files and never runs the app's build, so it states nothing about what a build keeps or drops.
  */
@@ -1235,7 +1242,7 @@ function describeServerImportLimit(leak: ClientToServerLeakDetail, namesHidden: 
   const keep = `keep the server code in a file that no "use client" file imports or loads`;
   const call =
     names.length > 0
-      ? `; if ${joinList(names, "or")} runs server code itself, call it through a server route or Server Action instead`
+      ? "; if the imported code runs server code itself, call it through a server route or Server Action instead"
       : "";
   return `GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, ${keep}${call}.`;
 }
@@ -1254,10 +1261,11 @@ function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail, namesHidden: b
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
   if (leak.queryNote && leak.likelyOnly)
     return `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { namesHidden })}. ${leak.queryNote}`;
-  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { withNames: true, namesHidden })}`;
+  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { namesHidden })}`;
+  const names = describeImportNames(leak, namesHidden);
   const limit = describeServerImportLimit(leak, namesHidden);
-  if (leak.queryNote) return `${introduction}. ${leak.queryNote} ${limit}`;
-  return `${introduction}, which holds server code: it ${joinList(proof)}. ${limit}`;
+  if (leak.queryNote) return `${introduction}.${names} ${leak.queryNote} ${limit}`;
+  return `${introduction}, which holds server code: it ${joinList(proof)}.${names} ${limit}`;
 }
 
 function buildBoundaryLeakTitle(leak: ClientToServerLeakDetail): string {

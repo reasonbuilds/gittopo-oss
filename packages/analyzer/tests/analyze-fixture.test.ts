@@ -696,7 +696,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         ],
         [
           "components/region.tsx",
-          `"use client" file components/region.tsx imports regionFormatter from lib/checker/utils.ts, ${proof}; if regionFormatter runs server code itself, call it through a server route or Server Action instead.`,
+          `"use client" file components/region.tsx imports lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. Names in its imports of lib/checker/utils.ts: regionFormatter. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no \"use client\" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
         ],
         [
           "components/setup.tsx",
@@ -726,6 +726,122 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
           (file) => `"use client" file ${hiddenPath(file)} imports ${target}, ${proof}.`,
         ),
       ),
+    );
+  });
+
+  it("words every import form the map can hold without claiming a name is exported", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-forms-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const clients: Record<string, string> = {
+      named: `import { fmt } from "../lib/t";\nexport const a = () => fmt("eu");`,
+      aliased: `import { fmt as f } from "../lib/t";\nexport const a = () => f("eu");`,
+      default: `import persist from "../lib/t";\nexport const a = () => persist("x");`,
+      namespace: `import * as u from "../lib/t";\nexport const a = () => u.fmt("eu");`,
+      typebeside: `import { Cfg, fmt } from "../lib/t";\nexport const a = (c: Cfg) => fmt(c.region);`,
+      dynamic: `export const a = async () => (await import("../lib/t")).fmt("eu");`,
+      sideeffect: `import "../lib/t";\nexport const a = 1;`,
+      several: `import persist, { fmt } from "../lib/t";\nimport * as u from "../lib/t";\nexport const a = async () => [persist("x"), fmt("eu"), u.store, (await import("../lib/t")).store];`,
+    };
+    const files: Record<string, string> = {
+      "lib/t.ts": `
+        import { Redis } from "@upstash/redis";
+        export interface Cfg { region: string }
+        export function fmt(region: string) {
+          return region.toUpperCase();
+        }
+        export async function store(id: string) {
+          const redis = Redis.fromEnv();
+          await redis.set(id, "1");
+        }
+        export default function persist(id: string) {
+          return store(id);
+        }
+      `,
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-forms",
+      commitSha: "eeeeeee",
+    });
+
+    const symbolsOf = (name: string) =>
+      ir.edges.find((e) => e.source === `file:components/${name}.tsx` && e.kind === "import")
+        ?.symbols;
+    expect(ir.nodes.find((n) => n.id === "file:lib/t.ts")?.exportedSymbols).toEqual([
+      "Cfg",
+      "default",
+      "fmt",
+      "store",
+    ]);
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, symbolsOf(name)]))).toEqual(
+      {
+        named: ["fmt"],
+        aliased: ["fmt"],
+        default: ["persist"],
+        namespace: ["u"],
+        typebeside: ["Cfg", "fmt"],
+        dynamic: ["import()"],
+        sideeffect: ["*"],
+        several: ["fmt", "import()", "persist", "u"],
+      },
+    );
+
+    const proof = "which holds server code: it uses the server client Upstash Redis.";
+    const limit =
+      'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
+    const advice =
+      "; if the imported code runs server code itself, call it through a server route or Server Action instead.";
+    const named = (names: string) =>
+      `imports lib/t.ts, ${proof} Names in its imports of lib/t.ts: ${names}. ${limit}${advice}`;
+    const summaries = new Map(
+      scoreRepoHealth(ir)
+        .issues.filter((i) => i.category === "boundary_leak")
+        .map((i) => [i.affectedFiles[0]?.replace(/^components\/|\.tsx$/g, ""), i.summary]),
+    );
+    const expected: Record<string, string> = {
+      named: named("fmt"),
+      aliased: named("fmt"),
+      default: named("persist"),
+      namespace: named("u"),
+      typebeside: named("Cfg and fmt"),
+      dynamic: `loads lib/t.ts with a dynamic import(), ${proof} ${limit}.`,
+      sideeffect: `loads lib/t.ts for its side effects, ${proof} ${limit}.`,
+      several: `imports lib/t.ts and loads lib/t.ts with a dynamic import(), ${proof} Names in its imports of lib/t.ts: fmt, persist, and u. ${limit}${advice}`,
+    };
+    expect(Object.fromEntries(summaries)).toEqual(
+      Object.fromEntries(
+        Object.entries(expected).map(([name, text]) => [
+          name,
+          `"use client" file components/${name}.tsx ${text}`,
+        ]),
+      ),
+    );
+    for (const text of summaries.values()) {
+      expect(text).not.toMatch(/imports (?!lib\/t\.ts)\S+ from|if (fmt|persist|u|Cfg) runs/);
+    }
+
+    const promptLine = (name: string) =>
+      generateFixPrompts(ir)
+        .find((p) => p.affectedFiles[0] === `components/${name}.tsx`)
+        ?.prompt.split("\n")[0];
+    expect(promptLine("namespace")).toBe(
+      'Fix the client-to-server boundary leak where `components/namespace.tsx` (`"use client"`) imports `lib/t.ts` (names in its imports: `u`) (line 2).',
+    );
+    expect(promptLine("several")).toBe(
+      'Fix the client-to-server boundary leak where `components/several.tsx` (`"use client"`) imports `lib/t.ts` and loads `lib/t.ts` with a dynamic import() (names in its imports: `fmt`, `persist`, `u`) (line 2).',
     );
   });
 

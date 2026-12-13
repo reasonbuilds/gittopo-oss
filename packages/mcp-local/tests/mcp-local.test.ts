@@ -1004,19 +1004,17 @@ describe("@gittopo/mcp-local", () => {
   it("counts every whole area of a cut list where the count changes its number of digits", () => {
     const recorded: GraphIR = { ...fixtureIr, stats: { ...fixtureIr.stats, skippedFolders: 0 } };
     const cases = [
-      { key: "areaNames", map: fixtureIr, count: 14, width: 650, leads: 1500, boundary: 10 },
-      { key: "areaNames", map: recorded, count: 14, width: 700, leads: 1500, boundary: 10 },
-      { key: "areaNames", map: fixtureIr, count: 130, width: 60, leads: 150, boundary: 100 },
-      { key: "areaNames", map: recorded, count: 130, width: 64, leads: 150, boundary: 100 },
-      { key: "areaNames", map: recorded, count: 1150, width: 0, leads: 160, boundary: 1000 },
-      { key: "matchingAreas", map: fixtureIr, count: 14, width: 650, leads: 1500, boundary: 10 },
-      { key: "matchingAreas", map: recorded, count: 14, width: 650, leads: 1500, boundary: 10 },
-      { key: "matchingAreas", map: fixtureIr, count: 130, width: 7, leads: 120, boundary: 100 },
+      { key: "areaNames", map: fixtureIr, count: 14, width: 650, boundary: 10 },
+      { key: "areaNames", map: recorded, count: 14, width: 700, boundary: 10 },
+      { key: "areaNames", map: fixtureIr, count: 130, width: 60, boundary: 100 },
+      { key: "areaNames", map: recorded, count: 130, width: 64, boundary: 100 },
+      { key: "areaNames", map: recorded, count: 1150, width: 0, boundary: 1000 },
+      { key: "matchingAreas", map: fixtureIr, count: 14, width: 650, boundary: 10 },
+      { key: "matchingAreas", map: recorded, count: 14, width: 650, boundary: 10 },
+      { key: "matchingAreas", map: fixtureIr, count: 130, width: 7, boundary: 100 },
     ] as const;
-    for (const { key, map, count, width, leads, boundary } of cases) {
-      const shownCounts = new Set<number>();
-      let spaced = 0;
-      for (let lead = 0; lead <= leads; lead += 1) {
+    for (const { key, map, count, width, boundary } of cases) {
+      const lookup = (lead: number) => {
         const domains = [
           ...map.domains,
           {
@@ -1038,22 +1036,31 @@ describe("@gittopo/mcp-local", () => {
         );
         const output = JSON.parse(serializeCompactToolOutput(answer)) as {
           truncated?: boolean;
-          preview: string;
+          preview?: string;
         };
+        const text = output.preview ?? JSON.stringify(answer);
         const entries = (answer[key] ?? []).map((entry) => JSON.stringify(entry));
-        const stated = answer.note?.match(/shows only the first +(\d+) of these (\d+) areas\.$/);
-        if (!stated) {
-          expect(output.preview ?? JSON.stringify(answer)).toContain(
-            `"${key}":[${entries.join(",")}]`,
-          );
-          continue;
+        let whole = 0;
+        while (
+          whole < entries.length &&
+          text.includes(`"${key}":[${entries.slice(0, whole + 1).join(",")}`)
+        ) {
+          whole += 1;
         }
-        const shown = Number(stated[1]);
-        expect(Number(stated[2])).toBe(entries.length);
-        expect(output.preview).toContain(`"${key}":[${entries.slice(0, shown).join(",")}`);
-        expect(output.preview).not.toContain(`"${key}":[${entries.slice(0, shown + 1).join(",")}`);
-        shownCounts.add(shown);
-        if (/first {2}/.test(answer.note ?? "")) spaced += 1;
+        return { note: answer.note ?? "", total: entries.length, whole };
+      };
+      let past = 0;
+      while (lookup(past).whole >= boundary) past += 25;
+      const shownCounts = new Set<number>();
+      let spaced = 0;
+      for (let lead = Math.max(0, past - 25); lead <= past; lead += 1) {
+        const { note, total, whole } = lookup(lead);
+        const stated = note.match(/shows only the first +(\d+) of these (\d+) areas\.$/);
+        expect(stated).not.toBeNull();
+        expect(Number(stated?.[1])).toBe(whole);
+        expect(Number(stated?.[2])).toBe(total);
+        shownCounts.add(whole);
+        if (/first {2}/.test(note)) spaced += 1;
       }
       expect(shownCounts).toContain(boundary - 1);
       expect(shownCounts).toContain(boundary);

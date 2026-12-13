@@ -275,6 +275,19 @@ function areaWithOutsideRoutes(ownCount: number, outsideCount: number): GraphIR 
   ]);
 }
 
+/** Eight files of area `b` import lib/utils.ts, the only file of area `util`, so it is a shared helper. */
+function withSharedHelper(): GraphIR {
+  const helper = node("file:lib/utils.ts", { filePath: "lib/utils.ts", domainId: "domain:util" });
+  const users = Array.from({ length: 8 }, (_, i) =>
+    node(`file:src/b/f${i}.ts`, { filePath: `src/b/f${i}.ts`, domainId: "domain:b" }),
+  );
+  return mapOf(
+    [helper, ...users],
+    users.map((u) => link(u.id, helper.id)),
+    [{ id: "domain:b", label: "B", lane: "domain", nodeCount: 8 }],
+  );
+}
+
 describe("area view (L2)", () => {
   it("shows the area's own files before outside items, and outside items only fill what is left", () => {
     const crowded = projectSemanticZoom(areaWithOutsideRoutes(200, 160), {
@@ -363,16 +376,56 @@ describe("area view (L2)", () => {
     ).toBe('No area matches "domain:core", so no area is shown.');
   });
 
-  it("shows the first area when no area id is given, also on a map with no area", () => {
+  it("shows the first area when no area id is given, and says no area matches on a map with no area", () => {
     const ir = areaWithOutsideRoutes(3, 2);
     const first = projectSemanticZoom(ir, { level: "L2" });
     expect(first.notFound).toBeUndefined();
     expect(first.nodes[0]).toMatchObject({ id: "domain:a", memberCount: 3 });
 
-    const tablesOnly = mapOf([node("table:users", { kind: "db_table", lane: "data" })], []);
-    const empty = projectSemanticZoom(tablesOnly, { level: "L2" });
-    expect(empty.notFound).toBeUndefined();
-    expect(empty.nodes.map((n) => [n.id, n.memberCount])).toEqual([["domain:core", 0]]);
+    const tablesOnly = mapOf(
+      [
+        node("table:users", { kind: "db_table", lane: "data" }),
+        node("sdk:stripe", { kind: "external_sdk", lane: "external" }),
+      ],
+      [],
+    );
+    for (const map of [tablesOnly, mapOf([], [])]) {
+      const view = projectSemanticZoom(map, { level: "L2" });
+      expect(view.notFound).toBe('No area matches "domain:core", so no area is shown.');
+      expect(view.nodes).toEqual([]);
+      expect(view.edges).toEqual([]);
+      expect(view.hiddenNodeCount).toBe(0);
+    }
+  });
+
+  it("finds an area whose only file is a shared helper, and keeps the helper list when nothing is found", () => {
+    const ir = withSharedHelper();
+    const util = projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:util" });
+    expect(util.notFound).toBeUndefined();
+    expect(util.nodes.map((n) => [n.id, n.memberCount])).toEqual([["domain:util", 0]]);
+    expect(util.utilityDock.map((n) => n.id)).toEqual(["file:lib/utils.ts"]);
+
+    const missingArea = projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:nope" });
+    expect(missingArea.notFound).toBeDefined();
+    expect(missingArea.utilityDock.map((n) => n.id)).toEqual(["file:lib/utils.ts"]);
+    for (const focusNodeIds of [[], ["file:x.ts"]]) {
+      const missingFile = projectSemanticZoom(ir, { level: "L3", focusNodeIds });
+      expect(missingFile.notFound).toBeDefined();
+      expect(missingFile.utilityDock.map((n) => n.id)).toEqual(["file:lib/utils.ts"]);
+    }
+  });
+
+  it("draws no box and no link when the budget is below one box", () => {
+    const ir = areaWithOutsideRoutes(3, 2);
+    expect(projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:a" }).edges).not.toEqual(
+      [],
+    );
+    for (const maxNodes of [0, 0.5, 1e-9]) {
+      const view = projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:a", maxNodes });
+      expect(view.nodes).toEqual([]);
+      expect(view.edges).toEqual([]);
+      expect(view.hiddenNodeCount).toBe(1 + 3 + 2);
+    }
   });
 
   it("checks id, kind, partition, parentId and isGhost of every box, for all five lanes", () => {
@@ -503,6 +556,40 @@ describe("file view (L3)", () => {
     expect(some.edges.map((e) => e.id)).toEqual(["file:a.ts->file:b.ts:import"]);
   });
 
+  it("draws a change impact whose files the map does not have, or an empty one, with no box and no not-found message", () => {
+    const unknown = computeBlastRadius(ir, { changedNodeIds: ["file:x.ts"] });
+    const empty = { ...unknown, subgraphNodeIds: [], subgraphEdgeIds: [], impactByNodeId: {} };
+    const elsewhere = { ...empty, subgraphNodeIds: ["file:x.ts", "file:y.ts"] };
+    for (const blastRadius of [empty, elsewhere]) {
+      const view = projectSemanticZoom(ir, { level: "L3", blastRadius });
+      expect(view.notFound).toBeUndefined();
+      expect(view.nodes).toEqual([]);
+      expect(view.edges).toEqual([]);
+      expect(view.hiddenNodeCount).toBe(0);
+    }
+  });
+
+  it("shows every file it is asked for or a change impact names, shared helpers too, whatever includeUtilities says", () => {
+    const helperMap = withSharedHelper();
+    const blast = computeBlastRadius(helperMap, { changedNodeIds: ["file:lib/utils.ts"] });
+    for (const includeUtilities of [false, true]) {
+      const asked = projectSemanticZoom(helperMap, {
+        level: "L3",
+        focusNodeIds: ["file:lib/utils.ts"],
+        includeUtilities,
+      });
+      expect(asked.notFound).toBeUndefined();
+      expect(asked.nodes.map((n) => n.id)).toEqual(["file:lib/utils.ts"]);
+
+      const impact = projectSemanticZoom(helperMap, {
+        level: "L3",
+        blastRadius: blast,
+        includeUtilities,
+      });
+      expect(impact.nodes.map((n) => n.id)).toContain("file:lib/utils.ts");
+    }
+  });
+
   it("keeps only the links of the change impact when it draws one", () => {
     const blast = computeBlastRadius(ir, { changedNodeIds: ["file:b.ts"] });
     const view = projectSemanticZoom(ir, {
@@ -535,6 +622,9 @@ describe("box budget", () => {
     [10, 10],
     [2.5, 2],
     [1, 1],
+    [0.99, 0],
+    [0.5, 0],
+    [0.000000001, 0],
     [0, 0],
     [-1, 0],
     [-50, 0],

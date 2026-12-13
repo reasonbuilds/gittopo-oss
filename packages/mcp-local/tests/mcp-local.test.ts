@@ -846,62 +846,151 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
-  it("lists an area's own files first and says how many outside items the area view left out", () => {
-    const own = Array.from({ length: 200 }, (_, i) => `file:packages/ui/c${i}.tsx`);
-    const outside = Array.from({ length: 160 }, (_, i) => `file:apps/web/app/r${i}/page.tsx`);
-    const ir: GraphIR = {
+  /** Area ui holds ownCount components; each of outsideCount pages of area web imports one of them. */
+  function areaMap(ownCount: number, outsideCount: number, tableLabelLength = 0): GraphIR {
+    const own = Array.from({ length: ownCount }, (_, i) => `file:packages/ui/c${i}.tsx`);
+    const outside = Array.from(
+      { length: outsideCount },
+      (_, i) => `file:apps/web/app/r${i}/page.tsx`,
+    );
+    const node = (id: string, kind: "component" | "route", domainId: string) => ({
+      id,
+      label: id,
+      kind,
+      lane: "ui" as const,
+      filePath: id.slice("file:".length),
+      domainId,
+      exportedSymbols: [],
+    });
+    const tables = Array.from({ length: tableLabelLength > 0 ? 30 : 0 }, (_, i) => ({
+      id: `table:t${i}`,
+      label: `t${i}${"x".repeat(tableLabelLength)}`,
+      kind: "db_table" as const,
+      lane: "data" as const,
+      exportedSymbols: [],
+    }));
+    return {
       ...fixtureIr,
       domains: [
-        { id: "domain:ui", label: "UI", lane: "ui", nodeCount: 200 },
-        { id: "domain:web", label: "Web", lane: "ui", nodeCount: 160 },
+        { id: "domain:ui", label: "UI", lane: "ui", nodeCount: ownCount },
+        { id: "domain:web", label: "Web", lane: "ui", nodeCount: outsideCount },
       ],
       nodes: [
-        ...own.map((id) => ({
-          id,
-          label: id,
-          kind: "component" as const,
-          lane: "ui" as const,
-          filePath: id.slice("file:".length),
-          domainId: "domain:ui",
-          exportedSymbols: [],
-        })),
-        ...outside.map((id) => ({
-          id,
-          label: id,
-          kind: "route" as const,
-          lane: "ui" as const,
-          filePath: id.slice("file:".length),
-          domainId: "domain:web",
-          exportedSymbols: [],
-        })),
+        ...own.map((id) => node(id, "component", "domain:ui")),
+        ...outside.map((id) => node(id, "route", "domain:web")),
+        ...tables,
       ],
       edges: outside.map((id, i) => ({
-        id: `${id}->${own[i]}:import`,
+        id: `${id}->${own[i % ownCount]}:import`,
         source: id,
-        target: own[i] ?? "",
+        target: own[i % ownCount] ?? "",
         kind: "import" as const,
         confidence: "deterministic" as const,
         symbols: [],
       })),
     };
-    const answer = getArchitectureOverview({ ir }, { domain: "ui" });
-    expect(answer.focusDomain).toBe("domain:ui");
-    expect(answer.domainNodes?.length).toBeGreaterThan(0);
-    expect(answer.domainNodes?.every((n) => own.includes(n.id) && n.isGhost === undefined)).toBe(
-      true,
-    );
-    expect(answer.hiddenNodeCount).toBe(200 - 149 + 160);
-    expect(answer.hiddenGhostCount).toBe(160);
-    const sent = serializeCompactToolOutput(answer);
-    expect(sent.indexOf("hiddenGhostCount")).toBeGreaterThan(0);
-    expect(sent.indexOf("hiddenGhostCount")).toBeLessThan(sent.indexOf("domainNodes"));
+  }
 
-    expect(getArchitectureOverview({ ir }, { zoom_level: "L1" }).hiddenGhostCount).toBeUndefined();
+  it("lists an area's own files first and counts what the answer leaves out before any list", () => {
+    const answer = getArchitectureOverview({ ir: areaMap(200, 160) }, { domain: "ui" });
+    expect(answer.focusDomain).toBe("domain:ui");
+    expect(answer.domainNodes).toHaveLength(30);
+    expect(
+      answer.domainNodes?.every((n) => n.id.startsWith("file:packages/ui/") && !n.isGhost),
+    ).toBe(true);
+    expect(answer.areaCounts).toEqual({
+      files: 200,
+      filesListed: 30,
+      filesLeftOut: 170,
+      ghosts: 160,
+      ghostsListed: 0,
+      ghostsLeftOut: 160,
+    });
+    expect(answer.hiddenNodeCount).toBe(200 - 149 + 160);
+    const sent = serializeCompactToolOutput(answer);
+    expect(sent.indexOf("areaCounts")).toBeGreaterThan(0);
+    expect(sent.indexOf("areaCounts")).toBeLessThan(sent.indexOf("domainNodes"));
+    expect(
+      getArchitectureOverview({ ir: areaMap(200, 160) }, { zoom_level: "L1" }).areaCounts,
+    ).toBeUndefined();
+  });
+
+  it("counts an area whose files do not all fit the list of 30 entries", () => {
+    const answer = getArchitectureOverview({ ir: areaMap(40, 0) }, { domain: "ui" });
+    expect(answer.hiddenNodeCount).toBe(0);
+    expect(serializeCompactToolOutput(answer).startsWith('{"truncated"')).toBe(false);
+    expect(answer.areaCounts).toEqual({
+      files: 40,
+      filesListed: 30,
+      filesLeftOut: 10,
+      ghosts: 0,
+      ghostsListed: 0,
+      ghostsLeftOut: 0,
+    });
+  });
+
+  it("counts a small area when the answer is too long and comes back cut", () => {
+    const answer = getArchitectureOverview({ ir: areaMap(3, 1, 250) }, { domain: "ui" });
+    expect(answer.domainNodes).toHaveLength(4);
+    expect(answer.areaCounts).toEqual({
+      files: 3,
+      filesListed: 3,
+      filesLeftOut: 0,
+      ghosts: 1,
+      ghostsListed: 1,
+      ghostsLeftOut: 0,
+    });
+    const sent = JSON.parse(serializeCompactToolOutput(answer));
+    expect(sent.truncated).toBe(true);
+    expect(sent.preview).toContain(
+      '"areaCounts":{"files":3,"filesListed":3,"filesLeftOut":0,"ghosts":1,"ghostsListed":1,"ghostsLeftOut":0}',
+    );
+    expect(sent.preview).not.toContain("domainNodes");
+  });
+
+  it("gives no counts when the answer is whole and lists every file and outside item", () => {
+    const answer = getArchitectureOverview({ ir: areaMap(3, 1) }, { domain: "ui" });
+    expect(answer.areaCounts).toBeUndefined();
+    expect(answer.domainNodes?.map((n) => [n.id, n.isGhost])).toEqual([
+      ["file:packages/ui/c0.tsx", undefined],
+      ["file:packages/ui/c1.tsx", undefined],
+      ["file:packages/ui/c2.tsx", undefined],
+      ["file:apps/web/app/r0/page.tsx", true],
+    ]);
+    expect(serializeCompactToolOutput(answer).startsWith('{"truncated"')).toBe(false);
 
     const whole = getArchitectureOverview({ ir: fixtureIr }, { domain: "billing" });
     expect(whole.focusDomain).toBe("domain:billing");
     expect(whole.hiddenNodeCount).toBe(0);
-    expect(whole.hiddenGhostCount).toBeUndefined();
+    expect(whole.areaCounts).toBeUndefined();
+  });
+
+  it("says in the tool description what each area count counts and what a missing one means", async () => {
+    const server = createLocalMcpServer({ ir: fixtureIr });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const listed = await client.listTools();
+      const description =
+        listed.tools.find((tool) => tool.name === "get_architecture_overview")?.description ?? "";
+      for (const words of [
+        "domainNodes lists the area's own files first, then the items outside the area that link to them, marked isGhost",
+        "areaCounts comes before the lists",
+        "the map view leaves some out",
+        "the list stops at 30 entries",
+        "the answer is too long and comes back cut",
+        "files is the area's own files (shared helpers are counted in utilityCount instead)",
+        "filesListed how many of them domainNodes lists and filesLeftOut how many it does not",
+        "ghosts is the outside items, with ghostsListed and ghostsLeftOut",
+        "When areaCounts is missing, the answer is whole and domainNodes lists every own file and every outside item",
+        "hiddenNodeCount is how many boxes the map view leaves out",
+      ]) {
+        expect(description).toContain(words);
+      }
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
   });
 
   it("finds an area by an id of the other form", () => {

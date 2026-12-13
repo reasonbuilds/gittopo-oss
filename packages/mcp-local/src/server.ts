@@ -69,7 +69,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     {
       title: "Architecture Overview",
       description:
-        "Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link). Areas that share a name are shown with their app. If several areas match the domain you ask for, the answer lists them in matchingAreas instead; if none does, it says so and lists every area name.",
+        "Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link). Areas that share a name are shown with their app. If several areas match the domain you ask for, the answer lists them in matchingAreas instead; if none does, it says so and lists every area name. For one area, domainNodes lists the area's own files first, then the items outside the area that link to them, marked isGhost. When the answer does not show all of these, because the map view leaves some out, the list stops at 30 entries or the answer is too long and comes back cut, areaCounts comes before the lists: files is the area's own files (shared helpers are counted in utilityCount instead), filesListed how many of them domainNodes lists and filesLeftOut how many it does not; ghosts is the outside items, with ghostsListed and ghostsLeftOut. When areaCounts is missing, the answer is whole and domainNodes lists every own file and every outside item. hiddenNodeCount is how many boxes the map view leaves out, because it draws at most 150.",
       inputSchema: GetArchitectureOverviewInputSchema.shape,
     },
     async (args) => answer(() => getArchitectureOverview(ctx, args)),

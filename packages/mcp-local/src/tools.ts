@@ -111,6 +111,7 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
   areaNames?: string[];
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
+  areaCounts?: AreaCounts;
   stats: GraphIR["stats"];
   domains: Array<{ id: string; label: string; lane: ArchLane; nodeCount: number }>;
   dbTables: Array<{ id: string; label: string }>;
@@ -132,9 +133,23 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
   }>;
   utilityCount: number;
   hiddenNodeCount: number;
-  /** In an area view that hides boxes, how many of them are outside items (isGhost). */
-  hiddenGhostCount?: number;
   canvasUrl?: string;
+}
+
+/**
+ * What an area answer holds when it does not put the whole area in front of the agent.
+ * domainNodes lists filesListed + ghostsListed entries, so the entries listed and the
+ * two left-out counts add up to files + ghosts.
+ */
+export interface AreaCounts {
+  /** The area's own files. Shared helpers are counted in utilityCount instead. */
+  files: number;
+  filesListed: number;
+  filesLeftOut: number;
+  /** Items outside the area that link to its files; domainNodes marks them isGhost. */
+  ghosts: number;
+  ghostsListed: number;
+  ghostsLeftOut: number;
 }
 
 export interface BlastRadiusHopEntry {
@@ -640,24 +655,42 @@ export function getArchitectureOverview(
     ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
     : `?zoom=${requestedZoom}`;
 
-  return noteShownPartOfList({
-    ...fileLimitFields(ctx),
-    repo,
-    ...choice,
-    zoomLevel: focusDomainId ? "L2" : requestedZoom,
-    ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
-    ...(projected.hiddenNodeCount > 0 && projected.hiddenGhostCount !== undefined
-      ? { hiddenGhostCount: projected.hiddenGhostCount }
-      : {}),
-    stats: ctx.ir.stats,
-    domains,
-    dbTables,
-    externalSdks,
-    ...(domainNodes !== undefined ? { domainNodes } : {}),
-    topSuperEdges,
-    utilityCount: projected.utilityDock.length,
-    hiddenNodeCount: projected.hiddenNodeCount,
-    ...mapLinks(ctx, canvasPath),
+  const build = (counts?: AreaCounts): ArchitectureOverviewResult =>
+    noteShownPartOfList({
+      ...fileLimitFields(ctx),
+      repo,
+      ...choice,
+      zoomLevel: focusDomainId ? "L2" : requestedZoom,
+      ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
+      ...(counts !== undefined ? { areaCounts: counts } : {}),
+      stats: ctx.ir.stats,
+      domains,
+      dbTables,
+      externalSdks,
+      ...(domainNodes !== undefined ? { domainNodes } : {}),
+      topSuperEdges,
+      utilityCount: projected.utilityDock.length,
+      hiddenNodeCount: projected.hiddenNodeCount,
+      ...mapLinks(ctx, canvasPath),
+    });
+
+  const answer = build();
+  if (!domainNodes) return answer;
+  const files = projected.nodes[0]?.memberCount ?? 0;
+  const ghosts =
+    projected.nodes.filter((n) => n.isGhost).length + (projected.hiddenGhostCount ?? 0);
+  const listsAll = domainNodes.length === files + ghosts;
+  if (listsAll && JSON.stringify(answer).length <= MAX_TOOL_OUTPUT_CHARS) return answer;
+
+  const filesListed = domainNodes.filter((n) => !n.isGhost).length;
+  const ghostsListed = domainNodes.length - filesListed;
+  return build({
+    files,
+    filesListed,
+    filesLeftOut: files - filesListed,
+    ghosts,
+    ghostsListed,
+    ghostsLeftOut: ghosts - ghostsListed,
   });
 }
 

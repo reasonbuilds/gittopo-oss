@@ -287,7 +287,6 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
     const focusDomainId = query.focusDomainId ?? ir.domains[0]?.id ?? "domain:core";
     const domainMeta = ir.domains.find((d) => d.id === focusDomainId);
     if (
-      query.focusDomainId !== undefined &&
       !domainMeta &&
       !ir.nodes.some((n) => !isOutsideAnyArea(n) && areaIdOf(n) === focusDomainId)
     ) {
@@ -347,7 +346,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
       degreeMap,
     );
 
-    const nodes = maxNodes > 0 ? [parentContainer, ...children.kept, ...ghosts.kept] : [];
+    const nodes = maxNodes >= 1 ? [parentContainer, ...children.kept, ...ghosts.kept] : [];
     const allowed = new Set(nodes.map((n) => n.id));
 
     const edges = aggregateSuperEdges(
@@ -361,7 +360,7 @@ export function projectSemanticZoom(ir: GraphIR, query: ZoomQuery): ProjectedGra
       nodes,
       edges,
       utilityDock,
-      hiddenNodeCount: (maxNodes > 0 ? 0 : 1) + children.hiddenCount + ghosts.hiddenCount,
+      hiddenNodeCount: (maxNodes >= 1 ? 0 : 1) + children.hiddenCount + ghosts.hiddenCount,
       hiddenGhostCount: ghosts.hiddenCount,
     };
   }

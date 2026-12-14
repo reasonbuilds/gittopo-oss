@@ -91,6 +91,70 @@ async function receiveWhole(send: (page?: Page) => Promise<string>) {
   return { whole, texts };
 }
 
+/**
+ * Checks that no shortened list of a sent text could take its next entry within `max` bytes:
+ * the same text with one more entry of that list, and its record moved on or gone, is longer.
+ */
+function expectNothingMoreFits(whole: object, page: Partial<Page>, sent: string, max: number) {
+  const offset = page.offset ?? 0;
+  const pageList = page.list === undefined ? undefined : listAt(whole, page.list);
+  const source =
+    pageList === undefined
+      ? whole
+      : {
+          entries: Array.isArray(pageList)
+            ? pageList.slice(offset)
+            : Object.fromEntries(Object.entries(pageList).slice(offset)),
+        };
+  const parsed = JSON.parse(sent) as Sent;
+  let checked = 0;
+  for (const [index, record] of (parsed.shortened?.lists ?? []).entries()) {
+    if (/^\/(coverageNotices|baseCoverageNotices)$/.test(record.list)) continue;
+    const grown = JSON.parse(sent) as Sent & { shortened: { lists: ShortenedList[] } };
+    let pointer = record.list;
+    if (page.list !== undefined && record.list === page.list) pointer = "/entries";
+    else if (page.list !== undefined && record.list.startsWith(`${page.list}/`)) {
+      pointer = `/entries${record.list.slice(page.list.length)}`.replace(
+        /^\/entries\/(\d+)/,
+        (_, n) => `/entries/${Number(n) - offset}`,
+      );
+    }
+    const target = listAt(grown, pointer);
+    const full = listAt(source, pointer);
+    const [key, value] = Array.isArray(full)
+      ? [String(record.shown), full[record.shown]]
+      : (Object.entries(full)[record.shown] as [string, unknown]);
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      /[[{]/.test(JSON.stringify(value).slice(1))
+    ) {
+      continue;
+    }
+    checked += 1;
+    if (Array.isArray(target)) target.push(value);
+    else target[key] = value;
+    const from = record.next.offset - record.shown;
+    const shown = record.shown + 1;
+    if (from + shown === record.total) grown.shortened.lists.splice(index, 1);
+    else {
+      grown.shortened.lists[index] = {
+        ...record,
+        shown,
+        next: { list: record.list, offset: from + shown },
+      };
+    }
+    const text =
+      grown.shortened.lists.length === 0
+        ? JSON.stringify(
+            Object.fromEntries(Object.entries(grown).filter(([name]) => name !== "shortened")),
+          )
+        : JSON.stringify(grown);
+    expect(bytesOf(text), `${record.list} at ${max} bytes`).toBeGreaterThan(max);
+  }
+  return checked;
+}
+
 const NAMES = ['"quoted" folder', "back\\slash", "accents-é-日本", "plain"];
 
 describe("answers within the output budget", () => {
@@ -825,6 +889,106 @@ describe("answers within the output budget", () => {
       expect(found.hopCount).toBe(1000);
     } finally {
       await rm(chain, { recursive: true, force: true });
+    }
+  });
+
+  it("fills the room so that no shortened list can take its next entry", () => {
+    const words = (word: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${word}${"x".repeat(i % 7)}${i}`);
+    const answers: object[] = [
+      { a: words("a", 400), b: words("b", 400) },
+      { a: [1, 2], names: words("n", 400), b: words("b", 300) },
+      {
+        areaTotals: { ownFiles: 3, outsideItems: 1 },
+        rows: words("r", 50).map((r) => ({ r, symbols: words("s", 30) })),
+      },
+      {
+        coverageNotices: ["n".repeat(700)],
+        namesNotRead: { ignoredFolders: words("dist", 200) },
+        a: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      },
+      {
+        steps: Object.fromEntries(words("step", 200).map((w, i) => [String(i + 1), w])),
+        short: ["x", "y"],
+      },
+    ];
+    let checked = 0;
+    for (const answer of answers) {
+      for (let max = 300; max <= 1500; max += 3) {
+        const sent = serializeCompactToolOutput(answer, {}, max);
+        if (bytesOf(sent) <= max) checked += expectNothingMoreFits(answer, {}, sent, max);
+      }
+    }
+    const paged = { a: words("a", 400), b: words("b", 400) };
+    for (let max = 300; max <= 1500; max += 7) {
+      const sent = serializeCompactToolOutput(paged, { list: "/b", offset: 30 }, max);
+      if (bytesOf(sent) <= max) {
+        checked += expectNothingMoreFits(paged, { list: "/b", offset: 30 }, sent, max);
+      }
+    }
+    expect(checked).toBeGreaterThan(1000);
+  });
+
+  it("gives every list of the answer the same count first, and the names of what was not read the room left", () => {
+    const entries = (word: string) =>
+      Array.from({ length: 1000 }, (_, i) => `${word}${String(i).padStart(4, "0")}`);
+    const sent = JSON.parse(
+      serializeCompactToolOutput({
+        a: entries("a"),
+        b: entries("b"),
+        namesNotRead: { ignoredFolders: entries("n") },
+      }),
+    );
+    expect(sent.a.length).toBeGreaterThan(100);
+    expect(Math.abs(sent.a.length - sent.b.length)).toBeLessThanOrEqual(1);
+    expect(sent.namesNotRead.ignoredFolders).toEqual([]);
+    const after = JSON.parse(
+      serializeCompactToolOutput({
+        a: entries("a").slice(0, 5),
+        namesNotRead: { ignoredFolders: entries("n") },
+      }),
+    );
+    expect(after.a).toHaveLength(5);
+    expect(after.namesNotRead.ignoredFolders.length).toBeGreaterThan(100);
+  });
+
+  it("sends an answer of exactly the budget as it is, also with names of what was not read", () => {
+    const base = { a: ["x", "y"], namesNotRead: { ignoredFolders: ["dist"] }, pad: "" };
+    const pad = MAX_TOOL_OUTPUT_BYTES - bytesOf(JSON.stringify(base));
+    const exact = { ...base, pad: "p".repeat(pad) };
+    expect(bytesOf(JSON.stringify(exact))).toBe(MAX_TOOL_OUTPUT_BYTES);
+    expect(serializeCompactToolOutput(exact)).toBe(JSON.stringify(exact));
+  });
+
+  it("computes an answer once for all its pages, and again for another question", async () => {
+    let reads = 0;
+    const counted = { ...ir };
+    Object.defineProperty(counted, "edges", {
+      get: () => {
+        reads += 1;
+        return ir.edges;
+      },
+    });
+    const server = createLocalMcpServer({ ir: counted });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const text = async (args: Record<string, unknown>) => {
+        const result = await client.callTool({ name: "check_boundary_health", arguments: args });
+        return JSON.parse((result.content as Array<{ text: string }>)[0]?.text ?? "");
+      };
+      const first = await text({});
+      const computed = reads;
+      expect(computed).toBeGreaterThan(0);
+      const open = first.shortened.lists.find((l: ShortenedList) => l.list === "/topCoupledNodes");
+      const page = await text(open.next);
+      expect(page.entries.length).toBeGreaterThan(0);
+      expect(reads).toBe(computed);
+      await text({ exclude_utilities: false });
+      expect(reads).toBeGreaterThan(computed);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
     }
   });
 });

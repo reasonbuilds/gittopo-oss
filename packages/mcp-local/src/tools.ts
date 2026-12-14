@@ -1617,10 +1617,11 @@ function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
  *    they are filled as in step 2.
  * 2. Every list of the answer itself gets the same count of first entries, the largest count
  *    found by doubling and then halving the step. Then each shortened list in turn takes more
- *    entries while they fit, round after round, until a round adds none.
+ *    entries while they fit. Both are done again, round after round, until a round adds none.
+ *    A list inside an entry gets the count of the other lists, or more in its own turn.
  * 3. The names of what the run did not read get the room left, in the same way.
  * So when the answer is sent, no shortened list of steps 2 and 3 can take its next entry within
- * `maxBytes`. What shortening cannot bring within `maxBytes`, such as one long entry or notice,
+ * `maxBytes`, where that entry is one that holds no list of its own. What shortening cannot bring within `maxBytes`, such as one long entry or notice,
  * takes the answer past it, with the notices whole; the answer stays valid.
  */
 export function serializeCompactToolOutput(
@@ -1647,7 +1648,7 @@ export function serializeCompactToolOutput(
   const render = (caps: Caps) => {
     const shortened: Shortened[] = [];
     const cap = (group: ListGroup) => (list: string) =>
-      Math.max(list === page.list ? 1 : 0, caps.list.get(list) ?? caps.group[group]);
+      Math.max(list === page.list ? 1 : 0, caps.list.get(list) ?? 0, caps.group[group]);
     const body = Object.entries(source).map(([key, value]) => {
       const isEntries = page.list !== undefined && key === "entries";
       const group = groupOf(key, isEntries);
@@ -1711,17 +1712,21 @@ export function serializeCompactToolOutput(
     return bottom;
   };
 
-  /** Fills one group: the same count for each of its lists, then more for each in turn. */
+  /**
+   * Fills one group: the same count for each of its lists, then more for each in turn, and
+   * again from the same count while a round adds entries.
+   */
   const fill = (caps: Caps, group: ListGroup) => {
     const inGroup = (list: Shortened) => list.group === group;
-    caps.group[group] = largest(
-      caps.group[group],
-      (count) => ({ ...caps, group: { ...caps.group, [group]: count } }),
-      inGroup,
-    );
     let added = true;
-    while (added) {
-      added = false;
+    while (added && render(caps).shortened.some(inGroup)) {
+      const same = caps.group[group];
+      caps.group[group] = largest(
+        same,
+        (count) => ({ ...caps, group: { ...caps.group, [group]: count } }),
+        inGroup,
+      );
+      added = caps.group[group] > same;
       for (const list of render(caps).shortened.filter(inGroup)) {
         const more = largest(
           list.shown,

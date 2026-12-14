@@ -23,6 +23,7 @@ const ir = {
     node("file:app/checkout/page.ts", "Checkout page", "component", "app/checkout/page.ts"),
     node("file:lib/Billing.ts", "Billing.ts", "service", "lib/Billing.ts"),
     node("file:lib/billing-utils.ts", "Billing helpers", "utility", "lib/billing-utils.ts"),
+    node("file:lib/old-billing-utils.ts", "Old helpers", "utility", "lib/old-billing-utils.ts"),
     node("file:lib/invoices-export.ts", "Export", "file", "lib/invoices-export.ts"),
     node("table:invoices", "Invoice records", "db_table"),
     node("sdk:stripe", "Stripe Payments", "external_sdk"),
@@ -64,6 +65,7 @@ describe("looking up a node by name", () => {
       "file:lib/Billing.ts",
       "domain:billing",
       "file:lib/billing-utils.ts",
+      "file:lib/old-billing-utils.ts",
     ]);
     expect(ids("checkout")).toEqual(["route:pay", "file:app/checkout/page.ts"]);
     expect(ids("ments gu")).toEqual(["file:docs/readme.ts"]);

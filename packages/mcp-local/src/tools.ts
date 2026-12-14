@@ -1608,8 +1608,9 @@ function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
  * that ask for the entries after it. A page always holds at least one entry of the list asked
  * for when any is left, so asking for the next part always moves on.
  *
- * The room is filled in this order, each list starting from its least (one entry of the list a
- * page asks for, none of any other):
+ * The room is filled in this order, each list starting from its least: one entry of the list a
+ * page asks for, and none of any other, or all of it when that is no longer than its record in
+ * shortened.lists.
  * 1. The notices stay whole when the answer fits with every other list at its least. Otherwise
  *    they are filled as in step 2.
  * 2. Every list of the answer itself gets the same count of first entries, the largest count
@@ -1670,7 +1671,8 @@ export function serializeCompactToolOutput(
    * step. `rest` picks the records that a count large enough to send them whole removes. A list
    * sent whole has no record, so it can be shorter than a part of it: when a count does not
    * fit, the whole of those lists is tried as well, unless the text without their records plus
-   * two bytes for each entry left out (one character and a comma at least) is already too long.
+   * the least that the entries left out add (one character each, and a comma between two) is
+   * already too long.
    */
   const largest = (
     low: number,
@@ -1699,7 +1701,7 @@ export function serializeCompactToolOutput(
         tried.body,
         tried.shortened.filter((list) => !rest(list)),
       );
-      const least = left.reduce((sum, list) => sum + 2 * (list.total - list.next.offset), 0);
+      const least = left.reduce((sum, list) => sum + 2 * (list.total - list.next.offset) - 1, 0);
       if (utf8Length(without) + least <= maxBytes) {
         triedWhole = true;
         const all = render(at(Number.POSITIVE_INFINITY));
@@ -1742,6 +1744,17 @@ export function serializeCompactToolOutput(
     group: { notices: Number.POSITIVE_INFINITY, names: 0, content: 0 },
     list: new Map(),
   };
+  for (const list of render(caps).shortened) {
+    if (list.group === "notices" || list.shown > 0) continue;
+    if (2 * list.total - 1 > utf8Length(JSON.stringify(list))) continue;
+    const whole: Caps = {
+      ...caps,
+      list: new Map(caps.list).set(list.list, Number.POSITIVE_INFINITY),
+    };
+    if (utf8Length(render(whole).text) <= utf8Length(render(caps).text)) {
+      caps.list.set(list.list, Number.POSITIVE_INFINITY);
+    }
+  }
   if (!fits(render(caps).text)) {
     caps.group.notices = 0;
     if (!fits(render(caps).text)) {

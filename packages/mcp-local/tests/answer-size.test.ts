@@ -92,8 +92,9 @@ async function receiveWhole(send: (page?: Page) => Promise<string>) {
 }
 
 /**
- * Checks that no shortened list of a sent text could take its next entry within `max` bytes:
- * the same text with one more entry of that list, and its record moved on or gone, is longer.
+ * Checks that no shortened list of a sent text could take its next entry, or all the rest of
+ * its entries, within `max` bytes: the same text with them, and the list's record moved on or
+ * gone, is longer. Entries that hold a list of their own are not tried.
  */
 function expectNothingMoreFits(whole: object, page: Partial<Page>, sent: string, max: number) {
   const offset = page.offset ?? 0;
@@ -107,10 +108,11 @@ function expectNothingMoreFits(whole: object, page: Partial<Page>, sent: string,
             : Object.fromEntries(Object.entries(pageList).slice(offset)),
         };
   const parsed = JSON.parse(sent) as Sent;
+  const holdsList = ([, value]: [string, unknown]) =>
+    typeof value === "object" && value !== null && /[[{]/.test(JSON.stringify(value).slice(1));
   let checked = 0;
   for (const [index, record] of (parsed.shortened?.lists ?? []).entries()) {
     if (/^\/(coverageNotices|baseCoverageNotices)$/.test(record.list)) continue;
-    const grown = JSON.parse(sent) as Sent & { shortened: { lists: ShortenedList[] } };
     let pointer = record.list;
     if (page.list !== undefined && record.list === page.list) pointer = "/entries";
     else if (page.list !== undefined && record.list.startsWith(`${page.list}/`)) {
@@ -119,38 +121,37 @@ function expectNothingMoreFits(whole: object, page: Partial<Page>, sent: string,
         (_, n) => `/entries/${Number(n) - offset}`,
       );
     }
-    const target = listAt(grown, pointer);
     const full = listAt(source, pointer);
-    const [key, value] = Array.isArray(full)
-      ? [String(record.shown), full[record.shown]]
-      : (Object.entries(full)[record.shown] as [string, unknown]);
-    if (
-      typeof value === "object" &&
-      value !== null &&
-      /[[{]/.test(JSON.stringify(value).slice(1))
-    ) {
-      continue;
+    const rest = Array.isArray(full)
+      ? full.slice(record.shown).map((value, i): [string, unknown] => [String(i), value])
+      : Object.entries(full).slice(record.shown);
+    for (const more of [1, rest.length]) {
+      if (rest.slice(0, more).some(holdsList)) continue;
+      checked += 1;
+      const grown = JSON.parse(sent) as Sent & { shortened: { lists: ShortenedList[] } };
+      const target = listAt(grown, pointer);
+      for (const [key, value] of rest.slice(0, more)) {
+        if (Array.isArray(target)) target.push(value);
+        else target[key] = value;
+      }
+      const from = record.next.offset - record.shown;
+      const shown = record.shown + more;
+      if (from + shown === record.total) grown.shortened.lists.splice(index, 1);
+      else {
+        grown.shortened.lists[index] = {
+          ...record,
+          shown,
+          next: { list: record.list, offset: from + shown },
+        };
+      }
+      const text =
+        grown.shortened.lists.length === 0
+          ? JSON.stringify(
+              Object.fromEntries(Object.entries(grown).filter(([name]) => name !== "shortened")),
+            )
+          : JSON.stringify(grown);
+      expect(bytesOf(text), `${record.list} and ${more} more at ${max} bytes`).toBeGreaterThan(max);
     }
-    checked += 1;
-    if (Array.isArray(target)) target.push(value);
-    else target[key] = value;
-    const from = record.next.offset - record.shown;
-    const shown = record.shown + 1;
-    if (from + shown === record.total) grown.shortened.lists.splice(index, 1);
-    else {
-      grown.shortened.lists[index] = {
-        ...record,
-        shown,
-        next: { list: record.list, offset: from + shown },
-      };
-    }
-    const text =
-      grown.shortened.lists.length === 0
-        ? JSON.stringify(
-            Object.fromEntries(Object.entries(grown).filter(([name]) => name !== "shortened")),
-          )
-        : JSON.stringify(grown);
-    expect(bytesOf(text), `${record.list} at ${max} bytes`).toBeGreaterThan(max);
   }
   return checked;
 }
@@ -909,6 +910,12 @@ describe("answers within the output budget", () => {
         namesNotRead: { ignoredFolders: words("dist", 200) },
         a: [1, 2, 3, 4, 5, 6, 7, 8, 9],
       },
+      { a: ["x".repeat(40), "y"], namesNotRead: { ignoredFolders: words("dist", 200) } },
+      { a: [1, 2, 3, 4, 5, 6, 7, 8, 9], namesNotRead: { ignoredFolders: words("dist", 200) } },
+      {
+        a: Array.from({ length: 40 }, (_, i) => i % 10),
+        namesNotRead: { ignoredFolders: words("dist", 200) },
+      },
       {
         steps: Object.fromEntries(words("step", 200).map((w, i) => [String(i + 1), w])),
         short: ["x", "y"],
@@ -929,7 +936,7 @@ describe("answers within the output budget", () => {
       }
     }
     expect(checked).toBeGreaterThan(1000);
-  });
+  }, 60_000);
 
   it("gives every list of the answer the same count first, and the names of what was not read the room left", () => {
     const entries = (word: string) =>
@@ -952,6 +959,19 @@ describe("answers within the output budget", () => {
     );
     expect(after.a).toHaveLength(5);
     expect(after.namesNotRead.ignoredFolders.length).toBeGreaterThan(100);
+  });
+
+  it("sends a short list whole when that is shorter than saying it was shortened", () => {
+    const answer = { a: [1, 2, 3], b: Array.from({ length: 500 }, (_, i) => `name ${i}`) };
+    const least = JSON.parse(serializeCompactToolOutput(answer, {}, 400));
+    expect(least.a).toEqual([1, 2, 3]);
+    expect(least.shortened.lists.map((l: ShortenedList) => l.list)).toEqual(["/b"]);
+    const exact = bytesOf(
+      JSON.stringify({ shortened: least.shortened, a: [1, 2, 3], b: least.b.slice(0, 0) }),
+    );
+    const sent = serializeCompactToolOutput(answer, {}, exact);
+    expect(bytesOf(sent)).toBe(exact);
+    expect(JSON.parse(sent).a).toEqual([1, 2, 3]);
   });
 
   it("sends an answer of exactly the budget as it is, also with names of what was not read", () => {

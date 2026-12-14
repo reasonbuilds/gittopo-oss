@@ -2718,6 +2718,30 @@ describe("the words of the client-to-server check", () => {
     }
   });
 
+  it("lists a server client's names in the summary of a map with readable names only", () => {
+    const named = graphWith(
+      [
+        clientNode,
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+      ],
+      [edge(client, "sdk:postgres", "sdk_call", ["Pool"])],
+    );
+    const hidden: GraphIR = { ...named, redacted: true };
+    const reason = "PostgreSQL drivers open network connections with database credentials.";
+    expect(scoreRepoHealth(named).issues[0]?.summary).toBe(
+      `"use client" file components/panel.tsx loads PostgreSQL, which GitTopo counts as a server client. The map holds these names for that link: Pool. ${reason}`,
+    );
+    expect(scoreRepoHealth(hidden).issues[0]?.summary).toBe(
+      `"use client" file components/panel.tsx loads PostgreSQL, which GitTopo counts as a server client. ${reason}`,
+    );
+  });
+
   it("gives repair prompts the same limit and an impact line that names no bundle", () => {
     const promptOf = (name: string) => generateFixPrompts(cases[name] as GraphIR)[0];
     const lines = (name: string) => promptOf(name)?.prompt.split("\n") ?? [];

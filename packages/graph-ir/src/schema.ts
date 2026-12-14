@@ -82,13 +82,14 @@ export const GraphNodeSchema = z
      */
     testFile: z.boolean().optional(),
     /**
-     * True when the file is in a test, story or fixture folder, or has a test or story name, and is
-     * not a file Next.js serves by its file conventions (pages, layouts and the other routing
-     * files, route handlers, files under pages/api, and metadata files such as opengraph-image and
-     * sitemap; see isServedByNextjs in health-score.ts). Written only on maps with hidden names,
-     * which no longer hold the folder and file names. On those maps the client-to-server check
-     * reads this field instead of the path, so it leaves out the same files as on the map with real
-     * names. On maps with real names the check reads the path and ignores this field.
+     * True when the file is test material by isTestMaterialPath in health-score.ts: in a test,
+     * story or fixture folder, or with a test or story name, and not a file that isServedByNextjs
+     * calls served. Meant for maps with hidden names, which no longer hold folder and file names.
+     * The client-to-server check reads this field when the map's `redacted` flag is true, and reads
+     * the path and ignores this field when the flag is false or absent; the flag alone picks the
+     * rule. A map with hidden names is read as its writer made it: someone who edits one by hand
+     * can hide a warning with this mark, as they could by deleting a link. The same holds for a map
+     * that keeps real paths and says `redacted: true`, which only a hand edit makes.
      */
     testMaterial: z.boolean().optional(),
     summary: z.string().max(400).optional(),

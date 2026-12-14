@@ -731,22 +731,21 @@ var TEST_OR_STORY_PATH_RE = /\.(?:test|spec|stories|story|e2e)\.[cm]?[tj]sx?$|(^
 function compareLex3(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
-var APP_ROUTER_SERVED_FILE_RE = /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon)\d*|opengraph-image|twitter-image|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
-var PAGES_ROUTER_SERVED_FILE_RE = /^pages\/.*\.(?:tsx|ts|jsx|js)$/;
+var APP_ROUTER_SERVED_FILE_RE = /^(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon|opengraph-image|twitter-image)\d*|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
+var PAGES_ROUTER_SERVED_FILE_RE = /\.(?:tsx|ts|jsx|js)$/;
 function isServedByNextjs(filePath) {
   const segments = filePath.split("/");
   return segments.some((segment, index) => {
-    if (segment !== "app" && segment !== "pages")
+    const servedFileRe = segment === "app" ? APP_ROUTER_SERVED_FILE_RE : segment === "pages" ? PAGES_ROUTER_SERVED_FILE_RE : void 0;
+    if (servedFileRe === void 0)
       return false;
-    const folder = segments.slice(0, index).join("/");
-    if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`))
+    if (TEST_OR_STORY_PATH_RE.test(`${segments.slice(0, index).join("/")}/`))
       return false;
-    const routePath = segments.slice(index).join("/");
-    return APP_ROUTER_SERVED_FILE_RE.test(routePath) || PAGES_ROUTER_SERVED_FILE_RE.test(routePath);
+    return servedFileRe.test(segments.slice(index + 1).join("/"));
   });
 }
 function isTestMaterialPath(filePath) {
-  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
+  return TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
 }
 function isLeakCheckTestMaterial(graph, node) {
   return graph.redacted ? node.testMaterial === true : isTestMaterialPath(node.filePath ?? "");
@@ -5111,13 +5110,14 @@ var GraphNodeSchema = external_exports.object({
    */
   testFile: external_exports.boolean().optional(),
   /**
-   * True when the file is in a test, story or fixture folder, or has a test or story name, and is
-   * not a file Next.js serves by its file conventions (pages, layouts and the other routing
-   * files, route handlers, files under pages/api, and metadata files such as opengraph-image and
-   * sitemap; see isServedByNextjs in health-score.ts). Written only on maps with hidden names,
-   * which no longer hold the folder and file names. On those maps the client-to-server check
-   * reads this field instead of the path, so it leaves out the same files as on the map with real
-   * names. On maps with real names the check reads the path and ignores this field.
+   * True when the file is test material by isTestMaterialPath in health-score.ts: in a test,
+   * story or fixture folder, or with a test or story name, and not a file that isServedByNextjs
+   * calls served. Meant for maps with hidden names, which no longer hold folder and file names.
+   * The client-to-server check reads this field when the map's `redacted` flag is true, and reads
+   * the path and ignores this field when the flag is false or absent; the flag alone picks the
+   * rule. A map with hidden names is read as its writer made it: someone who edits one by hand
+   * can hide a warning with this mark, as they could by deleting a link. The same holds for a map
+   * that keeps real paths and says `redacted: true`, which only a hand edit makes.
    */
   testMaterial: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),

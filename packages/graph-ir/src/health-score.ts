@@ -254,10 +254,12 @@ function isCodeNode(node: GraphNode): boolean {
  * - routing files: layout, page, loading, not-found, error, global-error, route, template and
  *   default; forbidden and unauthorized (file-conventions/forbidden, file-conventions/unauthorized);
  *   global-not-found (file-conventions/not-found);
- * - metadata files made by code: icon and apple-icon, also with a number suffix such as icon1
- *   (metadata/app-icons), opengraph-image and twitter-image (metadata/opengraph-image), sitemap
- *   (metadata/sitemap), robots (metadata/robots) and manifest (metadata/manifest). Next.js serves
- *   robots and manifest only at the root of `app`; this rule takes them in any folder.
+ * - metadata files made by code: icon and apple-icon (metadata/app-icons), opengraph-image and
+ *   twitter-image (metadata/opengraph-image), each also with a number such as icon1 or
+ *   opengraph-image2, sitemap (metadata/sitemap), robots (metadata/robots) and manifest
+ *   (metadata/manifest). The docs name the number only for icons. Next.js's own matcher,
+ *   lib/metadata/is-metadata-route.js, takes it for all four names; it takes one digit, Turbopack
+ *   takes more, and this rule takes any number of digits.
  * Outside private `_folder` folders, which the project-structure page says opt the folder and all
  * its subfolders out of routing.
  *
@@ -266,23 +268,32 @@ function isCodeNode(node: GraphNode): boolean {
  * nextjs.org/docs/pages/building-your-application/routing/api-routes).
  *
  * Each with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
- * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions).
+ * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions). The map does not
+ * record a custom pageExtensions setting, so a file served only through one is not covered.
  *
- * An `app` or `pages` folder that itself stands inside a test, story or fixture folder holds a test
- * app, so its files are test material and not served here.
+ * The route folder is any path segment named `app` or `pages` with no test, story or fixture folder
+ * before it; such a folder holds a test app, so its files are test material and not served here.
+ * The map does not record which folders are Next.js projects, so this also takes `app` and `pages`
+ * folders that Next.js does not route. Where the rule says served and Next.js does not serve the
+ * file, such as robots or manifest below the root of `app`, the client-to-server check covers more
+ * files.
  */
 const APP_ROUTER_SERVED_FILE_RE =
-  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon)\d*|opengraph-image|twitter-image|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
-const PAGES_ROUTER_SERVED_FILE_RE = /^pages\/.*\.(?:tsx|ts|jsx|js)$/;
+  /^(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon|opengraph-image|twitter-image)\d*|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
+const PAGES_ROUTER_SERVED_FILE_RE = /\.(?:tsx|ts|jsx|js)$/;
 
 export function isServedByNextjs(filePath: string): boolean {
   const segments = filePath.split("/");
   return segments.some((segment, index) => {
-    if (segment !== "app" && segment !== "pages") return false;
-    const folder = segments.slice(0, index).join("/");
-    if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`)) return false;
-    const routePath = segments.slice(index).join("/");
-    return APP_ROUTER_SERVED_FILE_RE.test(routePath) || PAGES_ROUTER_SERVED_FILE_RE.test(routePath);
+    const servedFileRe =
+      segment === "app"
+        ? APP_ROUTER_SERVED_FILE_RE
+        : segment === "pages"
+          ? PAGES_ROUTER_SERVED_FILE_RE
+          : undefined;
+    if (servedFileRe === undefined) return false;
+    if (TEST_OR_STORY_PATH_RE.test(`${segments.slice(0, index).join("/")}/`)) return false;
+    return servedFileRe.test(segments.slice(index + 1).join("/"));
   });
 }
 
@@ -293,13 +304,14 @@ export function isServedByNextjs(filePath: string): boolean {
  * names.
  */
 export function isTestMaterialPath(filePath: string): boolean {
-  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
+  return TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
 }
 
 /**
- * Test material for the client-to-server check. On a map with real names the path decides, so a
- * mark never leaves out a file the path does not. On a map with hidden names only the
- * `testMaterial` mark can say it.
+ * Test material for the client-to-server check. The map's `redacted` flag alone picks the rule.
+ * When it is false or absent, the path decides and marks are ignored. When it is true, only the
+ * `testMaterial` mark decides, because the analyzer hides every path; a map that keeps real paths
+ * and says `redacted: true` was edited by hand.
  */
 function isLeakCheckTestMaterial(graph: GraphIR, node: GraphNode): boolean {
   return graph.redacted ? node.testMaterial === true : isTestMaterialPath(node.filePath ?? "");

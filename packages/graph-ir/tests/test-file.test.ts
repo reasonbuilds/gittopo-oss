@@ -675,6 +675,12 @@ describe("test files in the map", () => {
       "pages/tests/about.tsx",
       "pages/stories/card.jsx",
       "pages/fixtures/demo.js",
+      "app/stories/tsx/opengraph-image1.tsx",
+      "app/tests/ts/twitter-image3.ts",
+      "app/tests/opengraph-image12.tsx",
+      "app/tests/icon12.tsx",
+      "app/tests/apple-icon10.tsx",
+      "lib/a.test.ts/pages/b.test.tsx",
     ];
     const notServed = [
       "test/admin-bar/app/(payload)/api/graphql/route.ts",
@@ -689,6 +695,11 @@ describe("test files in the map", () => {
       "components/__tests__/sitemap.ts",
       "tests/middleware.ts",
       "pages/fixtures/about.js.test.mjs",
+      "app/__tests__/myapp/page.tsx",
+      "app/tests/_parts/page.tsx",
+      "app/tests/route.ts.test.ts",
+      "app/tests/pages/foo.tsx",
+      "app/tests/page-ts",
     ];
     for (const filePath of served) {
       expect([filePath, isServedByNextjs(filePath), isTestMaterialPath(filePath)]).toEqual([
@@ -846,6 +857,9 @@ describe("test files in the map", () => {
       [...leakSources(named, named), ...leftOut].sort(),
     );
     expect(leakSources(named, hideWithMaterial(named, []))).toEqual(
+      leakSources(named, hide(named)),
+    );
+    expect(leakSources(named, { ...named, redacted: true })).toEqual(
       leakSources(named, hide(named)),
     );
     expect(leakSources(named, hideWithMaterial(named, ["fixtures/setup.tsx"]))).toEqual(

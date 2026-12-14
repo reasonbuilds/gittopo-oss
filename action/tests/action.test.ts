@@ -503,6 +503,17 @@ describe("@gittopo/action", () => {
       ].join("\n"),
     );
     expect(ten).not.toContain("more not shown");
+    const eleven = render({
+      note: "11 test files are touched by this change.",
+      files: files.slice(0, 11),
+    });
+    expect(eleven).toContain(
+      [
+        "- **Tests touched:** 11 test files are touched by this change.",
+        ...files.slice(0, 10).map((file) => `  - \`${file}\``),
+        "  - 1 more not shown.",
+      ].join("\n"),
+    );
   });
 
   it("says in the summary how many client files in tests the client-to-server check left out", async () => {

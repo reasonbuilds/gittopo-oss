@@ -2,7 +2,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { analyzeRepository } from "@gittopo/analyzer";
-import type { GraphIR } from "@gittopo/graph-ir";
+import {
+  type GraphEdge,
+  type GraphIR,
+  type GraphNode,
+  computeBlastRadius,
+  projectSemanticZoom,
+} from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -262,5 +268,169 @@ describe("answers within the output budget", () => {
     expect(blast.unresolvedTargets).toEqual([]);
     const diff = getPrArchitectureDiff({ ir }, { changed_files: files });
     expect(diff.changedNodes).toHaveLength(files.length);
+  });
+
+  it("lists every entry of every list in the answer it builds, however long the list", async () => {
+    const base = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "lists",
+      commitSha: "0000000",
+    });
+    const nodes: GraphNode[] = [];
+    const edges: GraphEdge[] = [];
+    const file = (filePath: string, domainId: string, extra: Partial<GraphNode> = {}) => {
+      nodes.push({
+        id: `file:${filePath}`,
+        label: filePath,
+        kind: "service",
+        lane: "domain",
+        filePath,
+        domainId,
+        exportedSymbols: [],
+        ...extra,
+      });
+      return `file:${filePath}`;
+    };
+    const link = (source: string, target: string, extra: Partial<GraphEdge> = {}) =>
+      edges.push({
+        id: `${source}->${target}:${extra.kind ?? "import"}`,
+        source,
+        target,
+        kind: "import",
+        confidence: "deterministic",
+        symbols: [],
+        ...extra,
+      });
+    const twelve = Array.from({ length: 12 }, (_, i) => `name${i}`);
+    const core = file("lib/core.ts", "domain:lib");
+    const areas = Array.from({ length: 40 }, (_, i) => file(`d${i}/f.ts`, `domain:d${i}`));
+    for (const area of areas) link(area, core, { symbols: twelve });
+    for (let i = 0; i < 25; i += 1) {
+      link(file(`app/r${i}/page.tsx`, "domain:app", { kind: "route", lane: "ui" }), core);
+      link(file(`app/api/a${i}/route.ts`, "domain:app", { kind: "api_route", lane: "api" }), core);
+      nodes.push({
+        id: `table:t${i}`,
+        label: `t${i}`,
+        kind: "db_table",
+        lane: "data",
+        exportedSymbols: [],
+      });
+      link(core, `table:t${i}`, { kind: "db_query", symbols: [`t${i}.findMany`] });
+      const client = file(`ui/c${i}.tsx`, "domain:ui", {
+        kind: "component",
+        lane: "ui",
+        directive: "use_client",
+      });
+      link(client, `table:t${i}`, {
+        kind: "db_query",
+        symbols: [`t${i}.findMany`, ...twelve.slice(0, 7)],
+      });
+      link(file(`types/t${i}.ts`, "domain:types"), core, { typeOnly: true });
+    }
+    for (let i = 0; i < 35; i += 1) {
+      nodes.push({
+        id: `sdk:x${i}`,
+        label: `X${i}`,
+        kind: "external_sdk",
+        lane: "external",
+        exportedSymbols: [],
+      });
+      link(core, `sdk:x${i}`, { kind: "sdk_call" });
+    }
+    const closing: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const a = file(`cy/a${i}.ts`, "domain:cy");
+      const b = file(`cy/b${i}.ts`, "domain:cy");
+      link(a, b);
+      link(b, a);
+      closing.push(`${b}->${a}:import`);
+    }
+    const domainIds = [...new Set(nodes.flatMap((n) => (n.domainId ? [n.domainId] : [])))];
+    const ir: GraphIR = {
+      ...base,
+      domains: domainIds.map((id) => ({
+        id,
+        label: id.slice("domain:".length),
+        lane: "domain" as const,
+        nodeCount: nodes.filter((n) => n.domainId === id).length,
+      })),
+      nodes,
+      edges,
+      stats: {
+        ...base.stats,
+        totalFiles: nodes.length,
+        totalNodes: nodes.length,
+        totalEdges: edges.length,
+      },
+    };
+    const ctx = { ir };
+
+    const overview = getArchitectureOverview(ctx);
+    expect(overview.domains).toHaveLength(ir.domains.length);
+    expect(overview.domains.length).toBeGreaterThan(30);
+    expect(overview.dbTables).toHaveLength(25);
+    expect(overview.externalSdks).toHaveLength(35);
+    const superEdges = projectSemanticZoom(ir, { level: "L1" }).edges.length;
+    expect(superEdges).toBeGreaterThan(25);
+    expect(overview.topSuperEdges).toHaveLength(superEdges);
+    const area = getArchitectureOverview(ctx, { domain: "domain:app" });
+    expect(area.domainNodes).toHaveLength(
+      projectSemanticZoom(ir, { level: "L2", focusDomainId: "domain:app" }).nodes.length - 1,
+    );
+    expect(area.domainNodes?.length).toBeGreaterThan(30);
+
+    const blast = getBlastRadius(ctx, { targets: ["lib/core.ts"] });
+    const truth = computeBlastRadius(ir, { changedNodeIds: [core] });
+    const atStep = (step: number) =>
+      Object.values(truth.impactByNodeId).filter((impact) => impact.hops === step).length;
+    expect(atStep(1)).toBeGreaterThan(20);
+    for (const [step, entries] of Object.entries(blast.hopBreakdown)) {
+      expect(entries, step).toHaveLength(atStep(Number(step)));
+    }
+    expect(blast.impactedRoutes).toHaveLength(25);
+    expect(blast.impactedApiRoutes).toHaveLength(25);
+    expect(blast.impactedTables).toHaveLength(25);
+    expect(blast.impactedExternals).toHaveLength(35);
+    expect(blast.crossedDomains).toHaveLength(blast.summary.crossedDomainsCount);
+    expect(blast.crossedDomains.length).toBeGreaterThan(20);
+    expect(blast.buildTimeImpact?.files).toHaveLength(25);
+
+    expect(tracePath(ctx, { from: "d0/f.ts", to: "lib/core.ts" }).hops[0]?.symbols).toEqual(twelve);
+
+    const changed = ["lib/core.ts", ...areas.slice(0, 34).map((id) => id.slice("file:".length))];
+    const blastOnly = getPrArchitectureDiff(ctx, { changed_files: changed });
+    expect(blastOnly.changedNodes).toHaveLength(35);
+    expect(blastOnly.impactedSurfaces.routes).toHaveLength(25);
+    expect(blastOnly.impactedSurfaces.apiRoutes).toHaveLength(25);
+    expect(blastOnly.impactedSurfaces.tables).toHaveLength(25);
+    expect(blastOnly.impactedSurfaces.externals).toHaveLength(35);
+    expect(blastOnly.impactedSurfaces.crossedDomains.length).toBeGreaterThan(20);
+    expect(blastOnly.buildTimeImpact?.files).toHaveLength(25);
+
+    const baseIr: GraphIR = {
+      ...ir,
+      edges: ir.edges.filter((e) => !closing.includes(e.id) && !areas.includes(e.source)),
+    };
+    const full = getPrArchitectureDiff(ctx, {
+      changed_files: [
+        ...changed,
+        ...closing.map((id) => id.slice("file:".length, id.indexOf("->"))),
+      ],
+      base_ir: baseIr,
+    });
+    expect(full.changedNodes).toHaveLength(55);
+    expect(full.introducedCycles).toHaveLength(20);
+    expect(full.newCrossDomainEdges.length).toBeGreaterThan(20);
+    expect(full.newCrossDomainEdges.every((edge) => edge.symbols.length === 12)).toBe(true);
+    expect(full.impactedSurfaces.routes).toHaveLength(25);
+    expect(full.impactedSurfaces.externals).toHaveLength(35);
+
+    const health = checkBoundaryHealth(ctx);
+    expect(health.cycleCount).toBe(20);
+    expect(health.cycles).toHaveLength(20);
+    expect(health.clientToServerLeakCount).toBe(25);
+    expect(health.clientToServerLeaks).toHaveLength(25);
+    expect(health.clientToServerLeaks.every((leak) => leak.symbols.length === 8)).toBe(true);
   });
 });

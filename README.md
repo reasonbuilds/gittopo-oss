@@ -107,7 +107,7 @@ If Node runs out of JavaScript heap, it stops and prints a diagnostic containing
 
 ## MCP Setup for Coding Agents
 
-Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. The GitTopo tool server runs locally over `stdio` and caps every tool response for clean context budgets. It uses the build from [Command Line Tool](#command-line-tool), so build that first.
+Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. The GitTopo tool server runs locally over `stdio`. Every answer is valid JSON of at most 10,000 bytes, unless one entry or notice alone is longer. That keeps it inside 10,000 tokens, the smallest answer limit that Claude Code and Codex document. When a list does not fit, the answer gives its total and the arguments that ask for the rest. It uses the build from [Command Line Tool](#command-line-tool), so build that first.
 
 ### Claude Code
 

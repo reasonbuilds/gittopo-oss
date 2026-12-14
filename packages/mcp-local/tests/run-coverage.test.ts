@@ -112,11 +112,15 @@ describe("what a run did not read, in every tool answer", () => {
     }
   });
 
-  it("keeps the counts when an answer is cut to fit", () => {
-    const output = JSON.parse(
-      serializeCompactToolOutput({ coverageNotices: NOTICES, filler: "x".repeat(9000) }, 1200),
+  it("keeps the counts when an answer is shortened to fit", () => {
+    const text = serializeCompactToolOutput(
+      { coverageNotices: NOTICES, filler: Array.from({ length: 300 }, () => "x".repeat(30)) },
+      {},
+      1200,
     );
-    expect(output.truncated).toBe(true);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(1200);
+    const output = JSON.parse(text);
+    expect(output.shortened.lists[0]).toMatchObject({ list: "/filler", total: 300 });
     expect(output.coverageNotices).toEqual(NOTICES);
   });
 

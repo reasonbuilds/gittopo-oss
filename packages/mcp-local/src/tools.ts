@@ -34,7 +34,24 @@ import {
 import { z } from "zod";
 
 export const DEFAULT_GITTOPO_BASE_URL = "https://gittopo.com";
-export const MAX_TOOL_OUTPUT_CHARS = 7600;
+
+/**
+ * The most text one answer sends, counted in UTF-8 bytes.
+ *
+ * The agent programs the README names give these documented limits for one tool answer:
+ * - Codex cuts a tool answer longer than the model's output truncation budget
+ *   (https://developers.openai.com/codex/mcp, output_token_limit). Its model catalog sets that
+ *   budget to 10,000 tokens for every model (truncation_policy in
+ *   https://github.com/openai/codex/blob/219674a394f68f29af6b2a10225c5bd176c9b74c/codex-rs/models-manager/models.json).
+ * - Claude Code warns when a tool answer passes 10,000 tokens and moves an answer past
+ *   25,000 tokens out of the conversation into a file
+ *   (https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings).
+ * - Antigravity documents no size limit for a tool answer (https://antigravity.google/docs/mcp).
+ *
+ * The smallest of these is 10,000 tokens. A token stands for at least one byte of text, so an
+ * answer of at most 10,000 bytes stays inside 10,000 tokens.
+ */
+export const MAX_TOOL_OUTPUT_BYTES = 10_000;
 
 export interface ToolContext {
   ir: GraphIR;
@@ -58,8 +75,27 @@ const FILE_LIMIT_KEYS = [
   "baseCoverageNotices",
 ] as const;
 
-/** Fields a cut answer keeps whole ahead of its preview, in this order. */
-const KEPT_WHEN_CUT = ["areaTotals", ...FILE_LIMIT_KEYS] as const;
+/** Asks for the entries of one shortened list from an offset on, as its `next` gives them. */
+const listPageFields = {
+  list: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Asks for the rest of a list that an earlier answer shortened. Send the same arguments as before, plus list and offset from that list's next in shortened.lists.",
+    ),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("With list: the position of the first entry to send. Defaults to 0."),
+};
+
+export interface ListPage {
+  list?: string | undefined;
+  offset?: number | undefined;
+}
 
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
@@ -70,27 +106,31 @@ export const GetArchitectureOverviewInputSchema = z.object({
     .describe(
       "An area id or name, or part of one. When several areas match, the answer lists them in matchingAreas and shows no area; ask again with one of their ids. When none matches, the answer says so and lists every area name in areaNames.",
     ),
+  ...listPageFields,
 });
 export type GetArchitectureOverviewInput = z.infer<typeof GetArchitectureOverviewInputSchema>;
 
 export const GetBlastRadiusInputSchema = z.object({
-  targets: z.array(z.string().min(1)).min(1).max(50),
+  targets: z.array(z.string().min(1)).min(1),
   max_hops: z.number().int().min(0).optional(),
   downstream_hops: z.number().int().min(0).optional(),
+  ...listPageFields,
 });
 export type GetBlastRadiusInput = z.infer<typeof GetBlastRadiusInputSchema>;
 
 export const TracePathInputSchema = z.object({
   from: z.string().min(1),
   to: z.string().min(1),
-  max_depth: z.number().int().min(1).max(12).optional(),
+  max_depth: z.number().int().min(1).optional(),
+  ...listPageFields,
 });
 export type TracePathInput = z.infer<typeof TracePathInputSchema>;
 
 export const GetPrArchitectureDiffInputSchema = z.object({
-  changed_files: z.array(z.string().min(1)).min(1).max(200),
+  changed_files: z.array(z.string().min(1)).min(1),
   base_ir: GraphIRSchema.optional(),
   pr_number: z.number().int().positive().optional(),
+  ...listPageFields,
 });
 export type GetPrArchitectureDiffInput = z.infer<typeof GetPrArchitectureDiffInputSchema>;
 
@@ -101,6 +141,7 @@ export const CheckBoundaryHealthInputSchema = z.object({
     .describe(
       "Leave a true shared helper out of the loop check and the coupling list. Does not change which files change impact lists. Defaults to true.",
     ),
+  ...listPageFields,
 });
 export type CheckBoundaryHealthInput = z.infer<typeof CheckBoundaryHealthInputSchema>;
 
@@ -385,7 +426,7 @@ function summarizeBuildTimeImpact(
   return {
     buildTimeImpact: {
       count: impact.nodeIds.length,
-      files: impact.nodeIds.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),
+      files: impact.nodeIds.map((id) => formatNodeRef(nodeMap.get(id), id)),
       note: impact.note,
       ...(impact.hopLimit && { hopLimit: impact.hopLimit }),
     },
@@ -629,7 +670,6 @@ export function getArchitectureOverview(
 
   const domains = [...ctx.ir.domains]
     .sort((a, b) => b.nodeCount - a.nodeCount || compareLex(a.id, b.id))
-    .slice(0, 30)
     .map((d) => ({
       id: d.id,
       label: areaDisplayName(names, d.id),
@@ -640,13 +680,11 @@ export function getArchitectureOverview(
   const dbTables = ctx.ir.nodes
     .filter((n) => n.kind === "db_table")
     .sort((a, b) => compareLex(a.id, b.id))
-    .slice(0, 30)
     .map((n) => ({ id: n.id, label: n.label }));
 
   const externalSdks = ctx.ir.nodes
     .filter((n) => n.kind === "external_sdk")
     .sort((a, b) => compareLex(a.id, b.id))
-    .slice(0, 30)
     .map((n) => ({ id: n.id, label: n.label }));
 
   const likelyQueries = new Set(
@@ -656,7 +694,6 @@ export function getArchitectureOverview(
   );
   const topSuperEdges = [...projected.edges]
     .sort((a, b) => b.edgeCount - a.edgeCount || compareLex(a.id, b.id))
-    .slice(0, 25)
     .map((e) => ({
       source: e.source,
       target: e.target,
@@ -671,7 +708,6 @@ export function getArchitectureOverview(
   const domainNodes = focusDomainId
     ? projected.nodes
         .filter((n) => n.id !== focusDomainId)
-        .slice(0, 30)
         .map((n) => ({
           id: n.id,
           label: n.label,
@@ -685,79 +721,31 @@ export function getArchitectureOverview(
     ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
     : `?zoom=${requestedZoom}`;
 
-  const build = (totals?: AreaTotals): ArchitectureOverviewResult =>
-    noteShownPartOfList({
-      ...(totals !== undefined ? { areaTotals: totals } : {}),
-      ...fileLimitFields(ctx),
-      repo,
-      ...choice,
-      zoomLevel: focusDomainId ? "L2" : requestedZoom,
-      ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
-      stats: ctx.ir.stats,
-      domains,
-      dbTables,
-      externalSdks,
-      ...(domainNodes !== undefined ? { domainNodes } : {}),
-      topSuperEdges,
-      utilityCount: projected.utilityDock.length,
-      hiddenNodeCount: projected.hiddenNodeCount,
-      ...mapLinks(ctx, canvasPath),
-    });
+  const areaTotals: AreaTotals | undefined = domainNodes
+    ? {
+        ownFiles: projected.nodes[0]?.memberCount ?? 0,
+        outsideItems:
+          projected.nodes.filter((n) => n.isGhost).length + (projected.hiddenGhostCount ?? 0),
+      }
+    : undefined;
 
-  const answer = build();
-  if (!domainNodes) return answer;
-  const ownFiles = projected.nodes[0]?.memberCount ?? 0;
-  const outsideItems =
-    projected.nodes.filter((n) => n.isGhost).length + (projected.hiddenGhostCount ?? 0);
-  const listsAll = domainNodes.length === ownFiles + outsideItems;
-  if (listsAll && JSON.stringify(answer).length <= MAX_TOOL_OUTPUT_CHARS) return answer;
-  return build({ ownFiles, outsideItems });
-}
-
-/** How many entries of a list in the answer stay whole when the answer is cut to its preview. */
-function shownListEntries(
-  answer: ArchitectureOverviewResult,
-  key: "matchingAreas" | "areaNames",
-): number {
-  const list: readonly unknown[] = answer[key] ?? [];
-  const output = serializeCompactToolOutput(answer);
-  const cut = JSON.parse(output) as { truncated?: boolean; preview?: string };
-  if (cut.truncated !== true) return list.length;
-  const previewLength = cut.preview?.length ?? 0;
-  let end = JSON.stringify(answer).indexOf(`"${key}":[`) + key.length + 4;
-  let shown = 0;
-  for (const entry of list) {
-    end += JSON.stringify(entry).length + (shown > 0 ? 1 : 0);
-    if (end > previewLength) break;
-    shown += 1;
-  }
-  return shown;
-}
-
-/**
- * An answer longer than the tool's output limit comes back cut. When the cut ends a list
- * of areas early, the note says how many of the areas the answer still shows.
- *
- * Every count written with the same number of characters gives the note the same length,
- * so the cut falls in the same place. The note takes the count that fits its own width.
- * Where no width fits, such as 100 areas shown with a count of two digits and 99 with a
- * count of three, the count is written with a space before it to the width of the total.
- */
-function noteShownPartOfList(answer: ArchitectureOverviewResult): ArchitectureOverviewResult {
-  const key = answer.matchingAreas ? "matchingAreas" : answer.areaNames ? "areaNames" : undefined;
-  if (!key || answer.note === undefined) return answer;
-  const total = (answer[key] ?? []).length;
-  if (shownListEntries(answer, key) >= total) return answer;
-  const withNote = (shown: string): ArchitectureOverviewResult => ({
-    ...answer,
-    note: `${answer.note} This answer is longer than the tool's output limit, so it is cut and ${key} shows only the first ${shown} of these ${total} areas.`,
-  });
-  const width = String(total).length;
-  for (let digits = width; digits > 0; digits -= 1) {
-    const shown = String(shownListEntries(withNote("0".repeat(digits)), key));
-    if (shown.length === digits) return withNote(shown);
-  }
-  return withNote(String(shownListEntries(withNote("0".repeat(width)), key)).padStart(width));
+  return {
+    ...(areaTotals !== undefined ? { areaTotals } : {}),
+    ...fileLimitFields(ctx),
+    repo,
+    ...choice,
+    zoomLevel: focusDomainId ? "L2" : requestedZoom,
+    ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
+    stats: ctx.ir.stats,
+    domains,
+    dbTables,
+    externalSdks,
+    ...(domainNodes !== undefined ? { domainNodes } : {}),
+    topSuperEdges,
+    utilityCount: projected.utilityDock.length,
+    hiddenNodeCount: projected.hiddenNodeCount,
+    ...mapLinks(ctx, canvasPath),
+  };
 }
 
 export function getBlastRadius(
@@ -799,21 +787,19 @@ export function getBlastRadius(
   for (const [nodeId, impact] of sortedImpactEntries) {
     const key = String(impact.hops);
     const bucket = hopBreakdown[key] ?? [];
-    if (bucket.length < 20) {
-      const node = nodeMap.get(nodeId);
-      const queryNote =
-        node?.kind === "db_table"
-          ? describeTableQueryEvidence(blast.tableQueryEvidence, nodeId)
-          : undefined;
-      bucket.push({
-        id: nodeId,
-        label: node?.label ?? nodeId,
-        kind: node?.kind ?? "file",
-        direction: impact.direction,
-        ...(queryNote && { queryNote }),
-        ...(node?.filePath !== undefined ? { filePath: node.filePath } : {}),
-      });
-    }
+    const node = nodeMap.get(nodeId);
+    const queryNote =
+      node?.kind === "db_table"
+        ? describeTableQueryEvidence(blast.tableQueryEvidence, nodeId)
+        : undefined;
+    bucket.push({
+      id: nodeId,
+      label: node?.label ?? nodeId,
+      kind: node?.kind ?? "file",
+      direction: impact.direction,
+      ...(queryNote && { queryNote }),
+      ...(node?.filePath !== undefined ? { filePath: node.filePath } : {}),
+    });
     hopBreakdown[key] = bucket;
   }
 
@@ -844,7 +830,7 @@ export function getBlastRadius(
       externalsCount: blast.impactedExternals.length,
       crossedDomainsCount: blast.crossedDomains.length,
     },
-    impactedRoutes: blast.impactedRoutes.slice(0, 20).map((id) => {
+    impactedRoutes: blast.impactedRoutes.map((id) => {
       const node = nodeMap.get(id);
       return {
         id,
@@ -853,7 +839,7 @@ export function getBlastRadius(
         hops: blast.impactByNodeId[id]?.hops ?? 0,
       };
     }),
-    impactedApiRoutes: blast.impactedApiRoutes.slice(0, 20).map((id) => {
+    impactedApiRoutes: blast.impactedApiRoutes.map((id) => {
       const node = nodeMap.get(id);
       return {
         id,
@@ -863,7 +849,7 @@ export function getBlastRadius(
         hops: blast.impactByNodeId[id]?.hops ?? 0,
       };
     }),
-    impactedTables: blast.impactedTables.slice(0, 20).map((id) => {
+    impactedTables: blast.impactedTables.map((id) => {
       const queryNote = describeTableQueryEvidence(blast.tableQueryEvidence, id);
       return {
         id,
@@ -872,12 +858,12 @@ export function getBlastRadius(
         ...(queryNote && { queryNote }),
       };
     }),
-    impactedExternals: blast.impactedExternals.slice(0, 20).map((id) => ({
+    impactedExternals: blast.impactedExternals.map((id) => ({
       id,
       label: nodeMap.get(id)?.label ?? id,
       hops: blast.impactByNodeId[id]?.hops ?? 0,
     })),
-    crossedDomains: blast.crossedDomains.slice(0, 20).map((id) => ({
+    crossedDomains: blast.crossedDomains.map((id) => ({
       id,
       label: domainNames.get(id) ?? id,
     })),
@@ -900,7 +886,7 @@ function toEndpoint(query: string, node: GraphNode): TracePathEndpoint {
 
 export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePathResult {
   const input = TracePathInputSchema.parse(rawInput);
-  const maxDepth = input.max_depth ?? 8;
+  const maxDepth = input.max_depth;
 
   const fromNode = resolvePrimaryNode(ctx.ir, input.from);
   const toNode = resolvePrimaryNode(ctx.ir, input.to);
@@ -969,7 +955,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
   while (queue.length > 0) {
     const current = queue.shift();
     if (!current) break;
-    if (current.depth >= maxDepth) continue;
+    if (maxDepth !== undefined && current.depth >= maxDepth) continue;
 
     const outgoing = adjacency.get(current.nodeId) ?? [];
     for (const edge of outgoing) {
@@ -998,7 +984,10 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
       to: toEndpoint(input.to, toNode),
       hopCount: null,
       hops: [],
-      reason: `No directed path found within ${maxDepth} hops`,
+      reason:
+        maxDepth !== undefined
+          ? `No directed path found within ${maxDepth} hops`
+          : "No directed path found",
       ...mapLinks(ctx, canvasPath),
     };
   }
@@ -1027,7 +1016,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
       typeOnly: true as const,
       note: "Imports types only. It matters when the code is built, not when it runs.",
     }),
-    symbols: edge.symbols.slice(0, 10),
+    symbols: edge.symbols,
     ...(edge.line !== undefined ? { line: edge.line } : {}),
   }));
 
@@ -1054,7 +1043,7 @@ export function getPrArchitectureDiff(
   const input = GetPrArchitectureDiffInputSchema.parse(rawInput);
   const nodeMap = new Map(ctx.ir.nodes.map((n) => [n.id, n]));
   const tableLabels = (blast: BlastRadiusResult) =>
-    blast.impactedTables.slice(0, 20).map((id) => {
+    blast.impactedTables.map((id) => {
       const label = nodeMap.get(id)?.label ?? id;
       const note = describeTableQueryEvidence(blast.tableQueryEvidence, id);
       return note ? `${label} (${note})` : label;
@@ -1087,35 +1076,29 @@ export function getPrArchitectureDiff(
         riskNote: diff.blastRadius.tableQueryEvidence.riskNote,
       }),
       shouldComment: diff.shouldComment,
-      changedNodes: diff.changedNodeIds
-        .slice(0, 30)
-        .map((id) => formatNodeRef(nodeMap.get(id), id)),
+      changedNodes: diff.changedNodeIds.map((id) => formatNodeRef(nodeMap.get(id), id)),
       addedNodesCount: diff.addedNodeIds.length,
       removedNodesCount: diff.removedNodeIds.length,
-      introducedCycles: diff.introducedCycles
-        .slice(0, 10)
-        .map((cycle) => cycle.map((id) => formatNodeRef(nodeMap.get(id), id))),
+      introducedCycles: diff.introducedCycles.map((cycle) =>
+        cycle.map((id) => formatNodeRef(nodeMap.get(id), id)),
+      ),
       resolvedCyclesCount: diff.resolvedCycles.length,
-      newCrossDomainEdges: diff.newCrossDomainEdges.slice(0, 20).map((edge) => ({
+      newCrossDomainEdges: diff.newCrossDomainEdges.map((edge) => ({
         source: formatNodeRef(nodeMap.get(edge.source), edge.source),
         target: formatNodeRef(nodeMap.get(edge.target), edge.target),
         kind: edge.kind,
         ...(edge.kind === "db_query" &&
           edge.confidence === "inferred" && { queryNote: "Likely database query, not proven." }),
-        symbols: edge.symbols.slice(0, 6),
+        symbols: edge.symbols,
       })),
       impactedSurfaces: {
-        routes: diff.blastRadius.impactedRoutes
-          .slice(0, 20)
-          .map((id) => formatNodeRef(nodeMap.get(id), id)),
-        apiRoutes: diff.blastRadius.impactedApiRoutes
-          .slice(0, 20)
-          .map((id) => formatNodeRef(nodeMap.get(id), id)),
+        routes: diff.blastRadius.impactedRoutes.map((id) => formatNodeRef(nodeMap.get(id), id)),
+        apiRoutes: diff.blastRadius.impactedApiRoutes.map((id) =>
+          formatNodeRef(nodeMap.get(id), id),
+        ),
         tables: tableLabels(diff.blastRadius),
-        externals: diff.blastRadius.impactedExternals
-          .slice(0, 20)
-          .map((id) => nodeMap.get(id)?.label ?? id),
-        crossedDomains: diff.blastRadius.crossedDomains.slice(0, 20),
+        externals: diff.blastRadius.impactedExternals.map((id) => nodeMap.get(id)?.label ?? id),
+        crossedDomains: diff.blastRadius.crossedDomains,
       },
       ...summarizeTestImpact(diff.blastRadius, nodeMap),
       ...summarizeBuildTimeImpact(diff.blastRadius, nodeMap),
@@ -1157,20 +1140,18 @@ export function getPrArchitectureDiff(
     riskLevel: blast.riskLevel,
     ...(blast.tableQueryEvidence && { riskNote: blast.tableQueryEvidence.riskNote }),
     shouldComment,
-    changedNodes: blast.changedNodeIds.slice(0, 30).map((id) => formatNodeRef(nodeMap.get(id), id)),
+    changedNodes: blast.changedNodeIds.map((id) => formatNodeRef(nodeMap.get(id), id)),
     addedNodesCount: 0,
     removedNodesCount: 0,
     introducedCycles: [],
     resolvedCyclesCount: 0,
     newCrossDomainEdges: [],
     impactedSurfaces: {
-      routes: blast.impactedRoutes.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),
-      apiRoutes: blast.impactedApiRoutes
-        .slice(0, 20)
-        .map((id) => formatNodeRef(nodeMap.get(id), id)),
+      routes: blast.impactedRoutes.map((id) => formatNodeRef(nodeMap.get(id), id)),
+      apiRoutes: blast.impactedApiRoutes.map((id) => formatNodeRef(nodeMap.get(id), id)),
       tables: tableLabels(blast),
-      externals: blast.impactedExternals.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
-      crossedDomains: blast.crossedDomains.slice(0, 20),
+      externals: blast.impactedExternals.map((id) => nodeMap.get(id)?.label ?? id),
+      crossedDomains: blast.crossedDomains,
     },
     ...summarizeTestImpact(blast, nodeMap),
     ...summarizeBuildTimeImpact(blast, nodeMap),
@@ -1200,7 +1181,7 @@ export function checkBoundaryHealth(
     edgeKind: leak.edgeKind,
     reason: leak.reason,
     ...(leak.queryNote && { queryNote: leak.queryNote }),
-    symbols: leak.symbols.slice(0, 6),
+    symbols: leak.symbols,
     ...(leak.line !== undefined ? { line: leak.line } : {}),
   }));
 
@@ -1242,10 +1223,9 @@ export function checkBoundaryHealth(
     .filter((m) => m.totalDegree > 0)
     .sort(
       (a, b) => b.totalDegree - a.totalDegree || b.inDegree - a.inDegree || compareLex(a.id, b.id),
-    )
-    .slice(0, 10);
+    );
 
-  const cycles = cycleReport.cycles.slice(0, 15).map((scc) => ({
+  const cycles = cycleReport.cycles.map((scc) => ({
     nodes: scc.map((id) => formatNodeRef(nodeMap.get(id), id)),
     size: scc.length,
   }));
@@ -1270,7 +1250,7 @@ export function checkBoundaryHealth(
     ...(likelyOnly > 0 && {
       likelyLeakNote: `${likelyOnly} of ${clientToServerLeaks.length} findings rely only on likely database queries, not proven queries.`,
     }),
-    clientToServerLeaks: clientToServerLeaks.slice(0, 20),
+    clientToServerLeaks,
     unconfirmedClientToServerLeakCount: unconfirmedLeakCount,
     ...(unconfirmedLeakCount > 0
       ? {
@@ -1302,40 +1282,181 @@ export function fileLimitFields(ctx: ToolContext, baseIr?: GraphIR): FileLimitFi
   };
 }
 
-export function serializeCompactToolOutput(
-  payload: unknown,
-  maxChars = MAX_TOOL_OUTPUT_CHARS,
-): string {
-  const serialized = JSON.stringify(payload);
-  if (serialized.length <= maxChars) {
-    return serialized;
-  }
+/** A list that an answer holds only part of, and the arguments that ask for the entries after it. */
+export interface ShortenedList {
+  /** Where the list stands in the whole answer, as a JSON Pointer (RFC 6901). */
+  list: string;
+  total: number;
+  shown: number;
+  next: { list: string; offset: number };
+}
 
-  const kept: Record<string, unknown> = {};
-  if (typeof payload === "object" && payload !== null) {
-    for (const key of KEPT_WHEN_CUT) {
-      const value = (payload as Record<string, unknown>)[key];
-      if (value !== undefined) {
-        kept[key] = value;
-      }
+const SHORTENED_NOTE =
+  "These lists are longer than one answer can hold, so this answer holds only part of each: shown of total entries. To get the entries after them, call this tool again with the same arguments plus list and offset from that list's next.";
+
+function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function pointerPart(key: string): string {
+  return key.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+function longestList(value: unknown): number {
+  if (Array.isArray(value)) {
+    return value.reduce<number>((most, entry) => Math.max(most, longestList(entry)), value.length);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.values(value).reduce<number>(
+      (most, entry) => Math.max(most, longestList(entry)),
+      0,
+    );
+  }
+  return 0;
+}
+
+/** Keeps the first `cap` entries of every list, at any depth, and records each list it shortens. */
+function shortenLists(
+  value: unknown,
+  cap: number,
+  pointer: string,
+  from: number,
+  shortened: ShortenedList[],
+): unknown {
+  if (Array.isArray(value)) {
+    const shown = Math.min(cap, value.length);
+    if (shown < value.length) {
+      shortened.push({
+        list: pointer,
+        total: from + value.length,
+        shown,
+        next: { list: pointer, offset: from + shown },
+      });
+    }
+    return value
+      .slice(0, shown)
+      .map((entry, index) => shortenLists(entry, cap, `${pointer}/${from + index}`, 0, shortened));
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        shortenLists(entry, cap, `${pointer}/${pointerPart(key)}`, 0, shortened),
+      ]),
+    );
+  }
+  return value;
+}
+
+function listAt(answer: object, pointer: string): unknown[] {
+  const missing = new Error(
+    `This answer has no list at "${pointer}". Ask with a list from shortened.lists of an earlier answer to the same arguments.`,
+  );
+  if (!pointer.startsWith("/")) throw missing;
+  let value: unknown = answer;
+  for (const part of pointer.slice(1).split("/")) {
+    const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(value)) {
+      if (!/^(?:0|[1-9]\d*)$/.test(key) || Number(key) >= value.length) throw missing;
+      value = value[Number(key)];
+    } else if (typeof value === "object" && value !== null && Object.hasOwn(value, key)) {
+      value = (value as Record<string, unknown>)[key];
+    } else {
+      throw missing;
     }
   }
+  if (!Array.isArray(value)) throw missing;
+  return value;
+}
 
-  const build = (previewLen: number): string =>
-    JSON.stringify({
-      truncated: true,
-      maxChars,
-      ...kept,
-      preview: serialized.slice(0, previewLen),
-    });
+/** The entries of one list from `offset` on, with the area totals, the notices and the repository. */
+function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
+  const entries = listAt(answer, list);
+  const context = Object.fromEntries(
+    ["areaTotals", ...FILE_LIMIT_KEYS, "repo"]
+      .filter((key) => answer[key] !== undefined)
+      .map((key) => [key, answer[key]]),
+  );
+  return { ...context, list, offset, total: entries.length, entries: entries.slice(offset) };
+}
 
-  const suffix = ',"truncated":true}';
-  let previewLen = Math.max(0, maxChars - suffix.length - 64);
-  let output = build(previewLen);
-  if (Object.keys(kept).length === 0) return output;
-  while (output.length > maxChars && previewLen > 0) {
-    previewLen = Math.max(0, previewLen - (output.length - maxChars));
-    output = build(previewLen);
+/**
+ * Sends an answer as JSON of at most `maxBytes` bytes. A longer answer keeps the same first
+ * entries of every list, as many as fit, and names each shortened list in `shortened` with its
+ * total and the arguments that ask for the entries after it. With `page.list`, it sends that
+ * list of the whole answer from `page.offset` on in `entries`, shortened the same way.
+ *
+ * What cannot be shortened, such as one long entry or the notices of a page, can take an
+ * answer past `maxBytes`; it stays whole and valid. A page always holds at least one entry
+ * when any is left, so asking for the next part always moves on.
+ */
+export function serializeCompactToolOutput(
+  payload: unknown,
+  page: ListPage = {},
+  maxBytes = MAX_TOOL_OUTPUT_BYTES,
+): string {
+  if (page.offset !== undefined && page.list === undefined) {
+    throw new Error("offset asks for a part of a list, so it needs list as well.");
   }
-  return output;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return JSON.stringify(payload);
+  }
+  const answer = payload as Record<string, unknown>;
+  const offset = page.offset ?? 0;
+  const source = page.list === undefined ? answer : pageOf(answer, page.list, offset);
+  const whole = JSON.stringify(source);
+  if (utf8Length(whole) <= maxBytes) return whole;
+
+  const notices = new Set<string>(FILE_LIMIT_KEYS);
+  const render = (cap: number, noticeCap: number): string => {
+    const shortened: ShortenedList[] = [];
+    const body = Object.entries(source).map(([key, value]) => {
+      const isEntries = page.list !== undefined && key === "entries";
+      return [
+        key,
+        shortenLists(
+          value,
+          notices.has(key) ? noticeCap : cap,
+          isEntries ? (page.list as string) : `/${pointerPart(key)}`,
+          isEntries ? offset : 0,
+          shortened,
+        ),
+      ] as const;
+    });
+    if (shortened.length === 0) return JSON.stringify(Object.fromEntries(body));
+    const note = ["shortened", { note: SHORTENED_NOTE, lists: shortened }] as const;
+    const at = body.findIndex(([key]) => key === "areaTotals") + 1;
+    return JSON.stringify(Object.fromEntries([...body.slice(0, at), note, ...body.slice(at)]));
+  };
+  const fits = (text: string) => utf8Length(text) <= maxBytes;
+  /** The output of the largest count in [low, high) that fits, when `low` fits. */
+  const largestFitting = (low: number, high: number, at: (count: number) => string) => {
+    let output = at(low);
+    if (!fits(output)) return undefined;
+    let bottom = low;
+    let top = high;
+    while (top - bottom > 1) {
+      const middle = Math.floor((bottom + top) / 2);
+      const candidate = at(middle);
+      if (fits(candidate)) {
+        bottom = middle;
+        output = candidate;
+      } else {
+        top = middle;
+      }
+    }
+    return output;
+  };
+
+  // The notices describe the whole map, so they are shortened only when shortening every other
+  // list to its least is not enough, and only when that makes the answer fit.
+  const hasEntries =
+    page.list !== undefined && (source as { entries: unknown[] }).entries.length > 0;
+  const least = hasEntries ? 1 : 0;
+  const longest = longestList(source);
+  return (
+    largestFitting(least, longest, (cap) => render(cap, longest)) ??
+    largestFitting(0, longest, (noticeCap) => render(least, noticeCap)) ??
+    render(least, longest)
+  );
 }

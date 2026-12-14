@@ -7,6 +7,8 @@ import {
   GetArchitectureOverviewInputSchema,
   GetBlastRadiusInputSchema,
   GetPrArchitectureDiffInputSchema,
+  type ListPage,
+  MAX_TOOL_OUTPUT_BYTES,
   TracePathInputSchema,
   checkBoundaryHealth,
   fileLimitFields,
@@ -38,9 +40,16 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     ...(options.coverage !== undefined ? { coverage: options.coverage } : {}),
   };
 
-  const answer = (run: () => unknown, baseIr?: GraphIR) => {
+  const answer = (run: () => unknown, page: ListPage, baseIr?: GraphIR) => {
     try {
-      return { content: [{ type: "text" as const, text: serializeCompactToolOutput(run()) }] };
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: serializeCompactToolOutput(run(), page),
+          },
+        ],
+      };
     } catch (error) {
       const notices = fileLimitFields(ctx, baseIr);
       if (Object.keys(notices).length === 0) {
@@ -59,6 +68,8 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     }
   };
 
+  const SHORTENED_LISTS = `Every answer is valid JSON of at most ${MAX_TOOL_OUTPUT_BYTES} bytes, unless a part that is not a list, such as one long entry, is longer by itself. When a list does not fit, the answer holds its first entries and names it in shortened.lists with its total; call the tool again with the same arguments plus list and offset from that list's next to receive the entries after them.`;
+
   const server = new McpServer({
     name: options.name ?? "gittopo",
     version: options.version ?? manifest.version,
@@ -68,55 +79,50 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     "get_architecture_overview",
     {
       title: "Architecture Overview",
-      description:
-        "Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link). Areas that share a name are shown with their app. If several areas match the domain you ask for, the answer lists them in matchingAreas instead; if none does, it says so and lists every area name. For one area, domainNodes lists the area's own files first, then the items outside the area that link to them or that they link to, marked isGhost. When the answer may not show all of these, because the map view leaves some out, the list stops at 30 entries or the answer is too long and comes back cut, areaTotals comes before every list. It gives totals for the whole area, not counts of this answer: ownFiles is how many files the area has, and outsideItems how many items outside the area link to them or are linked from them. Shared helpers are in neither total; utilityCount is the number of shared helpers in the whole map. Compare the totals with the entries you can read: an own file or outside item that is not in the list you received is not in this answer. When areaTotals is missing, the answer is whole and domainNodes lists every own file and every outside item. hiddenNodeCount is how many boxes the map view leaves out, because it draws at most 150.",
+      description: `Returns a semantic-zoom architecture map (domains, DB tables, external SDKs, top super-edges, utility count, and clickable GitTopo canvas deep-link). Areas that share a name are shown with their app. If several areas match the domain you ask for, the answer lists them in matchingAreas instead; if none does, it says so and lists every area name. For one area, domainNodes lists the area's own files first, then the items outside the area that link to them or that they link to, marked isGhost. An area answer starts with areaTotals, before every list. It gives totals for the whole area, not counts of this answer: ownFiles is how many files the area has, and outsideItems how many items outside the area link to them or are linked from them. Shared helpers are in neither total; utilityCount is the number of shared helpers in the whole map. Compare the totals with the entries you can read: domainNodes lists at most the boxes the map view draws, so an own file or outside item that is not in it is not in this answer. hiddenNodeCount is how many boxes the map view leaves out, because it draws at most 150. ${SHORTENED_LISTS}`,
       inputSchema: GetArchitectureOverviewInputSchema.shape,
     },
-    async (args) => answer(() => getArchitectureOverview(ctx, args)),
+    async (args) => answer(() => getArchitectureOverview(ctx, args), args),
   );
 
   server.registerTool(
     "get_blast_radius",
     {
       title: "Blast Radius Analysis",
-      description:
-        "Computes deterministic upstream and downstream blast radius for target files or node IDs, returning risk level, impacted routes/APIs/tables/SDKs, crossed domains, hop breakdown, and a GitTopo deep-link. A path through a shared helper is always kept.",
+      description: `Computes deterministic upstream and downstream blast radius for target files or node IDs, returning risk level, impacted routes/APIs/tables/SDKs, crossed domains, hop breakdown, and a GitTopo deep-link. A path through a shared helper is always kept. ${SHORTENED_LISTS}`,
       inputSchema: GetBlastRadiusInputSchema.shape,
     },
-    async (args) => answer(() => getBlastRadius(ctx, args)),
+    async (args) => answer(() => getBlastRadius(ctx, args), args),
   );
 
   server.registerTool(
     "trace_path",
     {
       title: "Trace Dependency Path",
-      description:
-        "Finds the deterministic shortest directed dependency path (BFS) between two nodes, files, DB tables, or external SDKs with edge kinds, confidence, and imported symbols.",
+      description: `Finds the deterministic shortest directed dependency path (BFS) between two nodes, files, DB tables, or external SDKs with edge kinds, confidence, and imported symbols. Without max_depth it searches the whole map. ${SHORTENED_LISTS}`,
       inputSchema: TracePathInputSchema.shape,
     },
-    async (args) => answer(() => tracePath(ctx, args)),
+    async (args) => answer(() => tracePath(ctx, args), args),
   );
 
   server.registerTool(
     "get_pr_architecture_diff",
     {
       title: "PR Architecture Diff",
-      description:
-        "Analyzes pull request architectural impact for changed files (full GraphIR diff when base_ir is provided, otherwise blast-radius analysis) including introduced cycles, new cross-domain edges, impacted surfaces, and PR deep-link.",
+      description: `Analyzes pull request architectural impact for changed files (full GraphIR diff when base_ir is provided, otherwise blast-radius analysis) including introduced cycles, new cross-domain edges, impacted surfaces, and PR deep-link. ${SHORTENED_LISTS}`,
       inputSchema: GetPrArchitectureDiffInputSchema.shape,
     },
-    async (args) => answer(() => getPrArchitectureDiff(ctx, args), args.base_ir),
+    async (args) => answer(() => getPrArchitectureDiff(ctx, args), args, args.base_ir),
   );
 
   server.registerTool(
     "check_boundary_health",
     {
       title: "Boundary Health Check",
-      description:
-        "Runs Tarjan SCC circular dependency detection, checks client-to-server boundary leaks ('use client' importing DB tables or non-action server modules), and lists the top 10 highest-coupling nodes. exclude_utilities leaves a true shared helper out of the loop check and the coupling list. It does not change which files change impact lists.",
+      description: `Runs Tarjan SCC circular dependency detection, checks client-to-server boundary leaks ('use client' importing DB tables or non-action server modules), and lists the linked nodes in topCoupledNodes, most links first. exclude_utilities leaves a true shared helper out of the loop check and the coupling list. It does not change which files change impact lists. ${SHORTENED_LISTS}`,
       inputSchema: CheckBoundaryHealthInputSchema.shape,
     },
-    async (args) => answer(() => checkBoundaryHealth(ctx, args)),
+    async (args) => answer(() => checkBoundaryHealth(ctx, args), args),
   );
 
   return server;

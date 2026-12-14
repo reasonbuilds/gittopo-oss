@@ -16,7 +16,7 @@ Engineering guardrails for AI coding agents working in `gittopo-oss`.
   - `packages/cli` (`@gittopo/cli`, `packages/cli/src/cli.ts`, `src/index.ts`, bin named gittopo):
     - `analyze`, `blast`, `check` commands (`src/commands.ts`), repo metadata detection (`src/git-meta.ts`).
   - `packages/mcp-local` (`@gittopo/mcp-local`, `packages/mcp-local/src/bin.ts`, `src/index.ts`, bin named gittopo-mcp):
-    - Stdio MCP server (`src/server.ts`) exposing `get_architecture_overview`, `get_blast_radius`, `trace_path`, `get_pr_architecture_diff`, and `check_boundary_health` (`src/tools.ts`, output capped at `MAX_TOOL_OUTPUT_CHARS = 7600`).
+    - Stdio MCP server (`src/server.ts`) exposing `get_architecture_overview`, `get_blast_radius`, `trace_path`, `get_pr_architecture_diff`, and `check_boundary_health` (`src/tools.ts`, every answer valid JSON within `MAX_TOOL_OUTPUT_BYTES = 10_000`; a shortened list gives its total and the `list` and `offset` that ask for the rest).
   - `action` (`@gittopo/action`, `action/src/main.ts`, `src/index.ts`, `action/action.yml`):
     - Zero-trust GitHub OIDC CI uploader (`src/runner.ts`, `src/oidc.ts`).
 - **Fixtures & ELK layout boundary**:

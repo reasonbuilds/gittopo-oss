@@ -389,6 +389,14 @@ export interface BlastRadiusResult {
   testImpact?: TestImpact;
 }
 
+/** One loop before and after the change: the loops of each map that share files. */
+export interface ChangedCycle {
+  before: string[][];
+  after: string[][];
+  /** True when a loop after the change holds a file that was not in the same loop before. */
+  grew: boolean;
+}
+
 export interface PrArchitectureDiff {
   baseCommitSha: string;
   headCommitSha: string;
@@ -398,9 +406,19 @@ export interface PrArchitectureDiff {
   addedEdgeIds: string[];
   removedEdgeIds: string[];
   newCrossDomainEdges: GraphEdge[];
+  /** Loops that share no file with a loop of the base map. */
   introducedCycles: string[][];
+  /** Loops of the base map that share no file with a loop after the change. */
   resolvedCycles: string[][];
+  /** Loops that gained, lost or traded files. A loop that grew raises the risk level like a new loop. */
+  changedCycles: ChangedCycle[];
   blastRadius: BlastRadiusResult;
+  /**
+   * Present when the change removes items from the base map. The removed items and the changed
+   * files as they were before are scored on the base map, which still holds the files that used
+   * them. The risk level of `blastRadius` is the higher of the two.
+   */
+  baseImpact?: BlastRadiusResult;
   shouldComment: boolean;
 }
 

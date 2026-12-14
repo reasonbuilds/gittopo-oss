@@ -472,6 +472,50 @@ function measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj,
     riskLevel
   };
 }
+var riskOrder = ["low", "medium", "high"];
+function withBaseRisk(head, base) {
+  const riskLevel = riskOrder.indexOf(base.riskLevel) > riskOrder.indexOf(head.riskLevel) ? base.riskLevel : head.riskLevel;
+  const evidence = head.tableQueryEvidence ?? (base.tableQueryEvidence && { links: [], likelyOnlyTableIds: [] });
+  if (!evidence)
+    return { ...head, riskLevel };
+  const supplies = (side) => side.riskLevel === riskLevel && side.tableQueryEvidence?.riskDependsOnLikelyQueries !== true;
+  const riskDependsOnLikelyQueries = !supplies(head) && !supplies(base);
+  return {
+    ...head,
+    riskLevel,
+    tableQueryEvidence: {
+      ...evidence,
+      riskDependsOnLikelyQueries,
+      riskNote: describeQueryRisk(riskLevel, riskDependsOnLikelyQueries)
+    }
+  };
+}
+function nodesMissingFrom(from, to) {
+  const ids = new Set(to.nodes.map((n) => n.id));
+  return from.nodes.filter((n) => !ids.has(n.id)).map((n) => n.id).sort(compareLex2);
+}
+function matchChangedFiles(ir, changedFilePaths) {
+  const normalizedChanged = new Set(changedFilePaths.map((p) => p.replace(/^\/+/, "")));
+  return ir.nodes.filter((n) => n.filePath && normalizedChanged.has(n.filePath.replace(/^\/+/, "")) || normalizedChanged.has(n.id)).map((n) => n.id);
+}
+function measureChange(headIr, changedFilePaths, base) {
+  const head = computeBlastRadius(headIr, {
+    changedNodeIds: [...matchChangedFiles(headIr, changedFilePaths), ...base?.addedNodeIds ?? []]
+  });
+  if (!base?.removedNodeIds.length)
+    return { blastRadius: head };
+  const baseImpact = computeBlastRadius(base.ir, {
+    changedNodeIds: [...matchChangedFiles(base.ir, changedFilePaths), ...base.removedNodeIds]
+  });
+  return { blastRadius: withBaseRisk(head, baseImpact), baseImpact };
+}
+function computeChangeImpact(headIr, changedFilePaths, baseIr) {
+  return measureChange(headIr, changedFilePaths, baseIr && {
+    ir: baseIr,
+    addedNodeIds: nodesMissingFrom(headIr, baseIr),
+    removedNodeIds: nodesMissingFrom(baseIr, headIr)
+  });
+}
 
 // ../packages/graph-ir/dist/server-code-rule.js
 var PRISMA_ADAPTER_CLASSES = [
@@ -11592,13 +11636,6 @@ import { execFileSync as execFileSync2 } from "node:child_process";
 import { mkdir, mkdtemp, readFile as readFile4, rm } from "node:fs/promises";
 import os from "node:os";
 import path7 from "node:path";
-function changedFileImpact(ir, changedFiles) {
-  const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
-  const changedNodeIds = ir.nodes.filter(
-    (n) => paths.has(n.id) || n.filePath !== void 0 && paths.has(n.filePath.replace(/^\/+/, ""))
-  ).map((n) => n.id);
-  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : void 0;
-}
 function testFilePaths(ir, nodeIds) {
   const paths = new Map(ir.nodes.map((n) => [n.id, n.filePath ?? n.id]));
   return nodeIds.map((id) => paths.get(id) ?? id);
@@ -11646,7 +11683,7 @@ function changes(cwd, base, head) {
   }
   return { files, removed, deletedPaths };
 }
-async function scoreAncestor(options, base, removed, files) {
+async function readAncestor(options, base, removed) {
   const cwd = options.workingDirectory;
   const root = git2(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
   const prefix = git2(cwd, ["rev-parse", "--show-prefix"]).replace(/\r?\n$/, "").replace(/\/$/, "");
@@ -11669,20 +11706,12 @@ async function scoreAncestor(options, base, removed, files) {
       ...options.maxFiles !== void 0 ? { maxFiles: options.maxFiles } : {}
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
-    const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     const ancestorCoverageNotices = runCoverageNotices(graph, coverage, {
       hideNames: options.redact === true
     });
     return {
-      ...impact && { ancestorRisk: impact.riskLevel },
-      ...impact?.tableQueryEvidence && {
-        ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries
-      },
-      ...impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note },
-      ...impact?.testImpact && {
-        ancestorTestFiles: testFilePaths(graph, impact.testImpact.nodeIds)
-      },
+      ancestor: graph,
       ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       ...ancestorCoverageNotices.length > 0 ? { ancestorCoverageNotices } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
@@ -11744,7 +11773,7 @@ async function readPullRequestChanges(eventPath, options) {
   return {
     ...uploadGuard,
     files,
-    ...removed.length ? await scoreAncestor(options, ancestor, removed, files) : { unmappedRemoved: [] }
+    ...removed.length ? await readAncestor(options, ancestor, removed) : { unmappedRemoved: [] }
   };
 }
 
@@ -11966,15 +11995,16 @@ function computeActionRisk(ir, options) {
   const pr = options.pullRequest;
   if (pr && "warning" in pr) return { riskLevel: "unknown" };
   const changed = pr?.files ?? options.changedFiles;
-  const current = changed && changedFileImpact(ir, changed);
+  if (!changed) return { riskLevel: "unknown" };
+  const { blastRadius: current, baseImpact } = computeChangeImpact(ir, changed, pr?.ancestor);
   const buildTimeNotes = [
-    current?.buildTimeImpact?.note,
-    pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`
+    current.buildTimeImpact?.note,
+    baseImpact?.buildTimeImpact && `${BASE_PREFIX}${baseImpact.buildTimeImpact.note}`
   ].filter((note) => Boolean(note));
   const testFiles = [
     .../* @__PURE__ */ new Set([
-      ...current?.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : [],
-      ...pr?.ancestorTestFiles ?? []
+      ...current.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : [],
+      ...baseImpact?.testImpact && pr?.ancestor ? testFilePaths(pr.ancestor, baseImpact.testImpact.nodeIds) : []
     ])
   ].sort();
   const notes = {
@@ -11986,12 +12016,12 @@ function computeActionRisk(ir, options) {
       }
     }
   };
-  const levels = [pr?.ancestorRisk, current?.riskLevel];
-  const riskLevel = levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : levels.includes("low") ? "low" : "unknown";
-  if (riskLevel === "unknown" || !current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === void 0)
-    return { riskLevel, ...notes };
-  const depends = (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) && (current?.riskLevel !== riskLevel || current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
-  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends), ...notes };
+  if (!current.changedNodeIds.length && !baseImpact) return { riskLevel: "unknown", ...notes };
+  return {
+    riskLevel: current.riskLevel,
+    ...current.tableQueryEvidence && { queryRiskNote: current.tableQueryEvidence.riskNote },
+    ...notes
+  };
 }
 function describePair(pair, html = false) {
   const name = (ref) => {

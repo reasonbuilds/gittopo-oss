@@ -399,24 +399,156 @@ function cycleKey(cycle: string[]): string {
   return [...cycle].sort(compareLex).join("|");
 }
 
+/**
+ * Loops are matched by the files they share. Loops of one map never share a file, so each group of
+ * loops that share files across the two maps is one loop before and after the change.
+ */
+function compareCycles(baseCycles: string[][], headCycles: string[][]) {
+  const baseLoopOf = new Map<string, number>();
+  baseCycles.forEach((cycle, index) => {
+    for (const id of cycle) baseLoopOf.set(id, index);
+  });
+  const parent = baseCycles.map((_, index) => index);
+  const root = (index: number): number => {
+    let current = index;
+    while (parent[current] !== current) current = parent[current] as number;
+    return current;
+  };
+  const headBases = headCycles.map((cycle) => [
+    ...new Set(cycle.flatMap((id) => baseLoopOf.get(id) ?? [])),
+  ]);
+  for (const [first, ...rest] of headBases) {
+    for (const other of rest) parent[root(other)] = root(first as number);
+  }
+
+  const groups = new Map<number, { before: string[][]; after: string[][]; grew: boolean }>();
+  const introducedCycles: string[][] = [];
+  headCycles.forEach((cycle, index) => {
+    const [first] = headBases[index] ?? [];
+    if (first === undefined) {
+      introducedCycles.push(cycle);
+      return;
+    }
+    const group = groups.get(root(first)) ?? { before: [], after: [], grew: false };
+    group.after.push(cycle);
+    const loop = baseLoopOf.get(cycle[0] as string);
+    group.grew ||= loop === undefined || cycle.some((id) => baseLoopOf.get(id) !== loop);
+    groups.set(root(first), group);
+  });
+  const resolvedCycles: string[][] = [];
+  baseCycles.forEach((cycle, index) => {
+    const group = groups.get(root(index));
+    if (group) group.before.push(cycle);
+    else resolvedCycles.push(cycle);
+  });
+  const changedCycles = [...groups.values()].filter(
+    ({ before, after }) =>
+      before.length !== 1 ||
+      after.length !== 1 ||
+      cycleKey(before[0] as string[]) !== cycleKey(after[0] as string[]),
+  );
+  return { introducedCycles, resolvedCycles, changedCycles };
+}
+
+const riskOrder: RiskLevel[] = ["low", "medium", "high"];
+
+/** The risk is the higher of the two. It depends on a likely query only when every side that reaches it does. */
+function withBaseRisk(head: BlastRadiusResult, base: BlastRadiusResult): BlastRadiusResult {
+  const riskLevel =
+    riskOrder.indexOf(base.riskLevel) > riskOrder.indexOf(head.riskLevel)
+      ? base.riskLevel
+      : head.riskLevel;
+  const evidence =
+    head.tableQueryEvidence ?? (base.tableQueryEvidence && { links: [], likelyOnlyTableIds: [] });
+  if (!evidence) return { ...head, riskLevel };
+  const supplies = (side: BlastRadiusResult) =>
+    side.riskLevel === riskLevel && side.tableQueryEvidence?.riskDependsOnLikelyQueries !== true;
+  const riskDependsOnLikelyQueries = !supplies(head) && !supplies(base);
+  return {
+    ...head,
+    riskLevel,
+    tableQueryEvidence: {
+      ...evidence,
+      riskDependsOnLikelyQueries,
+      riskNote: describeQueryRisk(riskLevel, riskDependsOnLikelyQueries),
+    },
+  };
+}
+
+function nodesMissingFrom(from: GraphIR, to: GraphIR): string[] {
+  const ids = new Set(to.nodes.map((n) => n.id));
+  return from.nodes
+    .filter((n) => !ids.has(n.id))
+    .map((n) => n.id)
+    .sort(compareLex);
+}
+
+function matchChangedFiles(ir: GraphIR, changedFilePaths: string[]): string[] {
+  const normalizedChanged = new Set(changedFilePaths.map((p) => p.replace(/^\/+/, "")));
+  return ir.nodes
+    .filter(
+      (n) =>
+        (n.filePath && normalizedChanged.has(n.filePath.replace(/^\/+/, ""))) ||
+        normalizedChanged.has(n.id),
+    )
+    .map((n) => n.id);
+}
+
+export interface ChangeImpact {
+  blastRadius: BlastRadiusResult;
+  baseImpact?: BlastRadiusResult;
+}
+
+function measureChange(
+  headIr: GraphIR,
+  changedFilePaths: string[],
+  base?: { ir: GraphIR; addedNodeIds: string[]; removedNodeIds: string[] },
+): ChangeImpact {
+  const head = computeBlastRadius(headIr, {
+    changedNodeIds: [...matchChangedFiles(headIr, changedFilePaths), ...(base?.addedNodeIds ?? [])],
+  });
+  if (!base?.removedNodeIds.length) return { blastRadius: head };
+  const baseImpact = computeBlastRadius(base.ir, {
+    changedNodeIds: [...matchChangedFiles(base.ir, changedFilePaths), ...base.removedNodeIds],
+  });
+  return { blastRadius: withBaseRisk(head, baseImpact), baseImpact };
+}
+
+/**
+ * The impact of the changed files on the head map. Without a base map, a deleted file matches
+ * nothing, so it has no impact. With a base map, items of the head map that the base map lacks
+ * count as changed. When the change removes items from the base map, the removed items and the
+ * changed files as they were before are scored on the base map, because only the base map holds
+ * the files that used a removed item. That result is `baseImpact`, and the risk level is the
+ * higher of the two.
+ */
+export function computeChangeImpact(
+  headIr: GraphIR,
+  changedFilePaths: string[],
+  baseIr?: GraphIR,
+): ChangeImpact {
+  return measureChange(
+    headIr,
+    changedFilePaths,
+    baseIr && {
+      ir: baseIr,
+      addedNodeIds: nodesMissingFrom(headIr, baseIr),
+      removedNodeIds: nodesMissingFrom(baseIr, headIr),
+    },
+  );
+}
+
 export function computePrArchitectureDiff(
   baseIr: GraphIR,
   headIr: GraphIR,
   changedFilePaths: string[],
 ): PrArchitectureDiff {
-  const baseNodeIds = new Set(baseIr.nodes.map((n) => n.id));
   const headNodeMap = new Map(headIr.nodes.map((n) => [n.id, n]));
   const baseEdgeIds = new Set(baseIr.edges.map((e) => e.id));
   const headEdgeIds = new Set(headIr.edges.map((e) => e.id));
 
-  const addedNodeIds = headIr.nodes
-    .filter((n) => !baseNodeIds.has(n.id))
-    .map((n) => n.id)
-    .sort(compareLex);
-  const removedNodeIds = baseIr.nodes
-    .filter((n) => !headNodeMap.has(n.id))
-    .map((n) => n.id)
-    .sort(compareLex);
+  const addedNodeIds = nodesMissingFrom(headIr, baseIr);
+  const removedNodeIds = nodesMissingFrom(baseIr, headIr);
 
   const addedEdges = headIr.edges.filter((e) => !baseEdgeIds.has(e.id));
   const addedEdgeIds = addedEdges.map((e) => e.id).sort(compareLex);
@@ -433,33 +565,25 @@ export function computePrArchitectureDiff(
     })
     .sort((a, b) => compareLex(a.id, b.id));
 
-  const baseCycles = detectCycles(baseIr, { excludeUtilities: true }).cycles;
-  const headCycles = detectCycles(headIr, { excludeUtilities: true }).cycles;
-  const baseCycleKeys = new Set(baseCycles.map(cycleKey));
-  const headCycleKeys = new Set(headCycles.map(cycleKey));
+  const { introducedCycles, resolvedCycles, changedCycles } = compareCycles(
+    detectCycles(baseIr, { excludeUtilities: true }).cycles,
+    detectCycles(headIr, { excludeUtilities: true }).cycles,
+  );
+  const newLoop = introducedCycles.length > 0 || changedCycles.some((cycle) => cycle.grew);
 
-  const introducedCycles = headCycles.filter((c) => !baseCycleKeys.has(cycleKey(c)));
-  const resolvedCycles = baseCycles.filter((c) => !headCycleKeys.has(cycleKey(c)));
+  const { blastRadius: impact, baseImpact } = measureChange(headIr, changedFilePaths, {
+    ir: baseIr,
+    addedNodeIds,
+    removedNodeIds,
+  });
 
-  const normalizedChanged = new Set(changedFilePaths.map((p) => p.replace(/^\/+/, "")));
-  const matchedChangedNodeIds = headIr.nodes
-    .filter(
-      (n) =>
-        (n.filePath && normalizedChanged.has(n.filePath.replace(/^\/+/, ""))) ||
-        normalizedChanged.has(n.id),
-    )
-    .map((n) => n.id);
-
-  const changedNodeIds = [...new Set([...matchedChangedNodeIds, ...addedNodeIds])].sort(compareLex);
-  const baseBlast = computeBlastRadius(headIr, { changedNodeIds });
-
-  const riskLevel: RiskLevel = introducedCycles.length > 0 ? "high" : baseBlast.riskLevel;
+  const riskLevel: RiskLevel = newLoop ? "high" : impact.riskLevel;
 
   const blastRadius: BlastRadiusResult = {
-    ...baseBlast,
+    ...impact,
     riskLevel,
   };
-  if (introducedCycles.length > 0 && blastRadius.tableQueryEvidence?.riskDependsOnLikelyQueries) {
+  if (newLoop && blastRadius.tableQueryEvidence?.riskDependsOnLikelyQueries) {
     blastRadius.tableQueryEvidence = {
       ...blastRadius.tableQueryEvidence,
       riskDependsOnLikelyQueries: false,
@@ -477,7 +601,7 @@ export function computePrArchitectureDiff(
   return {
     baseCommitSha: baseIr.repo.commitSha,
     headCommitSha: headIr.repo.commitSha,
-    changedNodeIds,
+    changedNodeIds: blastRadius.changedNodeIds,
     addedNodeIds,
     removedNodeIds,
     addedEdgeIds,
@@ -485,7 +609,9 @@ export function computePrArchitectureDiff(
     newCrossDomainEdges,
     introducedCycles,
     resolvedCycles,
+    changedCycles,
     blastRadius,
+    ...(baseImpact && { baseImpact }),
     shouldComment,
   };
 }

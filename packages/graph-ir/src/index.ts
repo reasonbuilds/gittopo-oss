@@ -7,7 +7,9 @@ export {
 } from "./area-names.js";
 export {
   type BlastRadiusOptions,
+  type ChangeImpact,
   computeBlastRadius,
+  computeChangeImpact,
   computePrArchitectureDiff,
   describeQueryRisk,
   describeTableQueryEvidence,
@@ -68,6 +70,7 @@ export {
   ArchLaneSchema,
   type BlastRadiusResult,
   type BuildTimeImpact,
+  type ChangedCycle,
   type Directive,
   DirectiveSchema,
   type EdgeConfidence,

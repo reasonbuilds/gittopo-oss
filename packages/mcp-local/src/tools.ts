@@ -256,6 +256,9 @@ export interface PrArchitectureDiffToolResult extends FileLimitFields {
   removedNodesCount: number;
   introducedCycles: string[][];
   resolvedCyclesCount: number;
+  changedCycles: Array<{ before: string[][]; after: string[][]; grew: boolean }>;
+  /** Present when the change removes items from the base map, scored on that map. */
+  formerImpact?: { changedNodes: string[]; users: string[]; uses: string[] };
   newCrossDomainEdges: Array<{
     source: string;
     target: string;
@@ -359,6 +362,18 @@ function normalizePathQuery(raw: string): string {
 function formatNodeRef(node: GraphNode | undefined, fallbackId: string): string {
   if (!node) return fallbackId;
   return node.filePath ?? node.id;
+}
+
+function formerImpact(blast: BlastRadiusResult, baseNodeMap: Map<string, GraphNode>) {
+  const byDirection = (direction: ImpactDirection) =>
+    blast.subgraphNodeIds
+      .filter((id) => blast.impactByNodeId[id]?.direction === direction)
+      .map((id) => formatNodeRef(baseNodeMap.get(id), id));
+  return {
+    changedNodes: byDirection("changed"),
+    users: byDirection("upstream"),
+    uses: byDirection("downstream"),
+  };
 }
 
 function summarizeTestImpact(
@@ -1063,6 +1078,7 @@ export function getPrArchitectureDiff(
   if (input.base_ir) {
     const baseIr = parseGraphIR(input.base_ir);
     const diff = computePrArchitectureDiff(baseIr, ctx.ir, input.changed_files);
+    const baseNodeMap = new Map(baseIr.nodes.map((n) => [n.id, n]));
     const primaryFocus =
       formatNodeRef(nodeMap.get(diff.changedNodeIds[0] ?? ""), diff.changedNodeIds[0] ?? "") ||
       input.changed_files[0] ||
@@ -1096,6 +1112,12 @@ export function getPrArchitectureDiff(
         .slice(0, 10)
         .map((cycle) => cycle.map((id) => formatNodeRef(nodeMap.get(id), id))),
       resolvedCyclesCount: diff.resolvedCycles.length,
+      changedCycles: diff.changedCycles.map(({ before, after, grew }) => ({
+        before: before.map((cycle) => cycle.map((id) => formatNodeRef(baseNodeMap.get(id), id))),
+        after: after.map((cycle) => cycle.map((id) => formatNodeRef(nodeMap.get(id), id))),
+        grew,
+      })),
+      ...(diff.baseImpact && { formerImpact: formerImpact(diff.baseImpact, baseNodeMap) }),
       newCrossDomainEdges: diff.newCrossDomainEdges.slice(0, 20).map((edge) => ({
         source: formatNodeRef(nodeMap.get(edge.source), edge.source),
         target: formatNodeRef(nodeMap.get(edge.target), edge.target),
@@ -1162,6 +1184,7 @@ export function getPrArchitectureDiff(
     removedNodesCount: 0,
     introducedCycles: [],
     resolvedCyclesCount: 0,
+    changedCycles: [],
     newCrossDomainEdges: [],
     impactedSurfaces: {
       routes: blast.impactedRoutes.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),

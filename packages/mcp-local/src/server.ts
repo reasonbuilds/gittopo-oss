@@ -102,7 +102,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     {
       title: "PR Architecture Diff",
       description:
-        "Analyzes pull request architectural impact for changed files (full GraphIR diff when base_ir is provided, otherwise blast-radius analysis) including introduced cycles, new cross-domain edges, impacted surfaces, and PR deep-link.",
+        "Analyzes pull request architectural impact for changed files (full GraphIR diff when base_ir is provided, otherwise blast-radius analysis) including introduced cycles, new cross-domain edges, impacted surfaces, and PR deep-link. With base_ir, a loop that gained or lost files is listed once in changedCycles, not as a new loop and a fixed one; grew is true when a loop now holds a file that was not in the same loop before, and such a loop raises the risk like a new one. When the change deletes files, formerImpact lists, from base_ir, the deleted and changed files as they were, the files that used them (users) and what they used (uses), and riskLevel is the higher of the two maps.",
       inputSchema: GetPrArchitectureDiffInputSchema.shape,
     },
     async (args) => answer(() => getPrArchitectureDiff(ctx, args), args.base_ir),

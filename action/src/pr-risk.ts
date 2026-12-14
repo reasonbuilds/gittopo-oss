@@ -3,39 +3,20 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { analyzeRepositoryWithCoverage, mapInputKind } from "@gittopo/analyzer";
-import {
-  type GraphIR,
-  type RiskLevel,
-  computeBlastRadius,
-  fileLimitNotice,
-  runCoverageNotices,
-} from "@gittopo/graph-ir";
+import { type GraphIR, fileLimitNotice, runCoverageNotices } from "@gittopo/graph-ir";
 import type { ZeroTrustActionOptions } from "./runner.js";
 
 export type PullRequestChanges = (
   | {
       files: string[];
-      ancestorRisk?: RiskLevel;
+      /** The map of the common ancestor. It is read only when the pull request deletes a file. */
+      ancestor?: GraphIR;
       ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
-      ancestorRiskDependsOnLikelyQueries?: boolean;
-      ancestorBuildTimeNote?: string;
-      ancestorTestFiles?: string[];
       ancestorCoverageNotices?: string[];
       unmappedRemoved: string[];
     }
   | { warning: string }
 ) & { skipUpload?: true };
-
-export function changedFileImpact(ir: GraphIR, changedFiles: string[]) {
-  const paths = new Set(changedFiles.map((p) => p.replace(/^\.\//, "").replace(/^\/+/, "")));
-  const changedNodeIds = ir.nodes
-    .filter(
-      (n) =>
-        paths.has(n.id) || (n.filePath !== undefined && paths.has(n.filePath.replace(/^\/+/, ""))),
-    )
-    .map((n) => n.id);
-  return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : undefined;
-}
 
 export function testFilePaths(ir: GraphIR, nodeIds: string[]): string[] {
   const paths = new Map(ir.nodes.map((n) => [n.id, n.filePath ?? n.id]));
@@ -87,12 +68,7 @@ function changes(cwd: string, base: string, head: string) {
   return { files, removed, deletedPaths };
 }
 
-async function scoreAncestor(
-  options: ZeroTrustActionOptions,
-  base: string,
-  removed: string[],
-  files: string[],
-) {
+async function readAncestor(options: ZeroTrustActionOptions, base: string, removed: string[]) {
   const cwd = options.workingDirectory;
   const root = git(cwd, ["rev-parse", "--show-toplevel"]).trimEnd();
   const prefix = git(cwd, ["rev-parse", "--show-prefix"])
@@ -117,20 +93,12 @@ async function scoreAncestor(
       ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
     });
     const mapped = new Set(graph.nodes.map((node) => node.filePath));
-    const impact = changedFileImpact(graph, [...removed, ...files]);
     const ancestorFileLimit = fileLimitNotice(graph, droppedCodeFiles);
     const ancestorCoverageNotices = runCoverageNotices(graph, coverage, {
       hideNames: options.redact === true,
     });
     return {
-      ...(impact && { ancestorRisk: impact.riskLevel }),
-      ...(impact?.tableQueryEvidence && {
-        ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries,
-      }),
-      ...(impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note }),
-      ...(impact?.testImpact && {
-        ancestorTestFiles: testFilePaths(graph, impact.testImpact.nodeIds),
-      }),
+      ancestor: graph,
       ...(ancestorFileLimit
         ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
         : {}),
@@ -214,8 +182,6 @@ export async function readPullRequestChanges(
   return {
     ...uploadGuard,
     files,
-    ...(removed.length
-      ? await scoreAncestor(options, ancestor, removed, files)
-      : { unmappedRemoved: [] }),
+    ...(removed.length ? await readAncestor(options, ancestor, removed) : { unmappedRemoved: [] }),
   };
 }

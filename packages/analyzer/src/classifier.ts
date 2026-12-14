@@ -42,11 +42,11 @@ export interface FileClassification {
   apiRoutePattern?: string;
 }
 
-const TEST_FILE_NAME_RE = /.\.(?:test|spec)\../;
+const TEST_FILE_NAME_RE = /.\.(?:test|spec)\../s;
 
 /**
  * A test file is named *.test.* or *.spec.*, with at least one character before and after the
- * test part, or sits in a __tests__ folder, unless isServedByNextjs in @gittopo/graph-ir calls
+ * test part, where a line break counts like any other character, or sits in a __tests__ folder, unless isServedByNextjs in @gittopo/graph-ir calls
  * it served. That is the one served rule, which the testMaterial mark and the client-to-server
  * check use too. It takes every file below a folder named pages, also one that Next.js does not
  * route, so pages/about.test.js is not marked, while a pages folder that itself sits in a

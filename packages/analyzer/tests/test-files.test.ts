@@ -60,6 +60,32 @@ describe("test files in the map", () => {
       expect([filePath, isTestFilePath(filePath)]).toEqual([filePath, false]);
   });
 
+  it("counts a line break in a file name like any other character", () => {
+    for (const filePath of [
+      "lib/a\nb.test.ts",
+      "lib/\na.test.ts",
+      "lib/\n.test.ts",
+      "lib/a\rb.test.ts",
+      "lib/a\u2028b.test.ts",
+      "lib/a\u2029b.spec.tsx",
+      "app/tests/a\nb.test.tsx",
+      "lib/a.test.\nx.ts",
+      "lib/a.test.\rx.ts",
+      "lib/a.test.\u2028x.ts",
+      "lib/a.spec.\u2029x.tsx",
+      "test/pages/a\nb.test.ts",
+    ])
+      expect([filePath, isTestFilePath(filePath)]).toEqual([filePath, true]);
+    for (const filePath of [
+      "pages/a\nb.test.ts",
+      "pages/__tests__/a\nb.ts",
+      "pages/tests/a\nb.tsx",
+    ]) {
+      expect([filePath, isTestFilePath(filePath)]).toEqual([filePath, false]);
+      expect([filePath, isTestMaterialPath(filePath)]).toEqual([filePath, false]);
+    }
+  });
+
   it("writes the mark into the map, keeps it when names are hidden, and leaves test imports out of high-impact files", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-test-files-"));
     try {

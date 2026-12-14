@@ -27,7 +27,8 @@ it("lists a loop that grew once and the former users of a deleted file", async (
     {
       "a.ts": "import { b } from './b';\nexport const a = () => b;\n",
       "b.ts": "import { a } from './a';\nexport const b = () => a;\n",
-      "c.ts": "export const c = 1;\n",
+      "c.ts": "import { u } from './u';\nexport const c = u;\n",
+      "u.ts": "export const u = 1;\n",
       "app/x/page.tsx": page,
     },
     "1111111",
@@ -37,6 +38,7 @@ it("lists a loop that grew once and the former users of a deleted file", async (
       "a.ts": "import { b } from './b';\nexport const a = () => b;\n",
       "b.ts": "import { a } from './a';\nimport { d } from './d';\nexport const b = () => a + d;\n",
       "d.ts": "import { a } from './a';\nexport const d = () => a;\n",
+      "u.ts": "export const u = 1;\n",
       "app/x/page.tsx": page,
     },
     "2222222",
@@ -54,7 +56,7 @@ it("lists a loop that grew once and the former users of a deleted file", async (
   expect(answer.formerImpact).toEqual({
     changedNodes: ["b.ts", "c.ts"],
     users: ["a.ts", "app/x/page.tsx"],
-    uses: [],
+    uses: ["u.ts"],
   });
   expect(answer.riskLevel).toBe("high");
 });

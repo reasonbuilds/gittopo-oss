@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { analyzeRepository } from "@gittopo/analyzer";
+import { analyzeRepository, analyzeRepositoryWithCoverage } from "@gittopo/analyzer";
 import {
   type GraphEdge,
   type GraphIR,
@@ -13,6 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  type ListPage,
   MAX_TOOL_OUTPUT_BYTES,
   type ShortenedList,
   checkBoundaryHealth,
@@ -26,7 +27,7 @@ import {
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
-type Page = { list: string; offset: number };
+type Page = { [K in keyof ListPage]-?: NonNullable<ListPage[K]> };
 type Sent = Record<string, unknown> & { shortened?: { lists: ShortenedList[] } };
 
 function listAt(answer: unknown, pointer: string): unknown[] | Record<string, unknown> {
@@ -617,5 +618,213 @@ describe("answers within the output budget", () => {
     expect(health.clientToServerLeakCount).toBe(25);
     expect(health.clientToServerLeaks).toHaveLength(25);
     expect(health.clientToServerLeaks.every((leak) => leak.symbols.length === 8)).toBe(true);
+  });
+
+  it("answers every wrong list or offset as JSON, also on a map without notices", async () => {
+    const tiny = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-tiny-"));
+    try {
+      await writeFile(path.join(tiny, "a.ts"), 'import { b } from "./b";\nexport const a = b;\n');
+      await writeFile(path.join(tiny, "b.ts"), "export const b = 1;\n");
+      const made = await analyzeRepositoryWithCoverage({
+        rootDir: tiny,
+        owner: "acme",
+        name: "tiny",
+        commitSha: "0000000",
+      });
+      const server = createLocalMcpServer(made);
+      const client = new Client({ name: "test-client", version: "0.1.0" });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(a), client.connect(b)]);
+      try {
+        const call = async (args: Record<string, unknown>) => {
+          const result = await client.callTool({
+            name: "get_architecture_overview",
+            arguments: args,
+          });
+          return {
+            isError: result.isError,
+            text: (result.content as Array<{ text: string }>)[0]?.text ?? "",
+          };
+        };
+        const first = JSON.parse((await call({})).text);
+        expect(first).not.toHaveProperty("coverageNotices");
+        expect(first.domains.length).toBeGreaterThan(0);
+        const refused = [
+          [{ list: "/nope", offset: 0 }, 'This answer has no list at "/nope"'],
+          [{ list: "" }, 'This answer has no list at ""'],
+          [{ list: "/__proto__" }, 'This answer has no list at "/__proto__"'],
+          [{ list: "/domains/0/__proto__" }, 'This answer has no list at "/domains/0/__proto__"'],
+          [
+            { list: "/domains/0/constructor" },
+            'This answer has no list at "/domains/0/constructor"',
+          ],
+          [{ list: "/repo" }, 'This answer has no list at "/repo"'],
+          [{ offset: 2 }, "offset asks for a part of a list, so it needs list as well."],
+        ] as const;
+        for (const [args, error] of refused) {
+          const answer = await call(args);
+          expect(answer.isError, JSON.stringify(args)).toBe(true);
+          expect(JSON.parse(answer.text).error, JSON.stringify(args)).toContain(error);
+        }
+        const fraction = await call({ list: "/domains", offset: 1.5 });
+        expect(fraction.isError).toBe(true);
+        expect(fraction.text).not.toContain('"entries"');
+        const page = JSON.parse((await call({ list: "/domains", offset: 1 })).text);
+        expect(page.entries).toEqual(first.domains.slice(1));
+      } finally {
+        await Promise.all([client.close(), server.close()]);
+      }
+    } finally {
+      await rm(tiny, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the notices of the base map in an error of the pull request tool", async () => {
+    const { totalFiles, totalNodes, totalEdges, truncated } = ir.stats;
+    const base = {
+      ...ir,
+      stats: { totalFiles, totalNodes, totalEdges, truncated, otherTypeFiles: 4 },
+    };
+    const server = createLocalMcpServer({ ir });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const result = await client.callTool({
+        name: "get_pr_architecture_diff",
+        arguments: { changed_files: ["lib/db.ts"], base_ir: base, list: "/nothing" },
+      });
+      expect(result.isError).toBe(true);
+      const sent = JSON.parse((result.content as Array<{ text: string }>)[0]?.text ?? "");
+      expect(sent.baseCoverageNotices).toEqual([
+        "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files: 4.",
+      ]);
+      expect(sent.error).toContain('This answer has no list at "/nothing"');
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it("tells an agent in each tool's arguments how to ask for the rest of a list", async () => {
+    const server = createLocalMcpServer({ ir });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const { tools } = await client.listTools();
+      expect(tools).toHaveLength(5);
+      for (const tool of tools) {
+        const properties = tool.inputSchema.properties as Record<string, { description?: string }>;
+        expect(properties.list?.description, tool.name).toContain("shortened.lists");
+        expect(properties.list?.description, tool.name).toContain("next");
+        expect(properties.offset?.description, tool.name).toContain("With list");
+        expect(properties.offset?.description, tool.name).toContain("first entry");
+      }
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it("sends a page with the totals, notices and repository first, then the list and its entries", () => {
+    const answer = {
+      repo: { owner: "acme", name: "x", commitSha: "0" },
+      items: Array.from({ length: 3000 }, (_, i) => `item ${i}`),
+      coverageNotices: ["Folders not read: 2."],
+      namesNotRead: { ignoredFolders: ["dist"] },
+      fileLimitNotice: "File limit: 7 code files dropped.",
+      areaTotals: { ownFiles: 1, outsideItems: 2 },
+    };
+    const page = serializeCompactToolOutput(answer, { list: "/items", offset: 5 });
+    const sent = JSON.parse(page);
+    expect(Object.keys(sent)).toEqual([
+      "areaTotals",
+      "shortened",
+      "fileLimitNotice",
+      "coverageNotices",
+      "repo",
+      "list",
+      "offset",
+      "total",
+      "entries",
+    ]);
+    expect(sent).toMatchObject({
+      areaTotals: answer.areaTotals,
+      fileLimitNotice: answer.fileLimitNotice,
+      coverageNotices: answer.coverageNotices,
+      repo: answer.repo,
+      list: "/items",
+      offset: 5,
+      total: 3000,
+    });
+    const small = JSON.parse(serializeCompactToolOutput(answer, { list: "/items", offset: 2999 }));
+    expect(Object.keys(small)).toEqual([
+      "areaTotals",
+      "fileLimitNotice",
+      "coverageNotices",
+      "repo",
+      "list",
+      "offset",
+      "total",
+      "entries",
+    ]);
+    expect(small.entries).toEqual(["item 2999"]);
+  });
+
+  it("sends a page of an empty list, and numbers a list inside a page by its own entries", () => {
+    expect(serializeCompactToolOutput({ hopBreakdown: {} }, { list: "/hopBreakdown" })).toBe(
+      '{"list":"/hopBreakdown","offset":0,"total":0,"entries":{}}',
+    );
+    const inner = Array.from({ length: 60 }, (_, i) => `inner ${i}`);
+    const answer = { outer: [{ inner }, { inner }, { inner }] };
+    const sent = JSON.parse(serializeCompactToolOutput(answer, { list: "/outer", offset: 1 }, 800));
+    const shown = sent.entries[0].inner.length;
+    expect(shown).toBeGreaterThan(0);
+    expect(sent.shortened.lists).toContainEqual({
+      list: "/outer/1/inner",
+      total: 60,
+      shown,
+      next: { list: "/outer/1/inner", offset: shown },
+    });
+  });
+
+  it("finds a list under a key with a slash or a tilde by its escaped name", () => {
+    const answer = {
+      "x/y": Array.from({ length: 2000 }, (_, i) => `slash ${i}`),
+      "x~1y": Array.from({ length: 2000 }, (_, i) => `tilde ${i}`),
+    };
+    const first = JSON.parse(serializeCompactToolOutput(answer));
+    expect(first.shortened.lists.map((l: ShortenedList) => l.list)).toEqual(["/x~1y", "/x~01y"]);
+    for (const [list, word] of [
+      ["/x~1y", "slash"],
+      ["/x~01y", "tilde"],
+    ] as const) {
+      const page = JSON.parse(serializeCompactToolOutput(answer, { list, offset: 1 }));
+      expect(page.entries[0]).toBe(`${word} 1`);
+    }
+  });
+
+  it("finds a path of a thousand steps when no max_depth is given", async () => {
+    const chain = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-chain-"));
+    try {
+      for (let i = 0; i <= 1000; i += 1) {
+        await writeFile(
+          path.join(chain, `step${i}.ts`),
+          i < 1000
+            ? `import { s${i + 1} } from "./step${i + 1}";\nexport const s${i} = s${i + 1};\n`
+            : `export const s${i} = 1;\n`,
+        );
+      }
+      const chainIr = await analyzeRepository({
+        rootDir: chain,
+        owner: "acme",
+        name: "chain",
+        commitSha: "0000000",
+      });
+      const found = tracePath({ ir: chainIr }, { from: "step0.ts", to: "step1000.ts" });
+      expect(found.found).toBe(true);
+      expect(found.hopCount).toBe(1000);
+    } finally {
+      await rm(chain, { recursive: true, force: true });
+    }
   });
 });

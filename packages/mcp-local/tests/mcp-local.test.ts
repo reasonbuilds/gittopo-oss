@@ -172,18 +172,18 @@ describe("@gittopo/mcp-local", () => {
         ),
       };
       const ctx = { ir };
+      const blast = { targets: ["pay.ts"] };
+      const diff = { changed_files: ["pay.ts"] };
+      const fullDiff = { changed_files: ["pay.ts"], base_ir: { ...ir, edges: [] } };
       const calls = [
-        { name: "get_blast_radius", arguments: { targets: ["pay.ts"] } },
-        { name: "get_pr_architecture_diff", arguments: { changed_files: ["pay.ts"] } },
-        {
-          name: "get_pr_architecture_diff",
-          arguments: { changed_files: ["pay.ts"], base_ir: { ...ir, edges: [] } },
-        },
+        { name: "get_blast_radius", arguments: blast },
+        { name: "get_pr_architecture_diff", arguments: diff },
+        { name: "get_pr_architecture_diff", arguments: fullDiff },
       ];
       const answers = [
-        getBlastRadius(ctx, calls[0].arguments as { targets: string[] }).testImpact,
-        getPrArchitectureDiff(ctx, calls[1].arguments as { changed_files: string[] }).testImpact,
-        getPrArchitectureDiff(ctx, calls[2].arguments as { changed_files: string[] }).testImpact,
+        getBlastRadius(ctx, blast).testImpact,
+        getPrArchitectureDiff(ctx, diff).testImpact,
+        getPrArchitectureDiff(ctx, fullDiff).testImpact,
       ];
       for (const testImpact of answers) {
         expect(testImpact?.count).toBe(300);
@@ -202,7 +202,7 @@ describe("@gittopo/mcp-local", () => {
               name: call.name,
               arguments: { ...call.arguments, ...extra },
             });
-            const text = (result.content as Array<{ text: string }>)[0].text;
+            const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
             expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
             return JSON.parse(text);
           };
@@ -1421,12 +1421,15 @@ describe("@gittopo/mcp-local", () => {
       whole.startsWith('{"areaTotals":{"ownFiles":40,"outsideItems":0},"coverageNotices":['),
     ).toBe(true);
 
-    for (const folders of [400, 800]) {
-      const answer = getArchitectureOverview(
-        { ir: areaMap(3, 1), coverage: ignoredBuildFolders(folders) },
-        { domain: "ui" },
-      );
-      const notices = answer.coverageNotices ?? [];
+    for (const lines of [400, 800]) {
+      const answer = {
+        ...getArchitectureOverview({ ir: areaMap(3, 1) }, { domain: "ui" }),
+        coverageNotices: Array.from(
+          { length: lines },
+          (_, i) => `Files not read in packages/package-number-${i}: ${i}.`,
+        ),
+      };
+      const notices = answer.coverageNotices;
       expect(bytesOf(JSON.stringify(notices))).toBeGreaterThan(MAX_TOOL_OUTPUT_BYTES);
       const text = serializeCompactToolOutput(answer);
       expect(bytesOf(text)).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
@@ -1436,7 +1439,7 @@ describe("@gittopo/mcp-local", () => {
         ),
       ).toBe(true);
       const sent = JSON.parse(text);
-      expect(Object.keys(sent).slice(0, 3)).toEqual(["areaTotals", "shortened", "coverageNotices"]);
+      expect(Object.keys(sent).slice(0, 2)).toEqual(["areaTotals", "shortened"]);
       const received = [...sent.coverageNotices];
       let next = sent.shortened.lists.find(
         (l: { list: string }) => l.list === "/coverageNotices",
@@ -1450,6 +1453,47 @@ describe("@gittopo/mcp-local", () => {
         )?.next;
       }
       expect(received).toEqual(notices);
+    }
+  });
+
+  it("counts the folders not read in every notice and names them apart, so the area files still fit", () => {
+    for (const folders of [400, 800]) {
+      const answer = getArchitectureOverview(
+        { ir: areaMap(3, 1), coverage: ignoredBuildFolders(folders) },
+        { domain: "ui" },
+      );
+      expect(answer.coverageNotices).toEqual([
+        `Folders not read (listed in .gitignore, or tool folders such as node_modules): ${folders}.`,
+      ]);
+      const names = answer.namesNotRead?.ignoredFolders ?? [];
+      expect(names).toEqual(ignoredBuildFolders(folders).ignoredFolders);
+      expect(bytesOf(JSON.stringify(names))).toBeGreaterThan(MAX_TOOL_OUTPUT_BYTES);
+      const text = serializeCompactToolOutput(answer);
+      expect(bytesOf(text)).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+      expect(
+        text.startsWith(
+          '{"areaTotals":{"ownFiles":3,"outsideItems":1},"shortened":{"note":"These lists',
+        ),
+      ).toBe(true);
+      const sent = JSON.parse(text);
+      expect(sent.coverageNotices).toEqual(answer.coverageNotices);
+      expect(sent.domainNodes).toEqual(answer.domainNodes);
+      const received = [...sent.namesNotRead.ignoredFolders];
+      expect(received.length).toBeGreaterThan(0);
+      let next = sent.shortened.lists.find(
+        (l: { list: string }) => l.list === "/namesNotRead/ignoredFolders",
+      )?.next;
+      expect(next).toEqual({ list: "/namesNotRead/ignoredFolders", offset: received.length });
+      while (next) {
+        const page = sentOf(answer, next);
+        expect(page.coverageNotices).toEqual(answer.coverageNotices);
+        expect(page).not.toHaveProperty("namesNotRead");
+        received.push(...page.entries);
+        next = page.shortened?.lists.find(
+          (l: { list: string }) => l.list === "/namesNotRead/ignoredFolders",
+        )?.next;
+      }
+      expect(received).toEqual(names);
     }
   });
 
@@ -1514,11 +1558,15 @@ describe("@gittopo/mcp-local", () => {
       expect(shown).toBeLessThanOrEqual(bareShown);
     }
     // A notice list that alone passes the budget: shortened after every other list, and only
-    // because that makes the answer fit.
+    // because that makes the answer fit. The other notice list and the filler get the room left.
     const longList = { ...keptFields, coverageNotices: ["n".repeat(12_000)], filler: quotes };
     const fitted = serializeCompactToolOutput(longList);
     expect(bytesOf(fitted)).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
-    expect(JSON.parse(fitted).shortened.lists).toEqual([
+    const fittedSent = JSON.parse(fitted);
+    expect(fittedSent.baseCoverageNotices).toEqual(keptFields.baseCoverageNotices);
+    const fillerShown = fittedSent.filler.length;
+    expect(fillerShown).toBeGreaterThan(0);
+    expect(fittedSent.shortened.lists).toEqual([
       {
         list: "/coverageNotices",
         total: 1,
@@ -1526,13 +1574,21 @@ describe("@gittopo/mcp-local", () => {
         next: { list: "/coverageNotices", offset: 0 },
       },
       {
-        list: "/baseCoverageNotices",
-        total: 1,
-        shown: 0,
-        next: { list: "/baseCoverageNotices", offset: 0 },
+        list: "/filler",
+        total: 900,
+        shown: fillerShown,
+        next: { list: "/filler", offset: fillerShown },
       },
-      { list: "/filler", total: 900, shown: 0, next: { list: "/filler", offset: 0 } },
     ]);
+    const oneMore = JSON.parse(fitted);
+    oneMore.filler.push(quotes[fillerShown]);
+    oneMore.shortened.lists[1] = {
+      list: "/filler",
+      total: 900,
+      shown: fillerShown + 1,
+      next: { list: "/filler", offset: fillerShown + 1 },
+    };
+    expect(bytesOf(JSON.stringify(oneMore))).toBeGreaterThan(MAX_TOOL_OUTPUT_BYTES);
     // A notice that cannot be shortened and passes the budget: the other lists are shortened to
     // their least, and the notice lists stay whole.
     const long = { ...keptFields, fileLimitNotice: "n".repeat(12_000), filler: quotes };
@@ -1884,8 +1940,15 @@ describe("@gittopo/mcp-local", () => {
       { key: "matchingAreas", map: fixtureIr, count: 14, width: 300, boundary: 10 },
       { key: "matchingAreas", map: recorded, count: 14, width: 300, boundary: 10 },
       { key: "matchingAreas", map: fixtureIr, count: 130, width: 20, boundary: 10 },
+      // The answer also lists every area in domains, which takes room as long as areaNames does,
+      // so only the list alone can show more than 100 names. These cases send it with the map's
+      // repository and notices.
+      { key: "areaNames", map: fixtureIr, count: 130, width: 40, boundary: 100, alone: true },
+      { key: "areaNames", map: recorded, count: 130, width: 40, boundary: 100, alone: true },
+      { key: "areaNames", map: recorded, count: 1150, width: 0, boundary: 1000, alone: true },
+      { key: "matchingAreas", map: fixtureIr, count: 130, width: 40, boundary: 100, alone: true },
     ] as const;
-    for (const { key, map, count, width, boundary } of cases) {
+    for (const { key, map, count, width, boundary, ...rest } of cases) {
       const lookup = (lead: number) => {
         const domains = [
           ...map.domains,
@@ -1906,7 +1969,9 @@ describe("@gittopo/mcp-local", () => {
           { ir: { ...map, domains }, publicGitHub: true },
           { domain: key === "matchingAreas" ? "z-" : "no-such-area" },
         );
-        const text = serializeCompactToolOutput(answer);
+        const { repo, coverageNotices } = answer;
+        const alone = { repo, coverageNotices, [key]: answer[key] };
+        const text = serializeCompactToolOutput("alone" in rest ? alone : answer);
         expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
         const sent = JSON.parse(text);
         const stated = sent.shortened?.lists.find((l: { list: string }) => l.list === `/${key}`);

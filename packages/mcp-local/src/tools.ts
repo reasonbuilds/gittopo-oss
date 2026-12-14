@@ -66,7 +66,16 @@ export interface FileLimitFields {
   baseFileLimitNotice?: string;
   coverageNotices?: string[];
   baseCoverageNotices?: string[];
+  namesNotRead?: NamesNotRead;
 }
+
+/** The names of what the run did not read, by the kind of RunCoverage list they come from. */
+export type NamesNotRead = Partial<
+  Record<
+    "ignoredFolders" | "unreadableFiles" | "unreadableFolders" | "unreadablePackageJsons",
+    string[]
+  >
+>;
 
 const FILE_LIMIT_KEYS = [
   "fileLimitNotice",
@@ -436,75 +445,236 @@ function stripExtension(value: string): string {
   return value.replace(/\.(?:[cm]?[tj]sx?)$/i, "");
 }
 
+/**
+ * The suffixes of a text in sorted order, by prefix doubling with counting sorts, so that every
+ * place where a word occurs in the text is found by two binary searches.
+ */
+function suffixArray(codes: Uint16Array): Int32Array {
+  const add = (counts: Int32Array, at: number, by: number) => {
+    counts[at] = (counts[at] as number) + by;
+  };
+  const n = codes.length;
+  const order = new Int32Array(n);
+  let rank = new Int32Array(n);
+  let next = new Int32Array(n);
+  const byCode = new Int32Array(0x10001);
+  for (let i = 0; i < n; i += 1) add(byCode, (codes[i] as number) + 1, 1);
+  for (let c = 1; c < byCode.length; c += 1) add(byCode, c, byCode[c - 1] as number);
+  for (let i = 0; i < n; i += 1) {
+    const code = codes[i] as number;
+    order[byCode[code] as number] = i;
+    add(byCode, code, 1);
+  }
+  for (let i = 1; i < n; i += 1) {
+    const here = order[i] as number;
+    const before = order[i - 1] as number;
+    rank[here] = (rank[before] as number) + (codes[here] === codes[before] ? 0 : 1);
+  }
+  const counts = new Int32Array(n + 1);
+  for (let step = 1; n > 0 && (rank[order[n - 1] as number] as number) < n - 1; step *= 2) {
+    let at = 0;
+    for (let i = n - step; i < n; i += 1) {
+      if (i >= 0) next[at++] = i;
+    }
+    for (let i = 0; i < n; i += 1) {
+      const start = order[i] as number;
+      if (start >= step) next[at++] = start - step;
+    }
+    counts.fill(0);
+    for (let i = 0; i < n; i += 1) add(counts, (rank[i] as number) + 1, 1);
+    for (let r = 1; r <= n; r += 1) add(counts, r, counts[r - 1] as number);
+    for (let i = 0; i < n; i += 1) {
+      const start = next[i] as number;
+      const r = rank[start] as number;
+      order[counts[r] as number] = start;
+      add(counts, r, 1);
+    }
+    const later = (start: number) => (start + step < n ? (rank[start + step] as number) : -1);
+    next[order[0] as number] = 0;
+    for (let i = 1; i < n; i += 1) {
+      const here = order[i] as number;
+      const before = order[i - 1] as number;
+      const same = rank[here] === rank[before] && later(here) === later(before);
+      next[here] = (next[before] as number) + (same ? 0 : 1);
+    }
+    [rank, next] = [next, rank];
+  }
+  return order;
+}
+
+/** Lookups by every key the node search compares whole, built once for a map. */
+interface NodeIndex {
+  nodes: GraphNode[];
+  count: number;
+  firstById: Map<string, number>;
+  firstByPath: Map<string, number>;
+  byLowerId: Map<string, number[]>;
+  byLowerLabel: Map<string, number[]>;
+  byPathStem: Map<string, number[]>;
+  byBaseName: Map<string, number[]>;
+  byBaseStem: Map<string, number[]>;
+  bySegment: Map<string, number[]>;
+  text?: { codes: Uint16Array; owner: Int32Array; order: Int32Array };
+}
+
+/** Separates the ids and labels in the text of the substring search. */
+const TEXT_SEPARATOR = "\u0000";
+
+const nodeIndexes = new WeakMap<GraphNode[], NodeIndex>();
+
+function nodeIndexOf(ir: GraphIR): NodeIndex {
+  const known = nodeIndexes.get(ir.nodes);
+  if (known !== undefined && known.count === ir.nodes.length) return known;
+  const first = (map: Map<string, number>, key: string, index: number) => {
+    if (!map.has(key)) map.set(key, index);
+  };
+  const add = (map: Map<string, number[]>, key: string, index: number) => {
+    const list = map.get(key);
+    if (list === undefined) map.set(key, [index]);
+    else if (list[list.length - 1] !== index) list.push(index);
+  };
+  const index: NodeIndex = {
+    nodes: ir.nodes,
+    count: ir.nodes.length,
+    firstById: new Map(),
+    firstByPath: new Map(),
+    byLowerId: new Map(),
+    byLowerLabel: new Map(),
+    byPathStem: new Map(),
+    byBaseName: new Map(),
+    byBaseStem: new Map(),
+    bySegment: new Map(),
+  };
+  ir.nodes.forEach((node, i) => {
+    first(index.firstById, node.id, i);
+    add(index.byLowerId, node.id.toLowerCase(), i);
+    add(index.byLowerLabel, node.label.toLowerCase(), i);
+    if (node.filePath === undefined) return;
+    const path = normalizePathQuery(node.filePath);
+    first(index.firstByPath, path, i);
+    const lowerPath = path.toLowerCase();
+    add(index.byPathStem, stripExtension(lowerPath), i);
+    const baseName = lowerPath.split("/").pop() ?? "";
+    add(index.byBaseName, baseName, i);
+    add(index.byBaseStem, stripExtension(baseName), i);
+    for (const segment of lowerPath.split("/")) add(index.bySegment, stripExtension(segment), i);
+  });
+  nodeIndexes.set(ir.nodes, index);
+  return index;
+}
+
+/** The nodes whose lower-case id or label holds `lower`, by a search of the sorted suffixes. */
+function nodesHolding(index: NodeIndex, lower: string): number[] {
+  if (index.text === undefined) {
+    const parts: string[] = [];
+    const owners: number[] = [];
+    index.nodes.forEach((node, i) => {
+      const part = `${node.id.toLowerCase()}${TEXT_SEPARATOR}${node.label.toLowerCase()}${TEXT_SEPARATOR}`;
+      parts.push(part);
+      owners.push(part.length);
+    });
+    const joined = parts.join("");
+    const codes = new Uint16Array(joined.length);
+    for (let i = 0; i < joined.length; i += 1) codes[i] = joined.charCodeAt(i);
+    const owner = new Int32Array(joined.length);
+    let at = 0;
+    owners.forEach((length, i) => {
+      owner.fill(i, at, at + length);
+      at += length;
+    });
+    index.text = { codes, owner, order: suffixArray(codes) };
+  }
+  const { codes, owner, order } = index.text;
+  const compare = (start: number) => {
+    for (let k = 0; k < lower.length; k += 1) {
+      if (start + k >= codes.length) return -1;
+      const difference = (codes[start + k] as number) - lower.charCodeAt(k);
+      if (difference !== 0) return difference;
+    }
+    return 0;
+  };
+  const firstWhere = (holds: (start: number) => boolean) => {
+    let low = 0;
+    let high = order.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (holds(order[middle] as number)) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+  const from = firstWhere((start) => compare(start) >= 0);
+  const to = firstWhere((start) => compare(start) > 0);
+  const found = new Set<number>();
+  for (let i = from; i < to; i += 1) found.add(owner[order[i] as number] as number);
+  return [...found];
+}
+
+function unionOf(...lists: Array<number[] | undefined>): number[] {
+  return [...new Set(lists.flatMap((list) => list ?? []))].sort((a, b) => a - b);
+}
+
+function byKindThenId(a: GraphNode, b: GraphNode): number {
+  const prioDiff = NODE_RESOLUTION_PRIORITY[b.kind] - NODE_RESOLUTION_PRIORITY[a.kind];
+  if (prioDiff !== 0) return prioDiff;
+  return compareLex(a.id, b.id);
+}
+
+/**
+ * The nodes a name can mean, best first. Each step looks names up in an index built once for
+ * the map, so a name costs about the same on any map, apart from the nodes it finds.
+ */
 export function resolveNodeCandidates(ir: GraphIR, rawQuery: string): GraphNode[] {
   const trimmed = rawQuery.trim();
   if (!trimmed) return [];
 
+  const index = nodeIndexOf(ir);
+  const nodesAt = (list: number[]) => list.map((i) => ir.nodes[i] as GraphNode);
+  const earliest = (...found: Array<number | undefined>) => {
+    const known = found.filter((i): i is number => i !== undefined);
+    return known.length > 0 ? (ir.nodes[Math.min(...known)] as GraphNode) : undefined;
+  };
   const normalized = normalizePathQuery(trimmed);
   const lower = normalized.toLowerCase();
 
   // Tier 1: Exact node ID match
-  const exactId = ir.nodes.find((n) => n.id === trimmed || n.id === normalized);
+  const exactId = earliest(index.firstById.get(trimmed), index.firstById.get(normalized));
   if (exactId) return [exactId];
 
   // Tier 2: Exact filePath or `file:<path>` match
-  const byFileId = ir.nodes.find(
-    (n) =>
-      n.id === `file:${normalized}` ||
-      (n.filePath !== undefined && normalizePathQuery(n.filePath) === normalized),
+  const byFileId = earliest(
+    index.firstById.get(`file:${normalized}`),
+    index.firstByPath.get(normalized),
   );
   if (byFileId) return [byFileId];
 
   // Tier 3: Exact sdk:<slug>, table:<slug>, or domain:<slug>
-  const prefixedMatches = ir.nodes.filter(
-    (n) =>
-      n.id.toLowerCase() === `sdk:${lower}` ||
-      n.id.toLowerCase() === `table:${lower}` ||
-      n.id.toLowerCase() === `domain:${lower}`,
+  const prefixedMatches = unionOf(
+    index.byLowerId.get(`sdk:${lower}`),
+    index.byLowerId.get(`table:${lower}`),
+    index.byLowerId.get(`domain:${lower}`),
   );
   if (prefixedMatches.length > 0) {
-    return prefixedMatches.sort((a, b) => compareLex(a.id, b.id));
+    return nodesAt(prefixedMatches).sort((a, b) => compareLex(a.id, b.id));
   }
 
   // Tier 4: Case-insensitive label or filename stem match
-  const labelMatches = ir.nodes.filter((n) => {
-    if (n.label.toLowerCase() === lower) return true;
-    if (n.filePath) {
-      const normPath = normalizePathQuery(n.filePath).toLowerCase();
-      if (stripExtension(normPath) === stripExtension(lower)) return true;
-      const baseName = normPath.split("/").pop() ?? "";
-      if (baseName === lower || stripExtension(baseName) === lower) return true;
-    }
-    return false;
-  });
-  if (labelMatches.length > 0) {
-    return labelMatches.sort((a, b) => {
-      const prioDiff = NODE_RESOLUTION_PRIORITY[b.kind] - NODE_RESOLUTION_PRIORITY[a.kind];
-      if (prioDiff !== 0) return prioDiff;
-      return compareLex(a.id, b.id);
-    });
-  }
+  const labelMatches = unionOf(
+    index.byLowerLabel.get(lower),
+    index.byPathStem.get(stripExtension(lower)),
+    index.byBaseName.get(lower),
+    index.byBaseStem.get(lower),
+  );
+  if (labelMatches.length > 0) return nodesAt(labelMatches).sort(byKindThenId);
 
   // Tier 5: Path segment or substring match (e.g. "checkout" -> app/checkout/page.tsx)
-  const segmentMatches = ir.nodes.filter((n) => {
-    if (n.id.toLowerCase().includes(lower) || n.label.toLowerCase().includes(lower)) {
-      return true;
-    }
-    if (n.filePath) {
-      const segments = normalizePathQuery(n.filePath)
-        .toLowerCase()
-        .split("/")
-        .map((seg) => stripExtension(seg));
-      if (segments.includes(lower)) return true;
-    }
-    return false;
-  });
-
-  return segmentMatches.sort((a, b) => {
-    const prioDiff = NODE_RESOLUTION_PRIORITY[b.kind] - NODE_RESOLUTION_PRIORITY[a.kind];
-    if (prioDiff !== 0) return prioDiff;
-    return compareLex(a.id, b.id);
-  });
+  const holding =
+    lower.length > 0 && !lower.includes(TEXT_SEPARATOR)
+      ? nodesHolding(index, lower)
+      : ir.nodes.flatMap((n, i) =>
+          n.id.toLowerCase().includes(lower) || n.label.toLowerCase().includes(lower) ? [i] : [],
+        );
+  return nodesAt(unionOf(holding, index.bySegment.get(lower))).sort(byKindThenId);
 }
 
 export function resolvePrimaryNode(ir: GraphIR, rawQuery: string): GraphNode | null {
@@ -1268,16 +1438,37 @@ export function checkBoundaryHealth(
   };
 }
 
+/**
+ * The names of what the run that made the map did not read, one list for each kind the notices
+ * count. The notices only count them, so that every answer and page can carry the notices whole.
+ * Like the notice lines, the names are left out of a map with hidden names.
+ */
+function namesNotRead(ctx: ToolContext): NamesNotRead | undefined {
+  const coverage = ctx.coverage;
+  if (coverage === undefined || ctx.ir.redacted) return undefined;
+  const named = (
+    [
+      ["ignoredFolders", coverage.ignoredFolders],
+      ["unreadableFiles", coverage.unreadableFiles],
+      ["unreadableFolders", coverage.unreadableFolders],
+      ["unreadablePackageJsons", coverage.unreadablePackageJsons],
+    ] as const
+  ).filter(([, names]) => names.length > 0);
+  return named.length > 0 ? Object.fromEntries(named) : undefined;
+}
+
 export function fileLimitFields(ctx: ToolContext, baseIr?: GraphIR): FileLimitFields {
   const notice = fileLimitNotice(ctx.ir, ctx.droppedCodeFiles);
   const baseNotice = baseIr !== undefined ? fileLimitNotice(baseIr) : undefined;
-  const coverageNotices = runCoverageNotices(ctx.ir, ctx.coverage);
+  const coverageNotices = runCoverageNotices(ctx.ir, ctx.coverage, { hideNames: true });
   const baseCoverageNotices = baseIr !== undefined ? runCoverageNotices(baseIr) : [];
+  const names = namesNotRead(ctx);
   return {
     ...(notice !== undefined ? { fileLimitNotice: notice } : {}),
     ...(baseNotice !== undefined ? { baseFileLimitNotice: baseNotice } : {}),
     ...(coverageNotices.length > 0 ? { coverageNotices } : {}),
     ...(baseCoverageNotices.length > 0 ? { baseCoverageNotices } : {}),
+    ...(names !== undefined ? { namesNotRead: names } : {}),
   };
 }
 
@@ -1306,53 +1497,74 @@ function isNumberedMap(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
     value !== null &&
+    !Array.isArray(value) &&
     Object.keys(value).every((key) => /^\d+$/.test(key))
   );
 }
 
-function longestList(value: unknown): number {
-  if (typeof value !== "object" || value === null) return 0;
-  const inner = Object.values(value).reduce<number>(
-    (most, entry) => Math.max(most, longestList(entry)),
-    0,
-  );
-  return Array.isArray(value) || isNumberedMap(value)
-    ? Math.max(inner, Object.keys(value).length)
-    : inner;
+/**
+ * Which part of an answer a list belongs to. The notices are shortened only when nothing else
+ * makes the answer fit, and the names of what the run did not read get the room that the other
+ * lists leave.
+ */
+type ListGroup = "notices" | "names" | "content";
+
+function groupOf(key: string, isEntries: boolean): ListGroup {
+  if (isEntries) return "content";
+  if ((FILE_LIMIT_KEYS as readonly string[]).includes(key)) return "notices";
+  return key === "namesNotRead" ? "names" : "content";
 }
 
-/** Keeps the first `cap` entries of every list, at any depth, and records each list it shortens. */
+/** How many entries each list keeps: one count for each group, or a count for one list. */
+interface Caps {
+  group: Record<ListGroup, number>;
+  list: Map<string, number>;
+}
+
+interface Shortened extends ShortenedList {
+  group: ListGroup;
+}
+
+/** Keeps the first entries of every list, at any depth, as `caps` says, and records each list it shortens. */
 function shortenLists(
   value: unknown,
-  cap: number,
+  cap: (list: string) => number,
   pointer: string,
   from: number,
-  shortened: ShortenedList[],
+  group: ListGroup,
+  shortened: Shortened[],
 ): unknown {
-  if (Array.isArray(value) || isNumberedMap(value)) {
-    const entries = Array.isArray(value)
-      ? value.map((entry, index): [string, unknown] => [String(from + index), entry])
-      : Object.entries(value);
-    const shown = Math.min(cap, entries.length);
-    if (shown < entries.length) {
+  const keep = (list: string, total: number) => {
+    const shown = Math.min(cap(list), total);
+    if (shown < total) {
       shortened.push({
-        list: pointer,
-        total: from + entries.length,
+        list,
+        total: from + total,
         shown,
-        next: { list: pointer, offset: from + shown },
+        next: { list, offset: from + shown },
+        group,
       });
     }
-    const kept = entries
-      .slice(0, shown)
-      .map(([key, entry]) => [key, shortenLists(entry, cap, `${pointer}/${key}`, 0, shortened)]);
-    return Array.isArray(value) ? kept.map(([, entry]) => entry) : Object.fromEntries(kept);
+    return shown;
+  };
+  const inner = (entry: unknown, key: string) =>
+    shortenLists(entry, cap, `${pointer}/${key}`, 0, group, shortened);
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, keep(pointer, value.length))
+      .map((entry, index) => inner(entry, String(from + index)));
+  }
+  if (isNumberedMap(value)) {
+    const entries = Object.entries(value);
+    return Object.fromEntries(
+      entries
+        .slice(0, keep(pointer, entries.length))
+        .map(([key, entry]) => [key, inner(entry, key)]),
+    );
   }
   if (typeof value === "object" && value !== null) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [
-        key,
-        shortenLists(entry, cap, `${pointer}/${pointerPart(key)}`, 0, shortened),
-      ]),
+      Object.entries(value).map(([key, entry]) => [key, inner(entry, pointerPart(key))]),
     );
   }
   return value;
@@ -1365,8 +1577,9 @@ function listAt(answer: object, pointer: string): unknown[] | Record<string, unk
   if (!pointer.startsWith("/")) throw missing;
   let value: unknown = answer;
   for (const part of pointer.slice(1).split("/")) {
-    if (typeof value !== "object" || value === null) throw missing;
-    value = (value as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")];
+    const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) throw missing;
+    value = (value as Record<string, unknown>)[key];
   }
   if (!Array.isArray(value) && !isNumberedMap(value)) throw missing;
   return value;
@@ -1374,7 +1587,8 @@ function listAt(answer: object, pointer: string): unknown[] | Record<string, unk
 
 /**
  * The entries of one list from `offset` on, with the area totals, the notices and the repository.
- * A notice list asked for is sent only once, as the entries.
+ * A notice list asked for is sent only once, as the entries. The names of what the run did not
+ * read are not repeated on a page: the notices already say that the map leaves something out.
  */
 function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
   const value = listAt(answer, list);
@@ -1386,19 +1600,28 @@ function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
       .filter((key) => answer[key] !== undefined && list !== `/${key}`)
       .map((key) => [key, answer[key]]),
   );
-  return { ...context, list, offset, total: Object.keys(value).length, entries };
+  const total = Array.isArray(value) ? value.length : Object.keys(value).length;
+  return { ...context, list, offset, total, entries };
 }
 
 /**
- * Sends an answer as JSON of at most `maxBytes` bytes. A longer answer keeps the same first
- * entries of every list, as many as fit, and names each shortened list in `shortened` with its
- * total and the arguments that ask for the entries after it. With `page.list`, it sends that
- * list of the whole answer from `page.offset` on in `entries`, shortened the same way.
+ * Sends an answer as JSON of at most `maxBytes` bytes. With `page.list`, it sends that list of
+ * the whole answer from `page.offset` on in `entries`. A longer answer keeps the first entries
+ * of each list and names each shortened list in `shortened` with its total and the arguments
+ * that ask for the entries after it. A page always holds at least one entry of the list asked
+ * for when any is left, so asking for the next part always moves on.
  *
- * The notices are shortened last, and only when that makes the answer fit. What shortening
- * cannot bring within `maxBytes`, such as one long entry or notice, takes the answer past it;
- * the answer stays valid. A page always holds at least one entry when any is left, so asking
- * for the next part always moves on.
+ * The room is filled in this order, each list starting from its least (one entry of the list a
+ * page asks for, none of any other):
+ * 1. The notices stay whole when the answer fits with every other list at its least. Otherwise
+ *    they are filled as in step 2.
+ * 2. Every list of the answer itself gets the same count of first entries, the largest count
+ *    found by doubling and then halving the step. Then each shortened list in turn takes more
+ *    entries while they fit, round after round, until a round adds none.
+ * 3. The names of what the run did not read get the room left, in the same way.
+ * So when the answer is sent, no shortened list of steps 2 and 3 can take its next entry within
+ * `maxBytes`. What shortening cannot bring within `maxBytes`, such as one long entry or notice,
+ * takes the answer past it, with the notices whole; the answer stays valid.
  */
 export function serializeCompactToolOutput(
   payload: object,
@@ -1414,54 +1637,118 @@ export function serializeCompactToolOutput(
   const whole = JSON.stringify(source);
   if (utf8Length(whole) <= maxBytes) return whole;
 
-  const notices = new Set<string>(FILE_LIMIT_KEYS);
-  const render = (cap: number, noticeCap: number): string => {
-    const shortened: ShortenedList[] = [];
+  const withNote = (body: Array<readonly [string, unknown]>, lists: Shortened[]) => {
+    if (lists.length === 0) return JSON.stringify(Object.fromEntries(body));
+    const records = lists.map(({ group, ...list }) => list);
+    const note = ["shortened", { note: SHORTENED_NOTE, lists: records }] as const;
+    const at = body.findIndex(([key]) => key === "areaTotals") + 1;
+    return JSON.stringify(Object.fromEntries([...body.slice(0, at), note, ...body.slice(at)]));
+  };
+  const render = (caps: Caps) => {
+    const shortened: Shortened[] = [];
+    const cap = (group: ListGroup) => (list: string) =>
+      Math.max(list === page.list ? 1 : 0, caps.list.get(list) ?? caps.group[group]);
     const body = Object.entries(source).map(([key, value]) => {
       const isEntries = page.list !== undefined && key === "entries";
+      const group = groupOf(key, isEntries);
       return [
         key,
         shortenLists(
           value,
-          notices.has(key) ? noticeCap : cap,
+          cap(group),
           isEntries ? (page.list as string) : `/${pointerPart(key)}`,
           isEntries ? offset : 0,
+          group,
           shortened,
         ),
       ] as const;
     });
-    if (shortened.length === 0) return JSON.stringify(Object.fromEntries(body));
-    const note = ["shortened", { note: SHORTENED_NOTE, lists: shortened }] as const;
-    const at = body.findIndex(([key]) => key === "areaTotals") + 1;
-    return JSON.stringify(Object.fromEntries([...body.slice(0, at), note, ...body.slice(at)]));
+    return { text: withNote(body, shortened), body, shortened };
   };
   const fits = (text: string) => utf8Length(text) <= maxBytes;
-  /** The output of the largest count in [low, high) that fits, when `low` fits. */
-  const largestFitting = (low: number, high: number, at: (count: number) => string) => {
-    let output = at(low);
-    if (!fits(output)) return undefined;
+
+  /**
+   * The largest count from `low` on, where `low` fits, found by doubling and then halving the
+   * step. `rest` picks the records that a count large enough to send them whole removes. A list
+   * sent whole has no record, so it can be shorter than a part of it: when a count does not
+   * fit, the whole of those lists is tried as well, unless the text without their records plus
+   * two bytes for each entry left out (one character and a comma at least) is already too long.
+   */
+  const largest = (
+    low: number,
+    at: (count: number) => Caps,
+    rest: (list: Shortened) => boolean,
+  ) => {
     let bottom = low;
-    let top = high;
+    let top = Number.POSITIVE_INFINITY;
+    let step = 1;
+    let triedWhole = false;
     while (top - bottom > 1) {
-      const middle = Math.floor((bottom + top) / 2);
-      const candidate = at(middle);
-      if (fits(candidate)) {
-        bottom = middle;
-        output = candidate;
-      } else {
-        top = middle;
+      const count =
+        top === Number.POSITIVE_INFINITY ? bottom + step : Math.floor((bottom + top) / 2);
+      const tried = render(at(count));
+      const isWhole = !tried.shortened.some(rest);
+      if (fits(tried.text)) {
+        if (isWhole) return count;
+        bottom = count;
+        step *= 2;
+        continue;
+      }
+      top = count;
+      if (isWhole || triedWhole) continue;
+      const left = tried.shortened.filter(rest);
+      const without = withNote(
+        tried.body,
+        tried.shortened.filter((list) => !rest(list)),
+      );
+      const least = left.reduce((sum, list) => sum + 2 * (list.total - list.next.offset), 0);
+      if (utf8Length(without) + least <= maxBytes) {
+        triedWhole = true;
+        const all = render(at(Number.POSITIVE_INFINITY));
+        if (fits(all.text)) return Number.POSITIVE_INFINITY;
       }
     }
-    return output;
+    return bottom;
   };
 
-  // The notices describe the whole map, so they are shortened only when shortening every other
-  // list to its least is not enough, and only when that makes the answer fit.
-  const least = page.list === undefined ? 0 : 1;
-  const longest = longestList(source);
-  return (
-    largestFitting(least, longest, (cap) => render(cap, longest)) ??
-    largestFitting(0, longest, (noticeCap) => render(least, noticeCap)) ??
-    render(least, longest)
-  );
+  /** Fills one group: the same count for each of its lists, then more for each in turn. */
+  const fill = (caps: Caps, group: ListGroup) => {
+    const inGroup = (list: Shortened) => list.group === group;
+    caps.group[group] = largest(
+      caps.group[group],
+      (count) => ({ ...caps, group: { ...caps.group, [group]: count } }),
+      inGroup,
+    );
+    let added = true;
+    while (added) {
+      added = false;
+      for (const list of render(caps).shortened.filter(inGroup)) {
+        const more = largest(
+          list.shown,
+          (count) => ({ ...caps, list: new Map(caps.list).set(list.list, count) }),
+          (other) => other.list === list.list,
+        );
+        if (more > list.shown) {
+          caps.list.set(list.list, more);
+          added = true;
+        }
+      }
+    }
+  };
+
+  const caps: Caps = {
+    group: { notices: Number.POSITIVE_INFINITY, names: 0, content: 0 },
+    list: new Map(),
+  };
+  if (!fits(render(caps).text)) {
+    caps.group.notices = 0;
+    if (!fits(render(caps).text)) {
+      caps.group.notices = Number.POSITIVE_INFINITY;
+      return render(caps).text;
+    }
+    fill(caps, "notices");
+  }
+  fill(caps, "content");
+  fill(caps, "names");
+  return render(caps).text;
 }

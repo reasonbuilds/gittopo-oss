@@ -490,30 +490,23 @@ function withBaseRisk(head, base) {
     }
   };
 }
-function nodesMissingFrom(from, to) {
-  const ids = new Set(to.nodes.map((n) => n.id));
-  return from.nodes.filter((n) => !ids.has(n.id)).map((n) => n.id).sort(compareLex2);
-}
 function matchChangedFiles(ir, changedFilePaths) {
   const normalizedChanged = new Set(changedFilePaths.map((p) => p.replace(/^\/+/, "")));
   return ir.nodes.filter((n) => n.filePath && normalizedChanged.has(n.filePath.replace(/^\/+/, "")) || normalizedChanged.has(n.id)).map((n) => n.id);
 }
-function measureChange(headIr, changedFilePaths, base) {
-  const head = computeBlastRadius(headIr, {
-    changedNodeIds: [...matchChangedFiles(headIr, changedFilePaths), ...base?.addedNodeIds ?? []]
-  });
-  if (!base?.removedNodeIds.length)
+function measureChange(headIr, headChangedNodeIds, base) {
+  const head = computeBlastRadius(headIr, { changedNodeIds: headChangedNodeIds });
+  if (!base)
     return { blastRadius: head };
-  const baseImpact = computeBlastRadius(base.ir, {
-    changedNodeIds: [...matchChangedFiles(base.ir, changedFilePaths), ...base.removedNodeIds]
-  });
+  const baseImpact = computeBlastRadius(base.ir, { changedNodeIds: base.changedNodeIds });
+  if (!baseImpact.changedNodeIds.length)
+    return { blastRadius: head };
   return { blastRadius: withBaseRisk(head, baseImpact), baseImpact };
 }
-function computeChangeImpact(headIr, changedFilePaths, baseIr) {
-  return measureChange(headIr, changedFilePaths, baseIr && {
-    ir: baseIr,
-    addedNodeIds: nodesMissingFrom(headIr, baseIr),
-    removedNodeIds: nodesMissingFrom(baseIr, headIr)
+function computeChangeImpact(headIr, changedFilePaths, base) {
+  return measureChange(headIr, matchChangedFiles(headIr, changedFilePaths), base && {
+    ir: base.ir,
+    changedNodeIds: matchChangedFiles(base.ir, [...changedFilePaths, ...base.removedFilePaths])
   });
 }
 
@@ -11711,7 +11704,7 @@ async function readAncestor(options, base, removed) {
       hideNames: options.redact === true
     });
     return {
-      ancestor: graph,
+      ancestor: { ir: graph, removedFilePaths: removed },
       ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       ...ancestorCoverageNotices.length > 0 ? { ancestorCoverageNotices } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
@@ -12004,7 +11997,7 @@ function computeActionRisk(ir, options) {
   const testFiles = [
     .../* @__PURE__ */ new Set([
       ...current.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : [],
-      ...baseImpact?.testImpact && pr?.ancestor ? testFilePaths(pr.ancestor, baseImpact.testImpact.nodeIds) : []
+      ...baseImpact?.testImpact && pr?.ancestor ? testFilePaths(pr.ancestor.ir, baseImpact.testImpact.nodeIds) : []
     ])
   ].sort();
   const notes = {

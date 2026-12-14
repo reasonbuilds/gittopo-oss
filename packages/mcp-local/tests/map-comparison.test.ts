@@ -85,3 +85,17 @@ it("names the files of a loop before the change from the base map", async () => 
     { before: [["a.ts", "b.ts", "e.ts"]], after: [["a.ts", "b.ts"]], grew: false },
   ]);
 });
+
+it("gives an empty list of changed loops and no former impact without a base map", async () => {
+  const head = await analyze(
+    {
+      "a.ts": "import { b } from './b';\nexport const a = () => b;\n",
+      "b.ts": "import { a } from './a';\nexport const b = () => a;\n",
+    },
+    "2222222",
+  );
+  const answer = getPrArchitectureDiff({ ir: head }, { changed_files: ["b.ts"] });
+  expect(answer.mode).toBe("blast_radius_only");
+  expect(answer.changedCycles).toEqual([]);
+  expect(answer).not.toHaveProperty("formerImpact");
+});

@@ -127,6 +127,45 @@ describe("loops in a comparison of two maps", () => {
     expect(diff.blastRadius.riskLevel).toBe("high");
   });
 
+  it("reports loops that one change joins through a chain as one changed loop, however the files are named", () => {
+    const names = ["a.ts", "b.ts", "p.ts", "q.ts", "x.ts", "y.ts"];
+    const orders = (items: string[]): string[][] =>
+      items.length <= 1
+        ? [items]
+        : items.flatMap((item, i) =>
+            orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]),
+          );
+    const pair = (from: string, to: string): Link[] => [
+      [from, to],
+      [to, from],
+    ];
+    const ring = (one: string, two: string, three: string): Link[] => [
+      [one, two],
+      [two, three],
+      [three, one],
+    ];
+    const namings = orders(names);
+    expect(namings).toHaveLength(720);
+    for (const [a, b, p, q, x, y] of namings as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ][]) {
+      const base = map(names, [...pair(p, q), ...pair(a, b), ...pair(x, y)]);
+      const head = map(names, [...ring(p, q, a), ...ring(b, x, y)], "2222222");
+      const diff = computePrArchitectureDiff(base, head, []);
+      expect(diff.introducedCycles).toEqual([]);
+      expect(diff.resolvedCycles).toEqual([]);
+      expect(diff.changedCycles).toHaveLength(1);
+      expect(diff.changedCycles[0]?.before).toHaveLength(3);
+      expect(diff.changedCycles[0]?.after).toHaveLength(2);
+      expect(diff.changedCycles[0]?.grew).toBe(true);
+    }
+  });
+
   it("reports a loop that splits in two as one changed loop", () => {
     const pairs: Link[] = [
       ["a.ts", "b.ts"],
@@ -234,15 +273,60 @@ describe("removed files in a comparison of two maps", () => {
     expect(impact.baseImpact).toBeUndefined();
   });
 
-  it("gives the same result as the full comparison for the same two maps", () => {
+  it("counts an item that only the head map holds as changed in the full comparison", () => {
     const base = map(["app/x/page.tsx", "lib/c.ts"], [["app/x/page.tsx", "lib/c.ts"]]);
     const head = map(["app/x/page.tsx", "lib/n.ts"], [["app/x/page.tsx", "lib/n.ts"]], "2222222");
     const diff = computePrArchitectureDiff(base, head, ["lib/c.ts", "app/x/page.tsx"]);
-    expect(computeChangeImpact(head, ["lib/c.ts", "app/x/page.tsx"], base)).toEqual({
-      blastRadius: diff.blastRadius,
-      baseImpact: diff.baseImpact,
-    });
     expect(diff.changedNodeIds).toEqual(["app/x/page.tsx", "lib/n.ts"]);
+  });
+
+  it("lists changed, added and removed items once each, in order, and drops a leading slash", () => {
+    const base = map(["lib/y.ts", "lib/b.ts", "lib/x.ts"], []);
+    const head = map(["lib/z.ts", "lib/b.ts", "lib/a.ts"], [], "2222222");
+    const diff = computePrArchitectureDiff(base, head, ["lib/a.ts", "/lib/b.ts"]);
+    expect(diff.addedNodeIds).toEqual(["lib/a.ts", "lib/z.ts"]);
+    expect(diff.removedNodeIds).toEqual(["lib/x.ts", "lib/y.ts"]);
+    expect(diff.changedNodeIds).toEqual(["lib/a.ts", "lib/b.ts", "lib/z.ts"]);
+  });
+
+  it("scores only the files it is given, on both maps", () => {
+    const base = map(
+      ["app/x/page.tsx", "lib/c.ts", "lib/auth/old.ts"],
+      [["app/x/page.tsx", "lib/c.ts"]],
+    );
+    const head = map(
+      ["app/x/page.tsx", "lib/auth/session.ts"],
+      [["app/x/page.tsx", "lib/auth/session.ts"]],
+      "2222222",
+    );
+    const impact = computeChangeImpact(head, ["app/x/page.tsx"], {
+      ir: base,
+      removedFilePaths: ["lib/c.ts"],
+    });
+    expect(impact.blastRadius.changedNodeIds).toEqual(["app/x/page.tsx"]);
+    expect(impact.baseImpact?.changedNodeIds).toEqual(["app/x/page.tsx", "lib/c.ts"]);
+    expect(impact.baseImpact?.impactByNodeId["lib/c.ts"]).toEqual({
+      direction: "changed",
+      hops: 0,
+    });
+    expect(impact.blastRadius.riskLevel).toBe("high");
+    expect(impact.baseImpact?.riskLevel).toBe("medium");
+
+    const unlisted = computeChangeImpact(head, ["lib/c.ts"], { ir: base, removedFilePaths: [] });
+    expect(unlisted.blastRadius.changedNodeIds).toEqual([]);
+    expect(unlisted.baseImpact?.changedNodeIds).toEqual(["lib/c.ts"]);
+    expect(unlisted.blastRadius.riskLevel).toBe("medium");
+  });
+
+  it("leaves the base map out when no file it is given is on the base map", () => {
+    const base = map(["app/x/page.tsx", "lib/c.ts"], [["app/x/page.tsx", "lib/c.ts"]]);
+    const head = map(["app/x/page.tsx"], [], "2222222");
+    const impact = computeChangeImpact(head, ["README.md"], {
+      ir: base,
+      removedFilePaths: ["db/empty.sql"],
+    });
+    expect(impact.blastRadius.changedNodeIds).toEqual([]);
+    expect(impact.baseImpact).toBeUndefined();
   });
 });
 

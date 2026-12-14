@@ -496,41 +496,41 @@ export interface ChangeImpact {
   baseImpact?: BlastRadiusResult;
 }
 
+/**
+ * Scores the head items on the head map and the base items on the base map, because only the base
+ * map holds the files that used a removed item. The base result counts when one of its items is on
+ * the base map, and then the risk level is the higher of the two.
+ */
 function measureChange(
   headIr: GraphIR,
-  changedFilePaths: string[],
-  base?: { ir: GraphIR; addedNodeIds: string[]; removedNodeIds: string[] },
+  headChangedNodeIds: string[],
+  base?: { ir: GraphIR; changedNodeIds: string[] },
 ): ChangeImpact {
-  const head = computeBlastRadius(headIr, {
-    changedNodeIds: [...matchChangedFiles(headIr, changedFilePaths), ...(base?.addedNodeIds ?? [])],
-  });
-  if (!base?.removedNodeIds.length) return { blastRadius: head };
-  const baseImpact = computeBlastRadius(base.ir, {
-    changedNodeIds: [...matchChangedFiles(base.ir, changedFilePaths), ...base.removedNodeIds],
-  });
+  const head = computeBlastRadius(headIr, { changedNodeIds: headChangedNodeIds });
+  if (!base) return { blastRadius: head };
+  const baseImpact = computeBlastRadius(base.ir, { changedNodeIds: base.changedNodeIds });
+  if (!baseImpact.changedNodeIds.length) return { blastRadius: head };
   return { blastRadius: withBaseRisk(head, baseImpact), baseImpact };
 }
 
 /**
- * The impact of the changed files on the head map. Without a base map, a deleted file matches
- * nothing, so it has no impact. With a base map, items of the head map that the base map lacks
- * count as changed. When the change removes items from the base map, the removed items and the
- * changed files as they were before are scored on the base map, because only the base map holds
- * the files that used a removed item. That result is `baseImpact`, and the risk level is the
- * higher of the two.
+ * The impact of the files a change lists. The changed files are scored on the head map. Without a
+ * base map, a deleted file matches nothing, so it has no impact. With a base map, the changed and
+ * the removed files are also scored on it, as they were before the change. That result is
+ * `baseImpact`, and the risk level is the higher of the two. Only the listed files count: a file
+ * that is in one map and not the other for any other reason is not part of the change.
  */
 export function computeChangeImpact(
   headIr: GraphIR,
   changedFilePaths: string[],
-  baseIr?: GraphIR,
+  base?: { ir: GraphIR; removedFilePaths: string[] },
 ): ChangeImpact {
   return measureChange(
     headIr,
-    changedFilePaths,
-    baseIr && {
-      ir: baseIr,
-      addedNodeIds: nodesMissingFrom(headIr, baseIr),
-      removedNodeIds: nodesMissingFrom(baseIr, headIr),
+    matchChangedFiles(headIr, changedFilePaths),
+    base && {
+      ir: base.ir,
+      changedNodeIds: matchChangedFiles(base.ir, [...changedFilePaths, ...base.removedFilePaths]),
     },
   );
 }
@@ -568,11 +568,16 @@ export function computePrArchitectureDiff(
   );
   const newLoop = introducedCycles.length > 0 || changedCycles.some((cycle) => cycle.grew);
 
-  const { blastRadius: impact, baseImpact } = measureChange(headIr, changedFilePaths, {
-    ir: baseIr,
-    addedNodeIds,
-    removedNodeIds,
-  });
+  const { blastRadius: impact, baseImpact } = measureChange(
+    headIr,
+    [...matchChangedFiles(headIr, changedFilePaths), ...addedNodeIds],
+    removedNodeIds.length > 0
+      ? {
+          ir: baseIr,
+          changedNodeIds: [...matchChangedFiles(baseIr, changedFilePaths), ...removedNodeIds],
+        }
+      : undefined,
+  );
 
   const riskLevel: RiskLevel = newLoop ? "high" : impact.riskLevel;
 

@@ -196,7 +196,7 @@ function computeActionRisk(
     ...new Set([
       ...(current.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : []),
       ...(baseImpact?.testImpact && pr?.ancestor
-        ? testFilePaths(pr.ancestor, baseImpact.testImpact.nodeIds)
+        ? testFilePaths(pr.ancestor.ir, baseImpact.testImpact.nodeIds)
         : []),
     ]),
   ].sort();

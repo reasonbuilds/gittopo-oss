@@ -9,8 +9,8 @@ import type { ZeroTrustActionOptions } from "./runner.js";
 export type PullRequestChanges = (
   | {
       files: string[];
-      /** The map of the common ancestor. It is read only when the pull request deletes a file. */
-      ancestor?: GraphIR;
+      /** The map of the common ancestor and the files the pull request deletes. Read only when it deletes a file. */
+      ancestor?: { ir: GraphIR; removedFilePaths: string[] };
       ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
       ancestorCoverageNotices?: string[];
       unmappedRemoved: string[];
@@ -98,7 +98,7 @@ async function readAncestor(options: ZeroTrustActionOptions, base: string, remov
       hideNames: options.redact === true,
     });
     return {
-      ancestor: graph,
+      ancestor: { ir: graph, removedFilePaths: removed },
       ...(ancestorFileLimit
         ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
         : {}),

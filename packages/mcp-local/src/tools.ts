@@ -410,7 +410,7 @@ function summarizeTestImpact(
   return {
     testImpact: {
       count: impact.nodeIds.length,
-      files: impact.nodeIds.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),
+      files: impact.nodeIds.map((id) => formatNodeRef(nodeMap.get(id), id)),
       note: impact.note,
     },
   };

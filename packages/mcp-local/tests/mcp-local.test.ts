@@ -145,13 +145,13 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
-  it("names at most 20 of the test files a change reaches and still gives the full count", async () => {
+  it("lists every test file a change reaches, and the files past the first part can be read with next", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-many-tests-"));
     try {
       await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
       const tests = Array.from(
-        { length: 25 },
-        (_, index) => `pay-${String(index).padStart(2, "0")}.test.ts`,
+        { length: 300 },
+        (_, index) => `pay-${String(index).padStart(3, "0")}-checks-one-payment-total.test.ts`,
       );
       for (const file of tests) {
         await writeFile(
@@ -172,18 +172,63 @@ describe("@gittopo/mcp-local", () => {
         ),
       };
       const ctx = { ir };
+      const calls = [
+        { name: "get_blast_radius", arguments: { targets: ["pay.ts"] } },
+        { name: "get_pr_architecture_diff", arguments: { changed_files: ["pay.ts"] } },
+        {
+          name: "get_pr_architecture_diff",
+          arguments: { changed_files: ["pay.ts"], base_ir: { ...ir, edges: [] } },
+        },
+      ];
       const answers = [
-        getBlastRadius(ctx, { targets: ["pay.ts"] }).testImpact,
-        getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"] }).testImpact,
-        getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"], base_ir: { ...ir, edges: [] } })
-          .testImpact,
+        getBlastRadius(ctx, calls[0].arguments as { targets: string[] }).testImpact,
+        getPrArchitectureDiff(ctx, calls[1].arguments as { changed_files: string[] }).testImpact,
+        getPrArchitectureDiff(ctx, calls[2].arguments as { changed_files: string[] }).testImpact,
       ];
       for (const testImpact of answers) {
-        expect(testImpact?.count).toBe(25);
-        expect(testImpact?.note).toBe("25 test files are touched by this change.");
-        expect(testImpact?.files).toHaveLength(20);
-        expect(new Set(testImpact?.files).size).toBe(20);
-        expect(testImpact?.files.every((file) => tests.includes(file))).toBe(true);
+        expect(testImpact?.count).toBe(300);
+        expect(testImpact?.note).toBe("300 test files are touched by this change.");
+        expect([...(testImpact?.files ?? [])].sort()).toEqual(tests);
+      }
+
+      const server = createLocalMcpServer(ctx);
+      const client = new Client({ name: "test-client", version: "0.1.0" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      try {
+        for (const call of calls) {
+          const send = async (extra: object = {}) => {
+            const result = await client.callTool({
+              name: call.name,
+              arguments: { ...call.arguments, ...extra },
+            });
+            const text = (result.content as Array<{ text: string }>)[0].text;
+            expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+            return JSON.parse(text);
+          };
+          const first = await send();
+          expect(first.testImpact.count).toBe(300);
+          const open = first.shortened.lists.find(
+            (list: { list: string }) => list.list === "/testImpact/files",
+          );
+          expect(open).toMatchObject({ total: 300 });
+          const received: string[] = [...first.testImpact.files];
+          expect(received.length).toBeLessThan(300);
+          let next = open.next;
+          while (next) {
+            const page = await send(next);
+            expect(page).toMatchObject({ list: "/testImpact/files", offset: received.length });
+            expect(page.entries.length).toBeGreaterThan(0);
+            received.push(...page.entries);
+            next = page.shortened?.lists.find(
+              (list: { list: string }) => list.list === "/testImpact/files",
+            )?.next;
+          }
+          expect(received).toEqual(answers[0]?.files);
+          expect(received.slice(20).length).toBeGreaterThan(0);
+        }
+      } finally {
+        await client.close();
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

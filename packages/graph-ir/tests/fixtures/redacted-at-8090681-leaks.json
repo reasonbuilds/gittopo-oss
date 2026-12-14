@@ -1,0 +1,147 @@
+{
+  "schemaVersion": "1.1.0",
+  "repo": {
+    "owner": "acme",
+    "name": "leaks",
+    "commitSha": "8090681"
+  },
+  "generatedAt": "2026-12-14T13:16:14.528Z",
+  "analyzerVersion": "0.1.0",
+  "redacted": true,
+  "stats": {
+    "totalFiles": 4,
+    "totalNodes": 6,
+    "totalEdges": 4,
+    "truncated": false
+  },
+  "domains": [
+    {
+      "id": "domain:ai",
+      "label": "Ai",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:core",
+      "label": "Core",
+      "appId": "app:main",
+      "lane": "ui",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:data",
+      "label": "Data",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:ui",
+      "label": "Ui",
+      "appId": "app:main",
+      "lane": "ui",
+      "nodeCount": 1
+    }
+  ],
+  "nodes": [
+    {
+      "id": "file:redacted/0442ba48e85715e3.ts",
+      "label": "0442ba48e857.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/0442ba48e85715e3.ts",
+      "domainId": "domain:ai",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_7099918bef14"],
+      "loc": 2
+    },
+    {
+      "id": "file:redacted/489df19c981dddcc.tsx",
+      "label": "489df19c981d.tsx",
+      "kind": "route",
+      "lane": "ui",
+      "filePath": "redacted/489df19c981dddcc.tsx",
+      "domainId": "domain:core",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_e8ca3d5a749e"],
+      "loc": 3,
+      "directive": "use_client"
+    },
+    {
+      "id": "file:redacted/50462771be3f74d2.tsx",
+      "label": "50462771be3f.tsx",
+      "kind": "component",
+      "lane": "ui",
+      "filePath": "redacted/50462771be3f74d2.tsx",
+      "domainId": "domain:ui",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_02118e39db82"],
+      "loc": 3,
+      "directive": "use_client"
+    },
+    {
+      "id": "file:redacted/ae80defd6d8c4e9c.ts",
+      "label": "ae80defd6d8c.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/ae80defd6d8c4e9c.ts",
+      "domainId": "domain:data",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_e0bfc20e5306"],
+      "loc": 2
+    },
+    {
+      "id": "sdk:openai",
+      "label": "OpenAI",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "sdk:prisma",
+      "label": "Prisma",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "file:redacted/0442ba48e85715e3.ts->sdk:openai:sdk_call",
+      "source": "file:redacted/0442ba48e85715e3.ts",
+      "target": "sdk:openai",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["OpenAI"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/489df19c981dddcc.tsx->sdk:prisma:sdk_call",
+      "source": "file:redacted/489df19c981dddcc.tsx",
+      "target": "sdk:prisma",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["PrismaClient"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/50462771be3f74d2.tsx->file:redacted/ae80defd6d8c4e9c.ts:import",
+      "source": "file:redacted/50462771be3f74d2.tsx",
+      "target": "file:redacted/ae80defd6d8c4e9c.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_e0bfc20e5306"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/ae80defd6d8c4e9c.ts->sdk:prisma:sdk_call",
+      "source": "file:redacted/ae80defd6d8c4e9c.ts",
+      "target": "sdk:prisma",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["PrismaClient"],
+      "line": 1
+    }
+  ]
+}

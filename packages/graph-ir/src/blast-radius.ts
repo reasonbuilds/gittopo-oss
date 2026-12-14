@@ -42,7 +42,7 @@ const firstWordExceptions = new Set([
   "proxyquire", // A test helper for replacing dependencies.
 ]);
 
-function hasSensitiveName(filePath: string): boolean {
+export function hasSensitiveName(filePath: string): boolean {
   return filePath.split("/").some((part) => {
     if (!sensitivePrefix.test(part)) return false;
     const [firstWord] = part.split(
@@ -123,8 +123,11 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
     }
   }
 
+  const isSensitive = (node: GraphNode) =>
+    (node.filePath !== undefined && hasSensitiveName(node.filePath)) ||
+    (ir.redacted && node.sensitiveName === true);
   const measure = (excluded?: Set<string>) =>
-    measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
+    measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, isSensitive, excluded);
   const result = measure();
   const testImpact = collectTestImpact(nodeMap, result);
   if (testImpact) result.testImpact = testImpact;
@@ -136,7 +139,15 @@ export function computeBlastRadius(ir: GraphIR, options: BlastRadiusOptions): Bl
           typeReverseAdj,
           result,
           options.maxUpstreamHops,
-          () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj),
+          () =>
+            measureImpact(
+              nodeMap,
+              changedNodeIds,
+              { changedNodeIds },
+              forwardAdj,
+              reverseAdj,
+              isSensitive,
+            ),
         )
       : undefined;
   if (buildTimeImpact) result.buildTimeImpact = buildTimeImpact;
@@ -274,6 +285,7 @@ function measureImpact(
   options: BlastRadiusOptions,
   forwardAdj: Map<string, GraphEdge[]>,
   reverseAdj: Map<string, GraphEdge[]>,
+  isSensitive: (node: GraphNode) => boolean,
   excluded?: Set<string>,
 ): BlastRadiusResult {
   const impactByNodeId: Record<string, NodeImpact> = Object.create(null);
@@ -344,7 +356,7 @@ function measureImpact(
       domainSet.add(node.domainId);
     }
 
-    if (!touchesSensitivePath && node.filePath && hasSensitiveName(node.filePath)) {
+    if (!touchesSensitivePath && isSensitive(node)) {
       touchesSensitivePath = true;
     }
 

@@ -3,8 +3,8 @@ import {
   HELPER_MIN_IMPORTERS,
   HELPER_NAME_PATTERNS,
   codeNodeCount,
+  hasHelperName,
   importerCounts,
-  matchesHelperName,
   sharedHelperIds,
 } from "./helper-rule.js";
 import type { GraphIR, GraphNode, NodeKind } from "./schema.js";
@@ -61,7 +61,7 @@ function helperIdsAtThreshold(
   const ids = new Set<string>();
   for (const node of ir.nodes) {
     if (PROTECTED_KINDS.has(node.kind)) continue;
-    if (!matchesHelperName(node.filePath ?? node.label)) continue;
+    if (!hasHelperName(node, ir.redacted)) continue;
     if ((counts.get(node.id) ?? 0) >= threshold) ids.add(node.id);
   }
   return ids;

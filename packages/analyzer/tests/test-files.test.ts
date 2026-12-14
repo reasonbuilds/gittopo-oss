@@ -41,6 +41,9 @@ const notMarked = [
   "lib/pay.testing.ts",
   "lib/spec-helper.ts",
   "lib/pay.ts",
+  "lib/contest.ts",
+  "lib/respec.ts",
+  "lib/pay.tests.ts",
 ];
 
 describe("test files in the map", () => {
@@ -195,6 +198,8 @@ describe("test files in the map", () => {
       "apps/web/src/app/api/checker/test/http/route.ts",
       "templates/website/src/app/(frontend)/next/seed/route.ts",
       "apps/web/pages/api/book/recurring-event.test.ts",
+      "app/stories/tsx/opengraph-image1.tsx",
+      "app/tests/ts/twitter-image3.ts",
     ];
     const testApp = [
       "test/admin/app/api/graphql/route.ts",
@@ -220,7 +225,7 @@ describe("test files in the map", () => {
           .map((node) => (shown.get(node.id) ?? node.id).replace(/^file:/, ""))
           .sort();
 
-      expect(named.nodes.map((node) => node.filePath).filter(Boolean).length).toBe(12);
+      expect(named.nodes.map((node) => node.filePath).filter(Boolean).length).toBe(14);
       expect(marks(named, "testFile")).toEqual([]);
       expect(marks(hidden, "testFile")).toEqual([]);
       expect(marks(hidden, "testMaterial")).toEqual([...testApp].sort());

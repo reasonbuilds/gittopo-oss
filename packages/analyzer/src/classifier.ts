@@ -42,21 +42,20 @@ export interface FileClassification {
   apiRoutePattern?: string;
 }
 
-const TEST_FILE_NAME_RE = /^.+\.(?:test|spec)\.[^/]+$/;
+const TEST_FILE_NAME_RE = /.\.(?:test|spec)\../;
 
 /**
- * A test file is named *.test.* or *.spec.*, or sits in a __tests__ folder, unless Next.js serves
- * it. What Next.js serves is the one rule isServedByNextjs in @gittopo/graph-ir, which the
- * testMaterial mark and the client-to-server check use too: its routing files, route handlers,
- * every file under pages/ (pages/api included) and its metadata files, outside a test app. So a
- * test kept under pages/, such as pages/about.test.js, stays a served route, while a pages folder
- * that itself sits in a __tests__ folder is a test app.
+ * A test file is named *.test.* or *.spec.*, with at least one character before and after the
+ * test part, or sits in a __tests__ folder, unless isServedByNextjs in @gittopo/graph-ir calls
+ * it served. That is the one served rule, which the testMaterial mark and the client-to-server
+ * check use too. It takes every file below a folder named pages, also one that Next.js does not
+ * route, so pages/about.test.js is not marked, while a pages folder that itself sits in a
+ * __tests__ folder holds a test app and its files are marked.
  */
 export function isTestFilePath(filePath: string): boolean {
   const segments = filePath.split("/");
   const fileName = segments[segments.length - 1] ?? "";
-  const inTestsFolder = segments.slice(0, -1).includes("__tests__");
-  if (!TEST_FILE_NAME_RE.test(fileName) && !inTestsFolder) return false;
+  if (!TEST_FILE_NAME_RE.test(fileName) && !segments.includes("__tests__")) return false;
   return !isServedByNextjs(filePath);
 }
 

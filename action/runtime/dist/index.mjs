@@ -5636,12 +5636,11 @@ var DATA_PATH_RE = /(^|\/)(?:db|database|prisma|drizzle)\//i;
 var PRISMA_FILE_RE = /(^|\/)prisma\.(?:t|j)s$/i;
 var SERVICE_PATH_RE = /(^|\/)(?:services?|lib|server|domain|core|api)\//i;
 var COMPONENT_PATH_RE = /(^|\/)components\//i;
-var TEST_FILE_NAME_RE = /^.+\.(?:test|spec)\.[^/]+$/;
+var TEST_FILE_NAME_RE = /.\.(?:test|spec)\../;
 function isTestFilePath(filePath) {
   const segments = filePath.split("/");
   const fileName = segments[segments.length - 1] ?? "";
-  const inTestsFolder = segments.slice(0, -1).includes("__tests__");
-  if (!TEST_FILE_NAME_RE.test(fileName) && !inTestsFolder)
+  if (!TEST_FILE_NAME_RE.test(fileName) && !segments.includes("__tests__"))
     return false;
   return !isServedByNextjs(filePath);
 }
@@ -8928,7 +8927,7 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
         label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
         filePath: redactedPath,
         exportedSymbols: node.exportedSymbols.map(hashSymbol),
-        ...isTestMaterialPath(node.filePath ?? "") ? { testMaterial: true } : {}
+        ...isTestMaterialPath(node.filePath) ? { testMaterial: true } : {}
       };
     }
     nodeIdMap.set(node.id, node.id);

@@ -39,7 +39,7 @@ export function redactGraphIR(
         label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
         filePath: redactedPath,
         exportedSymbols: node.exportedSymbols.map(hashSymbol),
-        ...(isTestMaterialPath(node.filePath ?? "") ? { testMaterial: true } : {}),
+        ...(isTestMaterialPath(node.filePath) ? { testMaterial: true } : {}),
       };
     }
 

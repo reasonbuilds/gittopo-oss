@@ -443,6 +443,7 @@ describe("@gittopo/action", () => {
       return true;
     });
     process.env["INPUT_REDACT-KEY"] = key;
+    process.env.INPUT_REDACT_KEY = key;
     let result: Awaited<ReturnType<typeof runMain>>;
     try {
       result = await runMain({
@@ -460,7 +461,9 @@ describe("@gittopo/action", () => {
     expect(lines[0]).toBe(`::add-mask::${key}`);
     expect(lines.slice(1).join("\n")).not.toContain(key);
     expect(process.env["INPUT_REDACT-KEY"]).toBeUndefined();
+    expect(process.env.INPUT_REDACT_KEY).toBeUndefined();
     expect(result.redacted).toBe(true);
+    expect(result.warnings).not.toContain(REDACT_WITHOUT_KEY);
     const written = [JSON.stringify(result), await readFile(outFile, "utf8")];
     written.push(await readFile(summary, "utf8"), await readFile(outputs, "utf8"));
     expect(written.join("\n")).not.toContain(key);

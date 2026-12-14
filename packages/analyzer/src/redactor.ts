@@ -57,7 +57,7 @@ export function redactGraphIR(
   key?: string,
   nodeIdMap = new Map<string, string>(),
 ): GraphIR {
-  const secret = key && key.length > 0 ? key : randomBytes(RANDOM_KEY_BYTES).toString("hex");
+  const secret = key || randomBytes(RANDOM_KEY_BYTES).toString("hex");
   const hash = (kind: string, value: string) =>
     createHmac("sha256", secret)
       .update(`${kind}\0${value}`)
@@ -84,7 +84,7 @@ export function redactGraphIR(
 
   const nodes: GraphNode[] = ir.nodes.map((node) => {
     const { summary: _omitSummary, ...rest } = node;
-    const id = nodeIdMap.get(node.id) ?? hiddenId(node.id);
+    const id = hiddenId(node.id);
     return {
       ...rest,
       id,
@@ -99,8 +99,8 @@ export function redactGraphIR(
 
   const edgeBuckets = new Map<string, GraphEdge>();
   for (const edge of ir.edges) {
-    const newSource = nodeIdMap.get(edge.source) ?? hiddenId(edge.source);
-    const newTarget = nodeIdMap.get(edge.target) ?? hiddenId(edge.target);
+    const newSource = nodeIdMap.get(edge.source) ?? edge.source;
+    const newTarget = nodeIdMap.get(edge.target) ?? edge.target;
     const newId = `${newSource}->${newTarget}:${edge.kind}`;
     const newSymbols = edge.symbols.map(hashSymbol);
     const provesServerCode =
@@ -113,7 +113,6 @@ export function redactGraphIR(
       if (edge.line !== undefined && (existing.line === undefined || edge.line < existing.line)) {
         existing.line = edge.line;
       }
-      if (provesServerCode) existing.serverClientUse = true;
     } else {
       edgeBuckets.set(newId, {
         ...edge,

@@ -9052,7 +9052,7 @@ function nodeMarks(node) {
   };
 }
 function redactGraphIR(ir, key, nodeIdMap = /* @__PURE__ */ new Map()) {
-  const secret = key && key.length > 0 ? key : randomBytes(RANDOM_KEY_BYTES).toString("hex");
+  const secret = key || randomBytes(RANDOM_KEY_BYTES).toString("hex");
   const hash = (kind, value) => createHmac("sha256", secret).update(`${kind}\0${value}`).digest("hex").slice(0, HASH_HEX_DIGITS);
   const hashSymbol = (symbol) => LOAD_SYMBOLS.has(symbol) ? symbol : symbol.split(".").map((part) => `sym_${hash("symbol", part)}`).join(".");
   const hiddenPath = (filePath) => `redacted/${hash("path", filePath)}${path3.extname(filePath)}`;
@@ -9067,7 +9067,7 @@ function redactGraphIR(ir, key, nodeIdMap = /* @__PURE__ */ new Map()) {
     nodeIdMap.set(node.id, hiddenId(node.id));
   const nodes = ir.nodes.map((node) => {
     const { summary: _omitSummary, ...rest } = node;
-    const id = nodeIdMap.get(node.id) ?? hiddenId(node.id);
+    const id = hiddenId(node.id);
     return {
       ...rest,
       id,
@@ -9081,8 +9081,8 @@ function redactGraphIR(ir, key, nodeIdMap = /* @__PURE__ */ new Map()) {
   });
   const edgeBuckets = /* @__PURE__ */ new Map();
   for (const edge of ir.edges) {
-    const newSource = nodeIdMap.get(edge.source) ?? hiddenId(edge.source);
-    const newTarget = nodeIdMap.get(edge.target) ?? hiddenId(edge.target);
+    const newSource = nodeIdMap.get(edge.source) ?? edge.source;
+    const newTarget = nodeIdMap.get(edge.target) ?? edge.target;
     const newId = `${newSource}->${newTarget}:${edge.kind}`;
     const newSymbols = edge.symbols.map(hashSymbol);
     const provesServerCode = edge.kind === "sdk_call" && isServerClientUse(edge.target, edge.symbols);
@@ -9093,8 +9093,6 @@ function redactGraphIR(ir, key, nodeIdMap = /* @__PURE__ */ new Map()) {
       if (edge.line !== void 0 && (existing.line === void 0 || edge.line < existing.line)) {
         existing.line = edge.line;
       }
-      if (provesServerCode)
-        existing.serverClientUse = true;
     } else {
       edgeBuckets.set(newId, {
         ...edge,

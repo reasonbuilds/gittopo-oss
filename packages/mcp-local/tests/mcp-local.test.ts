@@ -217,9 +217,14 @@ describe("@gittopo/mcp-local", () => {
           let next = open.next;
           while (next) {
             const page = await send(next);
-            expect(page).toMatchObject({ list: "/testImpact/files", offset: received.length });
+            expect(page).toMatchObject({
+              list: "/testImpact/files",
+              offset: received.length,
+              total: 300,
+            });
             expect(page.entries.length).toBeGreaterThan(0);
             received.push(...page.entries);
+            expect(received.length).toBeLessThanOrEqual(300);
             next = page.shortened?.lists.find(
               (list: { list: string }) => list.list === "/testImpact/files",
             )?.next;
@@ -1308,6 +1313,7 @@ describe("@gittopo/mcp-local", () => {
       const page = sentOf(answer, next);
       expect(page).toMatchObject({ areaTotals: { ownFiles: 30, outsideItems: 0 }, total: 30 });
       files.push(...page.entries);
+      expect(files.length).toBeLessThanOrEqual(30);
       next = page.shortened?.lists.find((l: { list: string }) => l.list === "/domainNodes")?.next;
     }
     expect(files).toEqual(answer.domainNodes);
@@ -1449,7 +1455,9 @@ describe("@gittopo/mcp-local", () => {
       while (next) {
         expect(next.offset).toBe(received.length);
         const page = sentOf(answer, next);
+        expect(page.total).toBe(notices.length);
         received.push(...page.entries);
+        expect(received.length).toBeLessThanOrEqual(notices.length);
         next = page.shortened?.lists.find(
           (l: { list: string }) => l.list === "/coverageNotices",
         )?.next;
@@ -1489,9 +1497,11 @@ describe("@gittopo/mcp-local", () => {
       while (next) {
         expect(next.offset).toBe(received.length);
         const page = sentOf(answer, next);
+        expect(page.total).toBe(names.length);
         expect(page.coverageNotices).toEqual(answer.coverageNotices);
         expect(page).not.toHaveProperty("namesNotRead");
         received.push(...page.entries);
+        expect(received.length).toBeLessThanOrEqual(names.length);
         next = page.shortened?.lists.find(
           (l: { list: string }) => l.list === "/namesNotRead/ignoredFolders",
         )?.next;
@@ -1684,8 +1694,10 @@ describe("@gittopo/mcp-local", () => {
       while (next) {
         expect(next.offset).toBe(files.length);
         const page = sentOf(answer, next);
+        expect(page.total).toBe(answer.domainNodes?.length);
         expect(bytesOf(JSON.stringify(page))).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
         files.push(...page.entries);
+        expect(files.length).toBeLessThanOrEqual(answer.domainNodes?.length ?? 0);
         next = page.shortened?.lists.find((l: { list: string }) => l.list === "/domainNodes")?.next;
       }
       expect(files).toEqual(answer.domainNodes);
@@ -1916,9 +1928,11 @@ describe("@gittopo/mcp-local", () => {
       const received = [...sent[key]];
       let next = { list: `/${key}`, offset: shown };
       for (;;) {
+        expect(next.offset).toBe(received.length);
         const page = JSON.parse(serializeCompactToolOutput(answer, next));
         expect(page).toMatchObject({ list: `/${key}`, offset: next.offset, total });
         received.push(...page.entries);
+        expect(received.length).toBeLessThanOrEqual(total);
         const more = page.shortened?.lists.find((l: { list: string }) => l.list === `/${key}`);
         if (!more) break;
         next = more.next;

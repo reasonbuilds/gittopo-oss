@@ -587,7 +587,6 @@ function nodesHolding(index: NodeIndex, lower: string): number[] {
   const { codes, owner, order } = index.text;
   const compare = (start: number) => {
     for (let k = 0; k < lower.length; k += 1) {
-      if (start + k >= codes.length) return -1;
       const difference = (codes[start + k] as number) - lower.charCodeAt(k);
       if (difference !== 0) return difference;
     }
@@ -1671,8 +1670,8 @@ export function serializeCompactToolOutput(
    * step. `rest` picks the records that a count large enough to send them whole removes. A list
    * sent whole has no record, so it can be shorter than a part of it: when a count does not
    * fit, the whole of those lists is tried as well, unless the text without their records plus
-   * the least that the entries left out add (one character each, and a comma between two) is
-   * already too long.
+   * the least that the entries left out add is already too long. A count tried shows at least
+   * one entry of each such list, so each entry left out adds at least one character and a comma.
    */
   const largest = (
     low: number,
@@ -1701,7 +1700,7 @@ export function serializeCompactToolOutput(
         tried.body,
         tried.shortened.filter((list) => !rest(list)),
       );
-      const least = left.reduce((sum, list) => sum + 2 * (list.total - list.next.offset) - 1, 0);
+      const least = left.reduce((sum, list) => sum + 2 * (list.total - list.next.offset), 0);
       if (utf8Length(without) + least <= maxBytes) {
         triedWhole = true;
         const all = render(at(Number.POSITIVE_INFINITY));

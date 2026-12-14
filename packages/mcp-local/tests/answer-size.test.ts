@@ -11,7 +11,7 @@ import {
 } from "@gittopo/graph-ir";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   type ListPage,
   MAX_TOOL_OUTPUT_BYTES,
@@ -895,6 +895,41 @@ describe("answers within the output budget", () => {
     }
   });
 
+  it("finds how many entries fit in a number of tries that grows with the doubling of the count, stops at a list sent whole, and builds a whole list only when it can fit", () => {
+    const names = Array.from({ length: 100_000 }, (_, i) => `n${i}`);
+    const tries = (answer: object, max: number) => {
+      const stringify = vi.spyOn(JSON, "stringify");
+      try {
+        serializeCompactToolOutput(answer, {}, max);
+        return stringify.mock.calls.length;
+      } finally {
+        stringify.mockRestore();
+      }
+    };
+    const small = tries({ names }, 1_000);
+    expect(tries({ names }, 100_000)).toBeLessThan(2 * small);
+    const namesAlone = tries({ namesNotRead: { ignoredFolders: names } }, MAX_TOOL_OUTPUT_BYTES);
+    const withShortList = tries(
+      { a: names.slice(0, 60), namesNotRead: { ignoredFolders: names } },
+      MAX_TOOL_OUTPUT_BYTES,
+    );
+    expect(withShortList).toBeLessThan(2 * namesAlone);
+
+    const built: number[] = [];
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      serializeCompactToolOutput({ a: names.slice(0, 60), names }, {}, MAX_TOOL_OUTPUT_BYTES);
+      for (const result of stringify.mock.results) built.push(bytesOf(String(result.value)));
+    } finally {
+      stringify.mockRestore();
+    }
+    const longestEntry = Math.max(...names.map((name) => bytesOf(JSON.stringify(name)) + 1));
+    expect(built[0]).toBeGreaterThan(50 * MAX_TOOL_OUTPUT_BYTES);
+    expect(Math.max(...built.slice(1))).toBeLessThanOrEqual(
+      MAX_TOOL_OUTPUT_BYTES * (1 + longestEntry / 2),
+    );
+  });
+
   it("fills the room so that no shortened list can take its next entry", () => {
     const words = (word: string, count: number) =>
       Array.from({ length: count }, (_, i) => `${word}${"x".repeat(i % 7)}${i}`);
@@ -920,6 +955,14 @@ describe("answers within the output budget", () => {
         steps: Object.fromEntries(words("step", 200).map((w, i) => [String(i + 1), w])),
         short: ["x", "y"],
       },
+      { groups: words("g", 20).map((id, i) => ({ id, files: words("f", 5 + 3 * i) })) },
+      {
+        a: words("a", 16),
+        b: words("b", 62),
+        c: words("c", 32),
+        hops: { "0": ["x"], "1": words("h", 17), "2": words("k", 53) },
+      },
+      { a: Array.from({ length: 300 }, () => 7), namesNotRead: { ignoredFolders: ["dist"] } },
     ];
     let checked = 0;
     for (const answer of answers) {
@@ -980,6 +1023,11 @@ describe("answers within the output budget", () => {
     const exact = { ...base, pad: "p".repeat(pad) };
     expect(bytesOf(JSON.stringify(exact))).toBe(MAX_TOOL_OUTPUT_BYTES);
     expect(serializeCompactToolOutput(exact)).toBe(JSON.stringify(exact));
+    const long = { a: Array.from({ length: 60 }, () => "x"), pad: "" };
+    const longPad = MAX_TOOL_OUTPUT_BYTES - bytesOf(JSON.stringify(long));
+    const longExact = { ...long, pad: "p".repeat(longPad) };
+    expect(bytesOf(JSON.stringify(longExact))).toBe(MAX_TOOL_OUTPUT_BYTES);
+    expect(serializeCompactToolOutput(longExact)).toBe(JSON.stringify(longExact));
   });
 
   it("computes an answer once for all its pages, and again for another question", async () => {

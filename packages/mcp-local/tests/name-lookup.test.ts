@@ -68,7 +68,7 @@ describe("looking up a node by name", () => {
 
   it("finds nothing for a name that no node holds, also on a second map", () => {
     expect(ids("nope/1.ts")).toEqual([]);
-    expect(ids("billing\u0000utils")).toEqual([]);
+    expect(ids("ts\u0000billing")).toEqual([]);
     expect(ids("   ")).toEqual([]);
     const other = {
       nodes: [node("file:nope/1.ts", "1.ts", "file", "nope/1.ts")],
@@ -83,6 +83,16 @@ describe("looking up a node by name", () => {
     expect(resolveNodeCandidates(growing, "zebra")).toEqual([]);
     nodes.push(node("file:zebra.ts", "zebra.ts", "file", "zebra.ts"));
     expect(resolveNodeCandidates(growing, "zebra").map((n) => n.id)).toEqual(["file:zebra.ts"]);
+  });
+
+  it("keeps the map's order for nodes that tie, however they were found", () => {
+    const twins = {
+      nodes: [node("twin", "other", "file", "x/dup.ts"), node("twin", "dup", "file", "y/z.ts")],
+    } as unknown as GraphIR;
+    expect(resolveNodeCandidates(twins, "dup").map((n) => n.filePath)).toEqual([
+      "x/dup.ts",
+      "y/z.ts",
+    ]);
   });
 
   it("matches every node for a name that is only slashes", () => {

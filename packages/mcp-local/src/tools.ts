@@ -531,7 +531,7 @@ function nodeIndexOf(ir: GraphIR): NodeIndex {
   const add = (map: Map<string, number[]>, key: string, index: number) => {
     const list = map.get(key);
     if (list === undefined) map.set(key, [index]);
-    else if (list[list.length - 1] !== index) list.push(index);
+    else list.push(index);
   };
   const index: NodeIndex = {
     nodes: ir.nodes,
@@ -668,12 +668,11 @@ export function resolveNodeCandidates(ir: GraphIR, rawQuery: string): GraphNode[
   if (labelMatches.length > 0) return nodesAt(labelMatches).sort(byKindThenId);
 
   // Tier 5: Path segment or substring match (e.g. "checkout" -> app/checkout/page.tsx)
-  const holding =
-    lower.length > 0 && !lower.includes(TEXT_SEPARATOR)
-      ? nodesHolding(index, lower)
-      : ir.nodes.flatMap((n, i) =>
-          n.id.toLowerCase().includes(lower) || n.label.toLowerCase().includes(lower) ? [i] : [],
-        );
+  const holding = !lower.includes(TEXT_SEPARATOR)
+    ? nodesHolding(index, lower)
+    : ir.nodes.flatMap((n, i) =>
+        n.id.toLowerCase().includes(lower) || n.label.toLowerCase().includes(lower) ? [i] : [],
+      );
   return nodesAt(unionOf(holding, index.bySegment.get(lower))).sort(byKindThenId);
 }
 
@@ -1497,7 +1496,6 @@ function isNumberedMap(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
     value !== null &&
-    !Array.isArray(value) &&
     Object.keys(value).every((key) => /^\d+$/.test(key))
   );
 }
@@ -1509,8 +1507,7 @@ function isNumberedMap(value: unknown): value is Record<string, unknown> {
  */
 type ListGroup = "notices" | "names" | "content";
 
-function groupOf(key: string, isEntries: boolean): ListGroup {
-  if (isEntries) return "content";
+function groupOf(key: string): ListGroup {
   if ((FILE_LIMIT_KEYS as readonly string[]).includes(key)) return "notices";
   return key === "namesNotRead" ? "names" : "content";
 }
@@ -1651,7 +1648,7 @@ export function serializeCompactToolOutput(
       Math.max(list === page.list ? 1 : 0, caps.list.get(list) ?? 0, caps.group[group]);
     const body = Object.entries(source).map(([key, value]) => {
       const isEntries = page.list !== undefined && key === "entries";
-      const group = groupOf(key, isEntries);
+      const group = groupOf(key);
       return [
         key,
         shortenLists(

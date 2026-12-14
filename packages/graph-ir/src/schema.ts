@@ -381,6 +381,10 @@ export type ZoomLevel = "L0" | "L1" | "L2" | "L3";
 
 export interface ZoomQuery {
   level: ZoomLevel;
+  /**
+   * The area an area view (L2) shows. Without it the view shows the first area the map
+   * lists, or the area with no folder (`domain:core`) on a map that lists none.
+   */
   focusDomainId?: string;
   focusNodeIds?: string[];
   blastRadius?: BlastRadiusResult;
@@ -418,4 +422,16 @@ export interface ProjectedGraph {
   edges: ProjectedEdge[];
   utilityDock: GraphNode[];
   hiddenNodeCount: number;
+  /** In an area view (L2), how many of the hidden boxes are outside items. */
+  hiddenGhostCount?: number;
+  /**
+   * Set when the view has nothing to show for its input, and the view then has no
+   * boxes and no links: an area view (L2) whose area, given or by default, no area of
+   * the map has, and a file view (L3) of focusNodeIds that has no file or none the map
+   * has. A file view drawn from a change impact (blastRadius) shows the impact's files
+   * that the map has; when it has none, the view has no boxes and no notFound.
+   * Up to its box budget, a file view shows every file it was asked for or that the
+   * change impact names, shared helpers too, whatever includeUtilities says.
+   */
+  notFound?: string;
 }

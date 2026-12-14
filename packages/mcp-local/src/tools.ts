@@ -56,6 +56,9 @@ const FILE_LIMIT_KEYS = [
   "baseCoverageNotices",
 ] as const;
 
+/** Fields a cut answer keeps whole ahead of its preview, in this order. */
+const KEPT_WHEN_CUT = ["areaTotals", ...FILE_LIMIT_KEYS] as const;
+
 export const GetArchitectureOverviewInputSchema = z.object({
   zoom_level: z.enum(["L0", "L1"]).optional(),
   domain: z
@@ -111,6 +114,7 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
   areaNames?: string[];
   zoomLevel: "L0" | "L1" | "L2";
   focusDomain?: string;
+  areaTotals?: AreaTotals;
   stats: GraphIR["stats"];
   domains: Array<{ id: string; label: string; lane: ArchLane; nodeCount: number }>;
   dbTables: Array<{ id: string; label: string }>;
@@ -133,6 +137,20 @@ export interface ArchitectureOverviewResult extends FileLimitFields {
   utilityCount: number;
   hiddenNodeCount: number;
   canvasUrl?: string;
+}
+
+/**
+ * Totals of one area, not counts of one answer: they stay true however the answer is cut.
+ * Shared helpers are counted in neither total.
+ */
+export interface AreaTotals {
+  /** How many files the area has. */
+  ownFiles: number;
+  /**
+   * How many items outside the area link to its files or are linked from them;
+   * domainNodes marks them isGhost.
+   */
+  outsideItems: number;
 }
 
 export interface BlastRadiusHopEntry {
@@ -638,22 +656,33 @@ export function getArchitectureOverview(
     ? `?zoom=L2&domain=${encodeURIComponent(focusDomainId)}`
     : `?zoom=${requestedZoom}`;
 
-  return noteShownPartOfList({
-    ...fileLimitFields(ctx),
-    repo,
-    ...choice,
-    zoomLevel: focusDomainId ? "L2" : requestedZoom,
-    ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
-    stats: ctx.ir.stats,
-    domains,
-    dbTables,
-    externalSdks,
-    ...(domainNodes !== undefined ? { domainNodes } : {}),
-    topSuperEdges,
-    utilityCount: projected.utilityDock.length,
-    hiddenNodeCount: projected.hiddenNodeCount,
-    ...mapLinks(ctx, canvasPath),
-  });
+  const build = (totals?: AreaTotals): ArchitectureOverviewResult =>
+    noteShownPartOfList({
+      ...(totals !== undefined ? { areaTotals: totals } : {}),
+      ...fileLimitFields(ctx),
+      repo,
+      ...choice,
+      zoomLevel: focusDomainId ? "L2" : requestedZoom,
+      ...(focusDomainId !== undefined ? { focusDomain: focusDomainId } : {}),
+      stats: ctx.ir.stats,
+      domains,
+      dbTables,
+      externalSdks,
+      ...(domainNodes !== undefined ? { domainNodes } : {}),
+      topSuperEdges,
+      utilityCount: projected.utilityDock.length,
+      hiddenNodeCount: projected.hiddenNodeCount,
+      ...mapLinks(ctx, canvasPath),
+    });
+
+  const answer = build();
+  if (!domainNodes) return answer;
+  const ownFiles = projected.nodes[0]?.memberCount ?? 0;
+  const outsideItems =
+    projected.nodes.filter((n) => n.isGhost).length + (projected.hiddenGhostCount ?? 0);
+  const listsAll = domainNodes.length === ownFiles + outsideItems;
+  if (listsAll && JSON.stringify(answer).length <= MAX_TOOL_OUTPUT_CHARS) return answer;
+  return build({ ownFiles, outsideItems });
 }
 
 /** How many entries of a list in the answer stay whole when the answer is cut to its preview. */
@@ -1233,12 +1262,12 @@ export function serializeCompactToolOutput(
     return serialized;
   }
 
-  const notices: Record<string, unknown> = {};
+  const kept: Record<string, unknown> = {};
   if (typeof payload === "object" && payload !== null) {
-    for (const key of FILE_LIMIT_KEYS) {
+    for (const key of KEPT_WHEN_CUT) {
       const value = (payload as Record<string, unknown>)[key];
       if (value !== undefined) {
-        notices[key] = value;
+        kept[key] = value;
       }
     }
   }
@@ -1247,14 +1276,14 @@ export function serializeCompactToolOutput(
     JSON.stringify({
       truncated: true,
       maxChars,
-      ...notices,
+      ...kept,
       preview: serialized.slice(0, previewLen),
     });
 
   const suffix = ',"truncated":true}';
   let previewLen = Math.max(0, maxChars - suffix.length - 64);
   let output = build(previewLen);
-  if (Object.keys(notices).length === 0) return output;
+  if (Object.keys(kept).length === 0) return output;
   while (output.length > maxChars && previewLen > 0) {
     previewLen = Math.max(0, previewLen - (output.length - maxChars));
     output = build(previewLen);

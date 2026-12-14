@@ -2759,6 +2759,28 @@ describe("the words of the client-to-server check", () => {
     }
   });
 
+  it("names no import form for a link to an API route on a map with hidden names", () => {
+    const route = codeNode("app/api/x/route.ts", { kind: "api_route", lane: "api" });
+    const rest = "directly instead of calling it over HTTP or a Server Action.";
+    for (const [symbols, how] of [
+      [["*"], "loads API route app/api/x/route.ts"],
+      [["import()"], "loads API route app/api/x/route.ts with a dynamic import()"],
+      [["GET"], "imports API route app/api/x/route.ts"],
+    ] as const) {
+      const named = graphWith(
+        [clientNode, route],
+        [edge(client, route.id, "import", [...symbols])],
+      );
+      const hidden: GraphIR = { ...named, redacted: true };
+      expect(scoreRepoHealth(named).issues[0]?.summary).toBe(
+        `"use client" file components/panel.tsx ${how} ${rest}`,
+      );
+      expect(scoreRepoHealth(hidden).issues[0]?.summary).toBe(
+        `"use client" file components/panel.tsx imports API route app/api/x/route.ts ${rest}`,
+      );
+    }
+  });
+
   it("lists a server client's names in the summary of a map with readable names only", () => {
     const named = graphWith(
       [

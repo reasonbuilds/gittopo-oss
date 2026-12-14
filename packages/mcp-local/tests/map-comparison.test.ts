@@ -58,3 +58,28 @@ it("lists a loop that grew once and the former users of a deleted file", async (
   });
   expect(answer.riskLevel).toBe("high");
 });
+
+it("names the files of a loop before the change from the base map", async () => {
+  const base = await analyze(
+    {
+      "a.ts": "import { b } from './b';\nexport const a = () => b;\n",
+      "b.ts": "import { e } from './e';\nexport const b = () => e;\n",
+      "e.ts": "import { a } from './a';\nexport const e = () => a;\n",
+    },
+    "1111111",
+  );
+  const head = await analyze(
+    {
+      "a.ts": "import { b } from './b';\nexport const a = () => b;\n",
+      "b.ts": "import { a } from './a';\nexport const b = () => a;\n",
+    },
+    "2222222",
+  );
+  const answer = getPrArchitectureDiff(
+    { ir: head },
+    { changed_files: ["b.ts", "e.ts"], base_ir: base },
+  );
+  expect(answer.changedCycles).toEqual([
+    { before: [["a.ts", "b.ts", "e.ts"]], after: [["a.ts", "b.ts"]], grew: false },
+  ]);
+});

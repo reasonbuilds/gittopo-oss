@@ -432,7 +432,7 @@ function compareCycles(baseCycles: string[][], headCycles: string[][]) {
     const group = groups.get(root(first)) ?? { before: [], after: [], grew: false };
     group.after.push(cycle);
     const loop = baseLoopOf.get(cycle[0] as string);
-    group.grew ||= loop === undefined || cycle.some((id) => baseLoopOf.get(id) !== loop);
+    group.grew ||= cycle.some((id) => baseLoopOf.get(id) !== loop);
     groups.set(root(first), group);
   });
   const resolvedCycles: string[][] = [];
@@ -442,10 +442,7 @@ function compareCycles(baseCycles: string[][], headCycles: string[][]) {
     else resolvedCycles.push(cycle);
   });
   const changedCycles = [...groups.values()].filter(
-    ({ before, after }) =>
-      before.length !== 1 ||
-      after.length !== 1 ||
-      cycleKey(before[0] as string[]) !== cycleKey(after[0] as string[]),
+    ({ before, after }) => cycleKey(before[0] as string[]) !== cycleKey(after[0] as string[]),
   );
   return { introducedCycles, resolvedCycles, changedCycles };
 }

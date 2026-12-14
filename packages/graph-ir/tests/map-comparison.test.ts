@@ -277,6 +277,26 @@ describe("likely database queries in the impact of a removed file", () => {
     });
   });
 
+  it("says the risk does not depend on a likely query when a loop grew", () => {
+    const loop: Link[] = [
+      ["a.ts", "b.ts"],
+      ["b.ts", "a.ts"],
+    ];
+    const base = map(["a.ts", "b.ts", "orders"], loop);
+    const head = map(
+      ["a.ts", "b.ts", "d.ts", "orders"],
+      [...loop, ["b.ts", "d.ts"], ["d.ts", "a.ts"], ["d.ts", "orders", "db_query", "likely"]],
+      "2222222",
+    );
+    const diff = computePrArchitectureDiff(base, head, ["b.ts", "d.ts"]);
+    expect(diff.introducedCycles).toEqual([]);
+    expect(diff.blastRadius.riskLevel).toBe("high");
+    expect(diff.blastRadius.tableQueryEvidence).toMatchObject({
+      riskDependsOnLikelyQueries: false,
+      riskNote: describeQueryRisk("high", false),
+    });
+  });
+
   it("says the risk does not depend on a likely query when the base map reaches it without one", () => {
     const base = map(
       ["lib/gone.ts", "lib/read.ts", "orders"],

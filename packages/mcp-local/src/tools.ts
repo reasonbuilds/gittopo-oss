@@ -1354,15 +1354,8 @@ function listAt(answer: object, pointer: string): unknown[] {
   if (!pointer.startsWith("/")) throw missing;
   let value: unknown = answer;
   for (const part of pointer.slice(1).split("/")) {
-    const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
-    if (Array.isArray(value)) {
-      if (!/^(?:0|[1-9]\d*)$/.test(key) || Number(key) >= value.length) throw missing;
-      value = value[Number(key)];
-    } else if (typeof value === "object" && value !== null && Object.hasOwn(value, key)) {
-      value = (value as Record<string, unknown>)[key];
-    } else {
-      throw missing;
-    }
+    if (typeof value !== "object" || value === null) throw missing;
+    value = (value as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")];
   }
   if (!Array.isArray(value)) throw missing;
   return value;

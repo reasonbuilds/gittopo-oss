@@ -63,7 +63,9 @@ async function receiveWhole(send: (page?: Page) => Promise<string>) {
       expect(entries.length).toBeGreaterThan(0);
       list.push(...entries);
       const lists = page.shortened?.lists ?? [];
-      next = lists.find((l) => l.list === open.list)?.next;
+      const rest = lists.find((l) => l.list === open.list);
+      if (rest) expect(rest).toMatchObject({ total: open.total, shown: entries.length });
+      next = rest?.next;
       queue.push(...lists.filter((l) => l.list !== open.list));
     }
     expect(list).toHaveLength(open.total);
@@ -237,14 +239,55 @@ describe("answers within the output budget", () => {
     });
   });
 
+  it("keeps as many entries as fit, also when the answer then holds exactly the budget", () => {
+    const name = "abcdefghij";
+    const answer = { repo: { owner: "acme" }, names: Array.from({ length: 200 }, () => name) };
+    const sent = serializeCompactToolOutput(answer, {}, 800);
+    const shown = JSON.parse(sent).names.length;
+    expect(shown).toBeGreaterThan(0);
+    expect(bytesOf(sent) + bytesOf(JSON.stringify(name)) + 1).toBeGreaterThan(800);
+    expect(serializeCompactToolOutput(answer, {}, bytesOf(sent))).toBe(sent);
+  });
+
+  it("gives back every list of a shortened answer, lists inside the entries of a page too", async () => {
+    const answer = {
+      repo: { owner: "acme", name: "x", commitSha: "0" },
+      groups: Array.from({ length: 30 }, (_, g) => ({
+        id: `group ${g}`,
+        files: Array.from({ length: 40 + g }, (_, i) => `g${g}/file ${i}.ts`),
+      })),
+      names: Array.from({ length: 500 }, (_, i) => `name${i}`),
+    };
+    const { whole, texts } = await receiveWhole(async (page) =>
+      serializeCompactToolOutput(answer, page, 1500),
+    );
+    expect(texts.length).toBeGreaterThan(30);
+    for (const text of texts) expect(bytesOf(text)).toBeLessThanOrEqual(1500);
+    expect(whole).toEqual(answer);
+  });
+
   it("sends an answer with no list to shorten as it is, also past the budget", () => {
     const answer = { repo: { owner: "acme" }, text: "x".repeat(2 * MAX_TOOL_OUTPUT_BYTES) };
     expect(serializeCompactToolOutput(answer)).toBe(JSON.stringify(answer));
   });
 
   it("refuses a list that the answer does not have, and an offset without a list", async () => {
-    const answer = { items: [1, 2, 3], one: { value: 1 } };
-    for (const list of ["", "/missing", "items", "/one", "/one/value", "/items/7", "/items/01"]) {
+    const answer = { items: [1, 2, 3], one: { value: 1 }, rows: [[1], [2]] };
+    const lists = [
+      "",
+      "/missing",
+      "items",
+      "?items",
+      "/one",
+      "/one/value",
+      "/items/7",
+      "/items/01",
+      "/missing/items",
+      "/rows/01",
+      "/rows/2",
+      "/rows/length",
+    ];
+    for (const list of lists) {
       expect(() => serializeCompactToolOutput(answer, { list }), list).toThrow(
         `This answer has no list at "${list}"`,
       );
@@ -364,6 +407,15 @@ describe("answers within the output budget", () => {
       });
       link(file(`types/t${i}.ts`, "domain:types"), core, { typeOnly: true });
     }
+    for (let i = 25; i < 35; i += 1) {
+      nodes.push({
+        id: `table:t${i}`,
+        label: `t${i}`,
+        kind: "db_table",
+        lane: "data",
+        exportedSymbols: [],
+      });
+    }
     for (let i = 0; i < 35; i += 1) {
       nodes.push({
         id: `sdk:x${i}`,
@@ -405,7 +457,7 @@ describe("answers within the output budget", () => {
     const overview = getArchitectureOverview(ctx);
     expect(overview.domains).toHaveLength(ir.domains.length);
     expect(overview.domains.length).toBeGreaterThan(30);
-    expect(overview.dbTables).toHaveLength(25);
+    expect(overview.dbTables).toHaveLength(35);
     expect(overview.externalSdks).toHaveLength(35);
     const superEdges = projectSemanticZoom(ir, { level: "L1" }).edges.length;
     expect(superEdges).toBeGreaterThan(25);
@@ -460,7 +512,9 @@ describe("answers within the output budget", () => {
     expect(full.newCrossDomainEdges.length).toBeGreaterThan(20);
     expect(full.newCrossDomainEdges.every((edge) => edge.symbols.length === 12)).toBe(true);
     expect(full.impactedSurfaces.routes).toHaveLength(25);
+    expect(full.impactedSurfaces.apiRoutes).toHaveLength(25);
     expect(full.impactedSurfaces.externals).toHaveLength(35);
+    expect(full.impactedSurfaces.crossedDomains.length).toBeGreaterThan(20);
 
     const health = checkBoundaryHealth(ctx);
     expect(health.cycleCount).toBe(20);

@@ -1,0 +1,721 @@
+{
+  "schemaVersion": "1.1.0",
+  "repo": {
+    "owner": "acme",
+    "name": "next-saas-demo",
+    "commitSha": "8090681"
+  },
+  "generatedAt": "2026-12-14T13:16:14.566Z",
+  "analyzerVersion": "0.1.0",
+  "redacted": true,
+  "stats": {
+    "totalFiles": 18,
+    "totalNodes": 28,
+    "totalEdges": 38,
+    "truncated": false
+  },
+  "domains": [
+    {
+      "id": "domain:analytics",
+      "label": "Analytics",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:billing",
+      "label": "Billing",
+      "appId": "app:main",
+      "lane": "api",
+      "nodeCount": 2
+    },
+    {
+      "id": "domain:checkout",
+      "label": "Checkout",
+      "appId": "app:main",
+      "lane": "api",
+      "nodeCount": 2
+    },
+    {
+      "id": "domain:cycle-a",
+      "label": "Cycle A",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:cycle-b",
+      "label": "Cycle B",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:dashboard",
+      "label": "Dashboard",
+      "appId": "app:main",
+      "lane": "ui",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:data",
+      "label": "Data",
+      "appId": "app:main",
+      "lane": "data",
+      "nodeCount": 2
+    },
+    {
+      "id": "domain:invoices",
+      "label": "Invoices",
+      "appId": "app:main",
+      "lane": "ui",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:invoicing",
+      "label": "Invoicing",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:mailer",
+      "label": "Mailer",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 1
+    },
+    {
+      "id": "domain:shared",
+      "label": "Shared",
+      "appId": "app:main",
+      "lane": "domain",
+      "nodeCount": 2
+    },
+    {
+      "id": "domain:ui",
+      "label": "Ui",
+      "appId": "app:main",
+      "lane": "ui",
+      "nodeCount": 1
+    }
+  ],
+  "nodes": [
+    {
+      "id": "file:redacted/05406a059b89435f.ts",
+      "label": "05406a059b89.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/05406a059b89435f.ts",
+      "domainId": "domain:cycle-b",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_140b57f5aeff"],
+      "loc": 6
+    },
+    {
+      "id": "file:redacted/1b8ebcf1c713a3b3.tsx",
+      "label": "1b8ebcf1c713.tsx",
+      "kind": "route",
+      "lane": "ui",
+      "filePath": "redacted/1b8ebcf1c713a3b3.tsx",
+      "domainId": "domain:dashboard",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_33f3679f7777"],
+      "loc": 16
+    },
+    {
+      "id": "file:redacted/2ac02a57c627169c.ts",
+      "label": "2ac02a57c627.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/2ac02a57c627169c.ts",
+      "domainId": "domain:mailer",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_5a54207629fe"],
+      "loc": 14
+    },
+    {
+      "id": "file:redacted/30a0771b067ae390.tsx",
+      "label": "30a0771b067a.tsx",
+      "kind": "route",
+      "lane": "ui",
+      "filePath": "redacted/30a0771b067ae390.tsx",
+      "domainId": "domain:checkout",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_33f3679f7777"],
+      "loc": 21,
+      "directive": "use_client"
+    },
+    {
+      "id": "file:redacted/591a1a46691dea9f.ts",
+      "label": "591a1a46691d.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/591a1a46691dea9f.ts",
+      "domainId": "domain:cycle-a",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_2276e9e0e399"],
+      "loc": 6
+    },
+    {
+      "id": "file:redacted/60103fbe66641964.ts",
+      "label": "60103fbe6664.ts",
+      "kind": "utility",
+      "lane": "domain",
+      "filePath": "redacted/60103fbe66641964.ts",
+      "domainId": "domain:shared",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_3a80b44756ad", "sym_73eafac5939f"],
+      "loc": 7,
+      "isUtility": true
+    },
+    {
+      "id": "file:redacted/81e2e66ef0cd3710.ts",
+      "label": "81e2e66ef0cd.ts",
+      "kind": "server_action",
+      "lane": "api",
+      "filePath": "redacted/81e2e66ef0cd3710.ts",
+      "domainId": "domain:billing",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_2123a4a0574b"],
+      "loc": 11,
+      "directive": "use_server"
+    },
+    {
+      "id": "file:redacted/9284eaaefca36343.ts",
+      "label": "9284eaaefca3.ts",
+      "kind": "api_route",
+      "lane": "api",
+      "filePath": "redacted/9284eaaefca36343.ts",
+      "domainId": "domain:checkout",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_379ac5c2d502", "sym_59634639f0ed"],
+      "loc": 16,
+      "httpMethods": ["GET", "POST"]
+    },
+    {
+      "id": "file:redacted/9fa46b34cba05f10.ts",
+      "label": "9fa46b34cba0.ts",
+      "kind": "service",
+      "lane": "data",
+      "filePath": "redacted/9fa46b34cba05f10.ts",
+      "domainId": "domain:data",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_1d1e1c3fa878"],
+      "loc": 3
+    },
+    {
+      "id": "file:redacted/a4d31477a808aa3e.tsx",
+      "label": "a4d31477a808.tsx",
+      "kind": "route",
+      "lane": "ui",
+      "filePath": "redacted/a4d31477a808aa3e.tsx",
+      "domainId": "domain:invoices",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_33f3679f7777"],
+      "loc": 13
+    },
+    {
+      "id": "file:redacted/baeb2bc51d27832a.ts",
+      "label": "baeb2bc51d27.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/baeb2bc51d27832a.ts",
+      "domainId": "domain:analytics",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_9efdd0db7b85"],
+      "loc": 9
+    },
+    {
+      "id": "file:redacted/c985351e09601c01.ts",
+      "label": "c985351e0960.ts",
+      "kind": "service",
+      "lane": "data",
+      "filePath": "redacted/c985351e09601c01.ts",
+      "domainId": "domain:data",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_00da0391c4e2", "sym_e3c43d910fef"],
+      "loc": 14
+    },
+    {
+      "id": "file:redacted/d344f99501d779a1.ts",
+      "label": "d344f99501d7.ts",
+      "kind": "utility",
+      "lane": "domain",
+      "filePath": "redacted/d344f99501d779a1.ts",
+      "domainId": "domain:shared",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_6a05e724cb7b"],
+      "loc": 2,
+      "isUtility": true
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts",
+      "label": "df1d393d02a3.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/df1d393d02a36e12.ts",
+      "domainId": "domain:billing",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_6a05e724cb7b"],
+      "loc": 25
+    },
+    {
+      "id": "file:redacted/e8c24a9df4363f8f.ts",
+      "label": "e8c24a9df436.ts",
+      "kind": "service",
+      "lane": "domain",
+      "filePath": "redacted/e8c24a9df4363f8f.ts",
+      "domainId": "domain:invoicing",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_6b1449b86f58"],
+      "loc": 13
+    },
+    {
+      "id": "file:redacted/f4268a2cc9fe0016.tsx",
+      "label": "f4268a2cc9fe.tsx",
+      "kind": "component",
+      "lane": "ui",
+      "filePath": "redacted/f4268a2cc9fe0016.tsx",
+      "domainId": "domain:ui",
+      "appId": "app:main",
+      "exportedSymbols": ["sym_088a0027c6e2", "sym_e74eaa79a872"],
+      "loc": 18,
+      "directive": "use_client"
+    },
+    {
+      "id": "sdk:drizzle",
+      "label": "Drizzle ORM",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "sdk:openai",
+      "label": "OpenAI",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "sdk:posthog",
+      "label": "PostHog",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "sdk:prisma",
+      "label": "Prisma",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "sdk:resend",
+      "label": "Resend",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "sdk:stripe",
+      "label": "Stripe",
+      "kind": "external_sdk",
+      "lane": "external",
+      "exportedSymbols": []
+    },
+    {
+      "id": "table:audit_logs",
+      "label": "audit_logs",
+      "kind": "db_table",
+      "lane": "data",
+      "filePath": "redacted/eb9d68a5293f349f.sql",
+      "exportedSymbols": []
+    },
+    {
+      "id": "table:invoices",
+      "label": "invoices",
+      "kind": "db_table",
+      "lane": "data",
+      "filePath": "redacted/c985351e09601c01.ts",
+      "exportedSymbols": []
+    },
+    {
+      "id": "table:organizations",
+      "label": "organizations",
+      "kind": "db_table",
+      "lane": "data",
+      "filePath": "redacted/c985351e09601c01.ts",
+      "exportedSymbols": []
+    },
+    {
+      "id": "table:subscriptions",
+      "label": "subscriptions",
+      "kind": "db_table",
+      "lane": "data",
+      "filePath": "redacted/3206458161c6fd12.prisma",
+      "exportedSymbols": []
+    },
+    {
+      "id": "table:users",
+      "label": "users",
+      "kind": "db_table",
+      "lane": "data",
+      "filePath": "redacted/3206458161c6fd12.prisma",
+      "exportedSymbols": []
+    },
+    {
+      "id": "table:webhook_events",
+      "label": "webhook_events",
+      "kind": "db_table",
+      "lane": "data",
+      "filePath": "redacted/eb9d68a5293f349f.sql",
+      "exportedSymbols": []
+    }
+  ],
+  "edges": [
+    {
+      "id": "file:redacted/05406a059b89435f.ts->file:redacted/591a1a46691dea9f.ts:import",
+      "source": "file:redacted/05406a059b89435f.ts",
+      "target": "file:redacted/591a1a46691dea9f.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_2276e9e0e399"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/1b8ebcf1c713a3b3.tsx->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/1b8ebcf1c713a3b3.tsx",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_73eafac5939f"],
+      "line": 3
+    },
+    {
+      "id": "file:redacted/1b8ebcf1c713a3b3.tsx->file:redacted/81e2e66ef0cd3710.ts:server_action_call",
+      "source": "file:redacted/1b8ebcf1c713a3b3.tsx",
+      "target": "file:redacted/81e2e66ef0cd3710.ts",
+      "kind": "server_action_call",
+      "confidence": "deterministic",
+      "symbols": ["sym_2123a4a0574b"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/1b8ebcf1c713a3b3.tsx->file:redacted/baeb2bc51d27832a.ts:import",
+      "source": "file:redacted/1b8ebcf1c713a3b3.tsx",
+      "target": "file:redacted/baeb2bc51d27832a.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_ee595e5dea4d"],
+      "line": 7
+    },
+    {
+      "id": "file:redacted/1b8ebcf1c713a3b3.tsx->file:redacted/f4268a2cc9fe0016.tsx:import",
+      "source": "file:redacted/1b8ebcf1c713a3b3.tsx",
+      "target": "file:redacted/f4268a2cc9fe0016.tsx",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_e74eaa79a872"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/2ac02a57c627169c.ts->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/2ac02a57c627169c.ts",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_73eafac5939f"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/2ac02a57c627169c.ts->sdk:resend:sdk_call",
+      "source": "file:redacted/2ac02a57c627169c.ts",
+      "target": "sdk:resend",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["Resend"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/30a0771b067ae390.tsx->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/30a0771b067ae390.tsx",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_73eafac5939f"],
+      "line": 5
+    },
+    {
+      "id": "file:redacted/30a0771b067ae390.tsx->file:redacted/9284eaaefca36343.ts:route_call",
+      "source": "file:redacted/30a0771b067ae390.tsx",
+      "target": "file:redacted/9284eaaefca36343.ts",
+      "kind": "route_call",
+      "confidence": "inferred",
+      "symbols": ["sym_0c6fca0e599a"],
+      "line": 9
+    },
+    {
+      "id": "file:redacted/30a0771b067ae390.tsx->file:redacted/df1d393d02a36e12.ts:import",
+      "source": "file:redacted/30a0771b067ae390.tsx",
+      "target": "file:redacted/df1d393d02a36e12.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_6a05e724cb7b"],
+      "line": 4
+    },
+    {
+      "id": "file:redacted/30a0771b067ae390.tsx->file:redacted/f4268a2cc9fe0016.tsx:import",
+      "source": "file:redacted/30a0771b067ae390.tsx",
+      "target": "file:redacted/f4268a2cc9fe0016.tsx",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_e74eaa79a872"],
+      "line": 3
+    },
+    {
+      "id": "file:redacted/591a1a46691dea9f.ts->file:redacted/05406a059b89435f.ts:import",
+      "source": "file:redacted/591a1a46691dea9f.ts",
+      "target": "file:redacted/05406a059b89435f.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_140b57f5aeff"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/81e2e66ef0cd3710.ts->file:redacted/2ac02a57c627169c.ts:import",
+      "source": "file:redacted/81e2e66ef0cd3710.ts",
+      "target": "file:redacted/2ac02a57c627169c.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_5a54207629fe"],
+      "line": 4
+    },
+    {
+      "id": "file:redacted/81e2e66ef0cd3710.ts->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/81e2e66ef0cd3710.ts",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_73eafac5939f"],
+      "line": 5
+    },
+    {
+      "id": "file:redacted/81e2e66ef0cd3710.ts->file:redacted/df1d393d02a36e12.ts:import",
+      "source": "file:redacted/81e2e66ef0cd3710.ts",
+      "target": "file:redacted/df1d393d02a36e12.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_6a05e724cb7b"],
+      "line": 3
+    },
+    {
+      "id": "file:redacted/9284eaaefca36343.ts->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/9284eaaefca36343.ts",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_3a80b44756ad"],
+      "line": 3
+    },
+    {
+      "id": "file:redacted/9284eaaefca36343.ts->file:redacted/baeb2bc51d27832a.ts:import",
+      "source": "file:redacted/9284eaaefca36343.ts",
+      "target": "file:redacted/baeb2bc51d27832a.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_9efdd0db7b85"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/9284eaaefca36343.ts->file:redacted/df1d393d02a36e12.ts:import",
+      "source": "file:redacted/9284eaaefca36343.ts",
+      "target": "file:redacted/df1d393d02a36e12.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_6a05e724cb7b"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/9fa46b34cba05f10.ts->sdk:prisma:sdk_call",
+      "source": "file:redacted/9fa46b34cba05f10.ts",
+      "target": "sdk:prisma",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["PrismaClient"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/a4d31477a808aa3e.tsx->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/a4d31477a808aa3e.tsx",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_3a80b44756ad"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/a4d31477a808aa3e.tsx->file:redacted/e8c24a9df4363f8f.ts:import",
+      "source": "file:redacted/a4d31477a808aa3e.tsx",
+      "target": "file:redacted/e8c24a9df4363f8f.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_6b1449b86f58"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/baeb2bc51d27832a.ts->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/baeb2bc51d27832a.ts",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_73eafac5939f"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/baeb2bc51d27832a.ts->sdk:posthog:sdk_call",
+      "source": "file:redacted/baeb2bc51d27832a.ts",
+      "target": "sdk:posthog",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["PostHog"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/c985351e09601c01.ts->sdk:drizzle:sdk_call",
+      "source": "file:redacted/c985351e09601c01.ts",
+      "target": "sdk:drizzle",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["integer", "pgTable", "text"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/df1d393d02a36e12.ts",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_3a80b44756ad"],
+      "line": 3
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts->file:redacted/9fa46b34cba05f10.ts:import",
+      "source": "file:redacted/df1d393d02a36e12.ts",
+      "target": "file:redacted/9fa46b34cba05f10.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_1d1e1c3fa878"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts->file:redacted/c985351e09601c01.ts:import",
+      "source": "file:redacted/df1d393d02a36e12.ts",
+      "target": "file:redacted/c985351e09601c01.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_e3c43d910fef"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts->sdk:stripe:sdk_call",
+      "source": "file:redacted/df1d393d02a36e12.ts",
+      "target": "sdk:stripe",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["Stripe"],
+      "line": 4
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts->table:subscriptions:db_query",
+      "source": "file:redacted/df1d393d02a36e12.ts",
+      "target": "table:subscriptions",
+      "kind": "db_query",
+      "confidence": "deterministic",
+      "symbols": ["sym_ecd3ace72363"],
+      "line": 10
+    },
+    {
+      "id": "file:redacted/df1d393d02a36e12.ts->table:users:db_query",
+      "source": "file:redacted/df1d393d02a36e12.ts",
+      "target": "table:users",
+      "kind": "db_query",
+      "confidence": "deterministic",
+      "symbols": ["sym_ecf15bf2f8ab"],
+      "line": 9
+    },
+    {
+      "id": "file:redacted/e8c24a9df4363f8f.ts->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/e8c24a9df4363f8f.ts",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_3a80b44756ad"],
+      "line": 2
+    },
+    {
+      "id": "file:redacted/e8c24a9df4363f8f.ts->file:redacted/c985351e09601c01.ts:import",
+      "source": "file:redacted/e8c24a9df4363f8f.ts",
+      "target": "file:redacted/c985351e09601c01.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_e3c43d910fef"],
+      "line": 1
+    },
+    {
+      "id": "file:redacted/e8c24a9df4363f8f.ts->sdk:openai:sdk_call",
+      "source": "file:redacted/e8c24a9df4363f8f.ts",
+      "target": "sdk:openai",
+      "kind": "sdk_call",
+      "confidence": "deterministic",
+      "symbols": ["OpenAI"],
+      "line": 3
+    },
+    {
+      "id": "file:redacted/f4268a2cc9fe0016.tsx->file:redacted/60103fbe66641964.ts:import",
+      "source": "file:redacted/f4268a2cc9fe0016.tsx",
+      "target": "file:redacted/60103fbe66641964.ts",
+      "kind": "import",
+      "confidence": "deterministic",
+      "symbols": ["sym_3a80b44756ad", "sym_73eafac5939f"],
+      "line": 3
+    },
+    {
+      "id": "table:audit_logs->table:organizations:fk_relation",
+      "source": "table:audit_logs",
+      "target": "table:organizations",
+      "kind": "fk_relation",
+      "confidence": "deterministic",
+      "symbols": ["sym_708355dd6f60"],
+      "line": 2
+    },
+    {
+      "id": "table:invoices->table:organizations:fk_relation",
+      "source": "table:invoices",
+      "target": "table:organizations",
+      "kind": "fk_relation",
+      "confidence": "deterministic",
+      "symbols": ["sym_65056e2a88a9"],
+      "line": 10
+    },
+    {
+      "id": "table:subscriptions->table:users:fk_relation",
+      "source": "table:subscriptions",
+      "target": "table:users",
+      "kind": "fk_relation",
+      "confidence": "deterministic",
+      "symbols": ["sym_836d70d7a085"],
+      "line": 22
+    },
+    {
+      "id": "table:webhook_events->table:subscriptions:fk_relation",
+      "source": "table:webhook_events",
+      "target": "table:subscriptions",
+      "kind": "fk_relation",
+      "confidence": "deterministic",
+      "symbols": ["sym_f80459b9fd2d"],
+      "line": 9
+    }
+  ]
+}

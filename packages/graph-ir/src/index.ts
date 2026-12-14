@@ -12,6 +12,7 @@ export {
   describeQueryRisk,
   describeTableQueryEvidence,
   describeTestImpact,
+  hasSensitiveName,
 } from "./blast-radius.js";
 export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
 export {
@@ -47,9 +48,11 @@ export {
   extractServerEnvKeys,
   findHighBlastRadiusHotspots,
   isPublicOrBundlerEnvKey,
+  isHotspotExemptName,
   isServedByNextjs,
   isSharedArea,
   isTestMaterialPath,
+  isTestOrExamplePath,
   scoreRepoHealth,
 } from "./health-score.js";
 export {
@@ -115,6 +118,7 @@ export {
   HELPER_IMPORTER_RATIO,
   HELPER_MIN_IMPORTERS,
   HELPER_NAME_PATTERNS,
+  hasHelperName,
   helperImporterThreshold,
   isSharedHelper,
   matchesHelperName,

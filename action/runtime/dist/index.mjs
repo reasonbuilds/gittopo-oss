@@ -50,11 +50,13 @@ function importerCounts(ir, options = {}) {
   }
   return counts;
 }
-function isSharedHelper(node, importers, codeNodes) {
+function hasHelperName(node, hiddenNames = false) {
+  return matchesHelperName(node.filePath ?? node.label) || hiddenNames && node.helperName === true;
+}
+function isSharedHelper(node, importers, codeNodes, hiddenNames = false) {
   if (PROTECTED_KINDS.has(node.kind))
     return false;
-  const candidate = node.filePath ?? node.label;
-  if (!matchesHelperName(candidate))
+  if (!hasHelperName(node, hiddenNames))
     return false;
   return importers >= helperImporterThreshold(codeNodes);
 }
@@ -63,7 +65,7 @@ function sharedHelperIds(ir) {
   const codeNodes = codeNodeCount(ir.nodes);
   const ids = /* @__PURE__ */ new Set();
   for (const node of ir.nodes) {
-    if (isSharedHelper(node, counts.get(node.id) ?? 0, codeNodes))
+    if (isSharedHelper(node, counts.get(node.id) ?? 0, codeNodes, ir.redacted))
       ids.add(node.id);
   }
   return ids;
@@ -271,12 +273,13 @@ function computeBlastRadius(ir, options) {
         hasLikelyQuery = true;
     }
   }
-  const measure = (excluded) => measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
+  const isSensitive = (node) => node.filePath !== void 0 && hasSensitiveName(node.filePath) || ir.redacted && node.sensitiveName === true;
+  const measure = (excluded) => measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, isSensitive, excluded);
   const result = measure();
   const testImpact = collectTestImpact(nodeMap, result);
   if (testImpact)
     result.testImpact = testImpact;
-  const buildTimeImpact = typeReverseAdj.size > 0 ? measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, result, options.maxUpstreamHops, () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj)) : void 0;
+  const buildTimeImpact = typeReverseAdj.size > 0 ? measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, result, options.maxUpstreamHops, () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj, isSensitive)) : void 0;
   if (buildTimeImpact)
     result.buildTimeImpact = buildTimeImpact;
   if (!hasLikelyQuery || !result.impactedTables.length)
@@ -366,7 +369,7 @@ function measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, runt
     note: describeBuildTimeImpact(nodeIds.length)
   };
 }
-function measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded) {
+function measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, isSensitive, excluded) {
   const impactByNodeId = /* @__PURE__ */ Object.create(null);
   const subgraphEdgeIdSet = /* @__PURE__ */ new Set();
   for (const id of changedNodeIds) {
@@ -437,7 +440,7 @@ function measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj,
     if (node.domainId) {
       domainSet.add(node.domainId);
     }
-    if (!touchesSensitivePath && node.filePath && hasSensitiveName(node.filePath)) {
+    if (!touchesSensitivePath && isSensitive(node)) {
       touchesSensitivePath = true;
     }
     if (node.kind === "route") {
@@ -840,8 +843,8 @@ function joinList(items) {
     return `${items[0]} and ${items[1]}`;
   return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 }
-function isRuntimeServerClientUse(edge) {
-  return edge.kind === "sdk_call" && edge.typeOnly !== true && isServerClientUse(edge.target, edge.symbols);
+function isRuntimeServerClientUse(graph, edge) {
+  return edge.kind === "sdk_call" && edge.typeOnly !== true && (isServerClientUse(edge.target, edge.symbols) || graph.redacted && edge.serverClientUse === true);
 }
 function collectServerCodeEvidence(graph, nodeMap) {
   const tablesBySource = /* @__PURE__ */ new Map();
@@ -857,7 +860,7 @@ function collectServerCodeEvidence(graph, nodeMap) {
       };
       tables[edge.confidence === "inferred" ? "likely" : "certain"].add(tableLabel);
       tablesBySource.set(edge.source, tables);
-    } else if (isRuntimeServerClientUse(edge)) {
+    } else if (isRuntimeServerClientUse(graph, edge)) {
       const set = serverClientsBySource.get(edge.source) ?? /* @__PURE__ */ new Set();
       set.add(nodeMap.get(edge.target)?.label ?? edge.target);
       serverClientsBySource.set(edge.source, set);
@@ -910,7 +913,7 @@ function collectClientToServerLeaks(graph) {
       continue;
     let reason = null;
     if (edge.kind === "sdk_call") {
-      if (isRuntimeServerClientUse(edge)) {
+      if (isRuntimeServerClientUse(graph, edge)) {
         reason = "server_sdk";
       }
     } else if (tgt.kind === "db_table") {
@@ -5120,6 +5123,23 @@ var GraphNodeSchema = external_exports.object({
    * that keeps real paths and says `redacted: true`, which only a hand edit makes.
    */
   testMaterial: external_exports.boolean().optional(),
+  /**
+   * Marks for maps with hidden names. Each says what a rule of the readers decided from the real
+   * name before it was hidden. They are read only when the map's `redacted` flag is true, and
+   * then only add to what the names in the map still show; on other maps they are ignored.
+   * A map with hidden names is read as its writer made it: a hand edit that sets one of these
+   * marks changes the answer, as deleting a link does.
+   * `helperName`: the path is named like a shared helper (matchesHelperName in helper-rule.ts).
+   */
+  helperName: external_exports.boolean().optional(),
+  /** The path is in a test, story, fixture or example folder or has a test or story name (isTestOrExamplePath in health-score.ts). */
+  testOrExample: external_exports.boolean().optional(),
+  /** The path or the area names a file that is never a high-impact file (isHotspotExemptName in health-score.ts). */
+  hotspotExemptName: external_exports.boolean().optional(),
+  /** The path holds a name that raises the risk of a change (hasSensitiveName in blast-radius.ts). */
+  sensitiveName: external_exports.boolean().optional(),
+  /** The outside package is an AI package (KNOWN_AI_SDK_IDS in health-score.ts). */
+  aiSdk: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();
@@ -5132,7 +5152,12 @@ var GraphEdgeSchema = external_exports.object({
   symbols: external_exports.array(external_exports.string().min(1)),
   line: external_exports.number().int().positive().optional(),
   /** True when every name behind this link is used only as a type, so TypeScript removes it. */
-  typeOnly: external_exports.boolean().optional()
+  typeOnly: external_exports.boolean().optional(),
+  /**
+   * On a map with hidden names (`redacted: true`): this link to an outside package uses names
+   * that prove server code (isServerClientUse in server-code-rule.ts). See the marks of GraphNode.
+   */
+  serverClientUse: external_exports.boolean().optional()
 }).strict();
 var GraphDomainSchema = external_exports.object({
   id: external_exports.string().min(1),
@@ -5140,7 +5165,12 @@ var GraphDomainSchema = external_exports.object({
   appId: external_exports.string().min(1).optional(),
   lane: ArchLaneSchema,
   summary: external_exports.string().max(400).optional(),
-  nodeCount: external_exports.number().int().nonnegative()
+  nodeCount: external_exports.number().int().nonnegative(),
+  /**
+   * On a map with hidden names (`redacted: true`): the area is a shared or foundation area
+   * (isSharedArea in health-score.ts). See the marks of GraphNode.
+   */
+  sharedArea: external_exports.boolean().optional()
 }).strict();
 var RepoMetaSchema = external_exports.object({
   owner: external_exports.string().min(1),

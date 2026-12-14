@@ -427,12 +427,16 @@ export function describeTestClientFilesLeftOut(count: number): string {
   return `The client-to-server check left out ${pluralize(count, "client file")} in tests, stories or fixtures, because this map records no import of ${count === 1 ? "it" : "them"} from outside such files.`;
 }
 
-function isTestOrExampleNode(node: GraphNode): boolean {
+/** A path in a test, story, fixture or example folder, or with a test or story name. */
+export function isTestOrExamplePath(filePath: string): boolean {
+  return TEST_OR_STORY_PATH_RE.test(filePath) || EXAMPLE_PATH_RE.test(filePath);
+}
+
+function isTestOrExampleNode(graph: GraphIR, node: GraphNode): boolean {
   if (node.testFile === true) return true;
+  if (graph.redacted && node.testOrExample === true) return true;
   const filePath = node.filePath ?? "";
-  return (
-    filePath.length > 0 && (TEST_OR_STORY_PATH_RE.test(filePath) || EXAMPLE_PATH_RE.test(filePath))
-  );
+  return filePath.length > 0 && isTestOrExamplePath(filePath);
 }
 
 /**
@@ -444,15 +448,25 @@ export function isSharedArea(domainId: string): boolean {
   return SHARED_FOUNDATION_DOMAIN_SLUGS.has(areaNameFromId(domainId));
 }
 
-function isExemptHotspotModule(helpers: ReadonlySet<string>, node: GraphNode): boolean {
-  if (isUtilityNode(helpers, node)) return true;
-  if (node.kind === "component" || node.lane === "ui") return true;
-  if (isTestOrExampleNode(node)) return true;
+/** Whether the area or the path of a file names one that is never a high-impact file. */
+export function isHotspotExemptName(node: GraphNode): boolean {
   const domainSlug = node.domainId ? areaNameFromId(node.domainId) : "";
   if (EXEMPT_HOTSPOT_DOMAIN_SLUGS.has(domainSlug)) return true;
   const candidatePath = node.filePath ?? node.label ?? "";
   if (REACT_HOOK_FILE_RE.test(candidatePath)) return true;
   return EXEMPT_HOTSPOT_PATH_RE.test(candidatePath);
+}
+
+function isExemptHotspotModule(
+  graph: GraphIR,
+  helpers: ReadonlySet<string>,
+  node: GraphNode,
+): boolean {
+  if (isUtilityNode(helpers, node)) return true;
+  if (node.kind === "component" || node.lane === "ui") return true;
+  if (isTestOrExampleNode(graph, node)) return true;
+  if (graph.redacted && node.hotspotExemptName === true) return true;
+  return isHotspotExemptName(node);
 }
 
 function computeLeakPerTargetDeduction(totalFiles: number): number {
@@ -585,18 +599,22 @@ export function computeHealthGrade(score: number): HealthGrade {
 export function detectAiSdks(graph: GraphIR): string[] {
   const labels = new Set<string>();
   for (const node of graph.nodes) {
-    if (node.kind === "external_sdk" && KNOWN_AI_SDK_IDS.has(node.id)) {
+    if (
+      node.kind === "external_sdk" &&
+      (KNOWN_AI_SDK_IDS.has(node.id) || (graph.redacted && node.aiSdk === true))
+    ) {
       labels.add(node.label);
     }
   }
   return [...labels].sort(compareLex);
 }
 
-function isRuntimeServerClientUse(edge: GraphEdge): boolean {
+function isRuntimeServerClientUse(graph: GraphIR, edge: GraphEdge): boolean {
   return (
     edge.kind === "sdk_call" &&
     edge.typeOnly !== true &&
-    isServerClientUse(edge.target, edge.symbols)
+    (isServerClientUse(edge.target, edge.symbols) ||
+      (graph.redacted && edge.serverClientUse === true))
   );
 }
 
@@ -626,7 +644,7 @@ function collectServerCodeEvidence(
       };
       tables[edge.confidence === "inferred" ? "likely" : "certain"].add(tableLabel);
       tablesBySource.set(edge.source, tables);
-    } else if (isRuntimeServerClientUse(edge)) {
+    } else if (isRuntimeServerClientUse(graph, edge)) {
       const set = serverClientsBySource.get(edge.source) ?? new Set<string>();
       set.add(nodeMap.get(edge.target)?.label ?? edge.target);
       serverClientsBySource.set(edge.source, set);
@@ -742,7 +760,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
 
     let reason: BoundaryLeakReason | null = null;
     if (edge.kind === "sdk_call") {
-      if (isRuntimeServerClientUse(edge)) {
+      if (isRuntimeServerClientUse(graph, edge)) {
         reason = "server_sdk";
       }
     } else if (tgt.kind === "db_table") {
@@ -844,7 +862,7 @@ function tallyImporters(
   const directCallersByTarget = new Map<string, Set<string>>();
   const leftOutTestFiles = new Set<string>();
   const counted = (node: GraphNode) =>
-    isCodeNode(node) && !isUtilityNode(helpers, node) && !isTestOrExampleNode(node);
+    isCodeNode(node) && !isUtilityNode(helpers, node) && !isTestOrExampleNode(graph, node);
 
   for (const edge of graph.edges) {
     if (edge.typeOnly === true) continue;
@@ -856,7 +874,7 @@ function tallyImporters(
       continue;
     }
     if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
-    if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
+    if (isTestOrExampleNode(graph, src) || isTestOrExampleNode(graph, tgt)) continue;
 
     outDegree.set(src.id, (outDegree.get(src.id) ?? 0) + 1);
     inDegree.set(tgt.id, (inDegree.get(tgt.id) ?? 0) + 1);
@@ -889,7 +907,7 @@ function measureHighImpact(graph: GraphIR): {
     .filter(
       (node) =>
         isCodeNode(node) &&
-        !isExemptHotspotModule(helpers, node) &&
+        !isExemptHotspotModule(graph, helpers, node) &&
         (inDegree.get(node.id) ?? 0) >= minCandidateInDegree,
     )
     .sort((a, b) => {
@@ -1027,6 +1045,11 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     cycleEdgeIds ?? new Set(detectCycles(graph, { excludeUtilities: true }).cycleEdgeIds);
 
   const helpers = sharedHelperIds(graph);
+  const markedSharedAreas = new Set(
+    graph.redacted ? graph.domains.filter((d) => d.sharedArea === true).map((d) => d.id) : [],
+  );
+  const isSharedLayer = (domainId: string) =>
+    isSharedArea(domainId) || markedSharedAreas.has(domainId);
   const directedEdgesByPair = new Map<string, GraphEdge[]>();
   let totalModuleEdges = 0;
   let crossDomainEdgeCount = 0;
@@ -1038,7 +1061,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     if (!src || !tgt) continue;
     if (!isCodeNode(src) || !isCodeNode(tgt)) continue;
     if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
-    if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
+    if (isTestOrExampleNode(graph, src) || isTestOrExampleNode(graph, tgt)) continue;
 
     totalModuleEdges += 1;
     if (!src.domainId || !tgt.domainId || src.domainId === tgt.domainId) continue;
@@ -1069,7 +1092,7 @@ export function findTanglesWithLinkKinds(graph: GraphIR, cycleEdgeIds?: Readonly
     const bidirectional = forwardEdges.length > 0 && reverseEdges.length > 0;
     const totalEdges = forwardEdges.length + reverseEdges.length;
 
-    const involvesSharedLayer = isSharedArea(pairA) || isSharedArea(pairB);
+    const involvesSharedLayer = isSharedLayer(pairA) || isSharedLayer(pairB);
     const edgeDensity = totalModuleEdges > 0 ? totalEdges / totalModuleEdges : 0;
 
     // Flag only meaningful bidirectional coupling between peer feature domains,

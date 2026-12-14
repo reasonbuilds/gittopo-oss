@@ -92,6 +92,23 @@ export const GraphNodeSchema = z
      * that keeps real paths and says `redacted: true`, which only a hand edit makes.
      */
     testMaterial: z.boolean().optional(),
+    /**
+     * Marks for maps with hidden names. Each says what a rule of the readers decided from the real
+     * name before it was hidden. They are read only when the map's `redacted` flag is true, and
+     * then only add to what the names in the map still show; on other maps they are ignored.
+     * A map with hidden names is read as its writer made it: a hand edit that sets one of these
+     * marks changes the answer, as deleting a link does.
+     * `helperName`: the path is named like a shared helper (matchesHelperName in helper-rule.ts).
+     */
+    helperName: z.boolean().optional(),
+    /** The path is in a test, story, fixture or example folder or has a test or story name (isTestOrExamplePath in health-score.ts). */
+    testOrExample: z.boolean().optional(),
+    /** The path or the area names a file that is never a high-impact file (isHotspotExemptName in health-score.ts). */
+    hotspotExemptName: z.boolean().optional(),
+    /** The path holds a name that raises the risk of a change (hasSensitiveName in blast-radius.ts). */
+    sensitiveName: z.boolean().optional(),
+    /** The outside package is an AI package (KNOWN_AI_SDK_IDS in health-score.ts). */
+    aiSdk: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })
@@ -110,6 +127,11 @@ export const GraphEdgeSchema = z
     line: z.number().int().positive().optional(),
     /** True when every name behind this link is used only as a type, so TypeScript removes it. */
     typeOnly: z.boolean().optional(),
+    /**
+     * On a map with hidden names (`redacted: true`): this link to an outside package uses names
+     * that prove server code (isServerClientUse in server-code-rule.ts). See the marks of GraphNode.
+     */
+    serverClientUse: z.boolean().optional(),
   })
   .strict();
 
@@ -123,6 +145,11 @@ export const GraphDomainSchema = z
     lane: ArchLaneSchema,
     summary: z.string().max(400).optional(),
     nodeCount: z.number().int().nonnegative(),
+    /**
+     * On a map with hidden names (`redacted: true`): the area is a shared or foundation area
+     * (isSharedArea in health-score.ts). See the marks of GraphNode.
+     */
+    sharedArea: z.boolean().optional(),
   })
   .strict();
 

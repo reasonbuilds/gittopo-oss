@@ -62,10 +62,21 @@ export function importerCounts(
   return counts;
 }
 
-export function isSharedHelper(node: GraphNode, importers: number, codeNodes: number): boolean {
+/** Named like a helper by its path, or on a map with hidden names also by its helperName mark. */
+export function hasHelperName(node: GraphNode, hiddenNames = false): boolean {
+  return (
+    matchesHelperName(node.filePath ?? node.label) || (hiddenNames && node.helperName === true)
+  );
+}
+
+export function isSharedHelper(
+  node: GraphNode,
+  importers: number,
+  codeNodes: number,
+  hiddenNames = false,
+): boolean {
   if (PROTECTED_KINDS.has(node.kind)) return false;
-  const candidate = node.filePath ?? node.label;
-  if (!matchesHelperName(candidate)) return false;
+  if (!hasHelperName(node, hiddenNames)) return false;
   return importers >= helperImporterThreshold(codeNodes);
 }
 
@@ -74,7 +85,7 @@ export function sharedHelperIds(ir: GraphIR): Set<string> {
   const codeNodes = codeNodeCount(ir.nodes);
   const ids = new Set<string>();
   for (const node of ir.nodes) {
-    if (isSharedHelper(node, counts.get(node.id) ?? 0, codeNodes)) ids.add(node.id);
+    if (isSharedHelper(node, counts.get(node.id) ?? 0, codeNodes, ir.redacted)) ids.add(node.id);
   }
   return ids;
 }

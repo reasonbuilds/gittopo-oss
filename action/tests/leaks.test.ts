@@ -143,6 +143,31 @@ it("names each way the client files reach server code in the heading and the fai
   );
 });
 
+it("lists a client file that uses a database table as a use", async () => {
+  const dir = await project();
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.join(dir, "prisma"));
+  await writeFile(path.join(dir, "prisma/schema.prisma"), "model User {\n  id Int @id\n}\n");
+  await writeFile(
+    path.join(dir, "reed.ts"),
+    '"use client"; export const list = (db: any) => db.user.findMany();',
+  );
+  await writeFile(
+    path.join(dir, "store.ts"),
+    'import { PrismaClient } from "@prisma/client"; export const prisma = new PrismaClient();',
+  );
+  await writeFile(
+    path.join(dir, "users.ts"),
+    'import { prisma } from "./store"; import { list } from "./reed"; export const users = () => list(prisma);',
+  );
+  const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
+  expect(result.exit).toBe(1);
+  expect(result.summary).toContain("FAILED (client code uses server code)");
+  expect(result.summary).toContain("### Client code uses server code");
+  expect(result.summary).toContain("<code>reed.ts</code> uses <code>prisma/schema.prisma</code>");
+  expect(result.log).toContain("Client code uses server code and fail-on-leaks is enabled.");
+});
+
 it("logs redacted pairs and explains how to see the paths locally", async () => {
   const dir = await project();
   await writeFile(
@@ -232,7 +257,7 @@ it("documents the leak check by what the source shows, never by what a build doe
   const metadata = await read("action/action.yml");
   expect(guide).toContain(limit);
   expect(guide).toContain(
-    "The step summary lists where client code imports server code or loads a server client directly.",
+    "The step summary lists where client code imports server code, loads a server client directly, or uses a database table.",
   );
   expect(guide).toContain(
     "To fail when GitTopo finds any of them, even in a dry run, set `fail-on-leaks`:",

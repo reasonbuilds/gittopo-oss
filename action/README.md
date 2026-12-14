@@ -14,7 +14,7 @@ Use this with `pull_request`. If history is missing, no changed files match the 
 
 On `pull_request_target`, or when `pull_request` analyzes a plain folder or an unrelated checkout, the step writes the local counts and `risk-level=unknown` without uploading. Use the default `actions/checkout` ref and a working directory inside that checkout.
 
-The step summary lists where client code imports server code or loads a server client directly. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. By default this does not fail the step. To fail when GitTopo finds any of them, even in a dry run, set `fail-on-leaks`:
+The step summary lists where client code imports server code, loads a server client directly, or uses a database table. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. By default this does not fail the step. To fail when GitTopo finds any of them, even in a dry run, set `fail-on-leaks`:
 
 ```yaml
 - uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA

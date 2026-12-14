@@ -2089,6 +2089,46 @@ describe("the rule that decides what proves server code", () => {
     expect(prompt?.prompt).not.toMatch(/calls? the database|database call|database client/);
   });
 
+  it("words a hidden map's import link to a table as a use of the table in the summary and the prompt alike", () => {
+    const graph: GraphIR = {
+      ...graphWith(
+        [
+          codeNode("components/users.tsx", {
+            kind: "component",
+            lane: "ui",
+            directive: "use_client",
+          }),
+          {
+            id: "table:accounts",
+            label: "accounts",
+            kind: "db_table",
+            lane: "data",
+            filePath: "lib/db/schema.ts",
+            exportedSymbols: [],
+          },
+        ],
+        [edge("file:components/users.tsx", "table:accounts", "import", ["accounts"])],
+      ),
+      redacted: true,
+    };
+
+    expect(scoreRepoHealth(graph).issues[0]?.summary).toBe(
+      '"use client" file components/users.tsx uses the database table accounts (defined in lib/db/schema.ts). GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.',
+    );
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/users.tsx",
+    );
+    expect(prompt?.title).toBe("Remove database access from client file components/users.tsx");
+    const lines = prompt?.prompt.split("\n") ?? [];
+    expect(lines[0]).toBe(
+      'Fix the client-to-server boundary leak where `components/users.tsx` (`"use client"`) uses the database table accounts (defined in lib/db/schema.ts) (line 3).',
+    );
+    expect(lines.filter((l) => /^[14]\. /.test(l))).toEqual([
+      "1. Remove the use of table `accounts` from `components/users.tsx`.",
+      '4. Confirm no `"use client"` file uses a database table.',
+    ]);
+  });
+
   it("says a client imports a table object only where the map holds an import link to the table", () => {
     const graph = graphWith(
       [

@@ -1131,6 +1131,189 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(context).not.toMatch(/\(exports\)/);
   });
 
+  it("words every source form of a link to an API route by what is true of all of them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-routes-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "app/api/x"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const route = "../app/api/x/route";
+    const clients: Record<string, string> = {
+      named: `import { helper } from "${route}";\nexport const a = () => helper();`,
+      sideeffect: `import "${route}";\nexport const a = 1;`,
+      require: `const r = require("${route}");\nexport const a = () => r.helper();`,
+      exportstar: `export * from "${route}";`,
+      dynamic: `export const a = async () => (await import("${route}")).helper();`,
+    };
+    const files: Record<string, string> = {
+      "app/api/x/route.ts":
+        'export async function GET() {\n  return new Response("ok");\n}\nexport const helper = () => 1;\n',
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-routes",
+      commitSha: "eeeeeee",
+    });
+
+    const symbolsOf = (name: string) =>
+      ir.edges.find((e) => e.source === `file:components/${name}.tsx` && e.kind === "import")
+        ?.symbols;
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, symbolsOf(name)]))).toEqual(
+      {
+        named: ["helper"],
+        sideeffect: ["*"],
+        require: ["*"],
+        exportstar: ["*"],
+        dynamic: ["import()"],
+      },
+    );
+    const target = "API route app/api/x/route.ts";
+    const rest = "directly instead of calling it over HTTP or a Server Action.";
+    const summaries = Object.fromEntries(
+      scoreRepoHealth(ir)
+        .issues.filter((i) => i.category === "boundary_leak")
+        .map((i) => [i.affectedFiles[0]?.replace(/^components\/|\.tsx$/g, ""), i.summary]),
+    );
+    expect(summaries).toEqual(
+      Object.fromEntries(
+        Object.entries({
+          named: `imports ${target}`,
+          sideeffect: `loads ${target}`,
+          require: `loads ${target}`,
+          exportstar: `loads ${target}`,
+          dynamic: `loads ${target} with a dynamic import()`,
+        }).map(([name, how]) => [name, `"use client" file components/${name}.tsx ${how} ${rest}`]),
+      ),
+    );
+    const prompts = generateFixPrompts(ir);
+    const how = (name: string) =>
+      prompts
+        .find((p) => p.affectedFiles[0] === `components/${name}.tsx`)
+        ?.prompt.split("\n")[0]
+        ?.replace(/^.*\(`"use client"`\) /, "");
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, how(name)]))).toEqual({
+      named: "imports `app/api/x/route.ts` (names in its imports: `helper`) (line 2).",
+      sideeffect: "loads `app/api/x/route.ts` (line 2).",
+      require: "loads `app/api/x/route.ts` (line 2).",
+      exportstar: "loads `app/api/x/route.ts` (line 2).",
+      dynamic: "loads `app/api/x/route.ts` with a dynamic import() (line 2).",
+    });
+
+    const hidden = scoreRepoHealth(redactGraphIR(ir))
+      .issues.filter((i) => i.category === "boundary_leak")
+      .map((i) => i.summary.replace(/redacted\/[0-9a-f]{16}\.tsx?/g, "X"));
+    expect(hidden).toEqual(
+      Object.keys(clients).map(() => `"use client" file X imports API route X ${rest}`),
+    );
+  });
+
+  it("words every source form of a link to a database table by what is true of all of them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-tables-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    for (const folder of ["components", "prisma", "lib", "db"]) {
+      await mkdir(path.join(dir, folder), { recursive: true });
+    }
+    const files: Record<string, string> = {
+      "prisma/schema.prisma": "model User {\n  id Int @id\n}\n",
+      "lib/prisma.ts":
+        'import { PrismaClient } from "@prisma/client";\nexport const prisma = new PrismaClient();\n',
+      "db/index.ts":
+        'import { drizzle } from "drizzle-orm/node-postgres";\nimport * as schema from "./schema";\nexport const db = drizzle(process.env.DATABASE_URL!, { schema });\n',
+      "db/schema.ts":
+        'import { pgTable, text } from "drizzle-orm/pg-core";\nexport const accounts = pgTable("accounts", { id: text("id") });\n',
+      "components/prismacall.tsx":
+        '"use client";\nimport { prisma } from "../lib/prisma";\nexport const a = () => prisma.user.findMany();\n',
+      "components/prismacomputed.tsx":
+        '"use client";\nimport { prisma } from "../lib/prisma";\nconst op = "findMany";\nexport const a = () => prisma.user[op]();\n',
+      "components/drizzleselect.tsx":
+        '"use client";\nimport { db } from "../db";\nimport { accounts } from "../db/schema";\nexport const a = () => db.select().from(accounts);\n',
+      "components/drizzlerelational.tsx":
+        '"use client";\nimport { db } from "../db";\nexport const a = () => db.query.accounts.findMany();\n',
+      "components/localtable.tsx":
+        '"use client";\nimport { pgTable, text } from "drizzle-orm/pg-core";\nimport { db } from "../db";\nexport const notes = pgTable("notes", { id: text("id") });\nexport const a = () => db.select().from(notes);\n',
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-tables",
+      commitSha: "eeeeeee",
+    });
+
+    const tableLink = (name: string) =>
+      ir.edges.find(
+        (e) => e.source === `file:components/${name}.tsx` && e.target.startsWith("table:"),
+      );
+    expect(
+      Object.fromEntries(
+        ["prismacall", "prismacomputed", "drizzleselect", "drizzlerelational", "localtable"].map(
+          (name) => [name, [tableLink(name)?.kind, tableLink(name)?.symbols]],
+        ),
+      ),
+    ).toEqual({
+      prismacall: ["db_query", ["user.findMany"]],
+      prismacomputed: ["db_query", ["user"]],
+      drizzleselect: ["db_query", ["accounts"]],
+      drizzlerelational: ["db_query", ["accounts.findMany"]],
+      localtable: ["db_query", ["notes"]],
+    });
+
+    const calls = (table: string, file: string) => ({
+      how: `calls the database itself on table ${table} (defined in ${file})`,
+      title: "Remove database call",
+      step1: `1. Remove the direct use of table \`${table}\` from`,
+      step4: '4. Confirm no `"use client"` file calls the database itself.',
+    });
+    const uses = (table: string, file: string) => ({
+      how: `uses the database table ${table} (defined in ${file})`,
+      title: "Remove database access",
+      step1: `1. Remove the use of table \`${table}\` from`,
+      step4: '4. Confirm no `"use client"` file uses a database table.',
+    });
+    const expected = {
+      prismacall: calls("User", "prisma/schema.prisma"),
+      prismacomputed: calls("User", "prisma/schema.prisma"),
+      drizzleselect: uses("accounts", "db/schema.ts"),
+      drizzlerelational: calls("accounts", "db/schema.ts"),
+      localtable: uses("notes", "components/localtable.tsx"),
+    };
+    const issues = scoreRepoHealth(ir).issues.filter((i) =>
+      i.title.startsWith("Client file uses a database table"),
+    );
+    const prompts = generateFixPrompts(ir).filter((p) => p.title.startsWith("Remove database"));
+    expect(issues).toHaveLength(5);
+    for (const [name, want] of Object.entries(expected)) {
+      const file = `components/${name}.tsx`;
+      expect(issues.find((i) => i.affectedFiles[0] === file)?.summary).toBe(
+        `"use client" file ${file} ${want.how}. GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`,
+      );
+      const prompt = prompts.find((p) => p.affectedFiles[0] === file);
+      expect(prompt?.title).toBe(`${want.title} from client file ${file}`);
+      const lines = prompt?.prompt.split("\n") ?? [];
+      expect(lines[0]?.replace(/ \(line \d+\)\.$/, "")).toBe(
+        `Fix the client-to-server boundary leak where \`${file}\` (\`"use client"\`) ${want.how}`,
+      );
+      expect(lines.filter((l) => /^[14]\. /.test(l))).toEqual([
+        `${want.step1} \`${file}\`.`,
+        want.step4,
+      ]);
+      expect(prompt?.prompt).not.toMatch(/imports? (the database table|a database table object)/);
+    }
+  });
+
   it("words every source form of a server-only mark as loading the module", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-marks-only-"));
     tempDirs.push(dir);

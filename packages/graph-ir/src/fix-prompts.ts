@@ -20,6 +20,7 @@ import {
   findTanglesWithLinkKinds,
   formatNodeRef,
   leakCallsDatabase,
+  leakImportsTable,
   mapHidesLinkNames,
   scoreRepoHealth,
 } from "./health-score.js";
@@ -150,6 +151,7 @@ function buildBoundaryLeakPrompt(
   const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
   const namesHidden = mapHidesLinkNames(graph);
   const callsDatabase = leak && !namesHidden ? leakCallsDatabase(leak) : false;
+  const usesTableOnly = !callsDatabase && !(leak && !namesHidden && leakImportsTable(leak));
   const howText = describeImportForPrompt(leak, targetRef, namesHidden);
   if (leak?.likelyOnly) {
     return {
@@ -195,7 +197,7 @@ function buildBoundaryLeakPrompt(
       ? "The proven use of the database table belongs on the server. Verify the likely query separately before changing it."
       : tableName && callsDatabase
         ? `${BUILD_NOT_RUN} keeps that database call and the database client it uses out of the browser.`
-        : tableName && namesHidden
+        : tableName && usesTableOnly
           ? `${BUILD_NOT_RUN} keeps that use of table \`${tableName}\` out of the browser.`
           : tableName
             ? `${BUILD_NOT_RUN} keeps \`${targetRef}\` and the modules it imports out of the browser.`
@@ -265,14 +267,14 @@ function buildBoundaryLeakPrompt(
           ? `1. Remove the proven use of table \`${tableName}\` from \`${sourceRef}\`.`
           : callsDatabase
             ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
-            : namesHidden
+            : usesTableOnly
               ? `1. Remove the use of table \`${tableName}\` from \`${sourceRef}\`.`
               : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
         callsDatabase
           ? `4. Confirm no \`"use client"\` file calls the database itself.`
-          : namesHidden
+          : usesTableOnly
             ? `4. Confirm no \`"use client"\` file uses a database table.`
             : `4. Confirm no \`"use client"\` file imports a database table object.`,
       ]
@@ -306,7 +308,7 @@ function buildBoundaryLeakPrompt(
     severity: issue.severity,
     category: issue.category,
     title: tableName
-      ? `Remove ${mixedTable || namesHidden ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
+      ? `Remove ${mixedTable || usesTableOnly ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
       : `Remove server import from client file ${sourceRef}`,
     estimatedImpact:
       'Removes 1 client-to-server leak · keeps server code out of "use client" files',

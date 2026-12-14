@@ -2069,6 +2069,52 @@ describe("the rule that decides what proves server code", () => {
     const prompt = generateFixPrompts(graph).find(
       (p) => p.affectedFiles[0] === "components/users.tsx",
     );
+    expect(prompt?.title).toBe("Remove database access from client file components/users.tsx");
+    const lines = prompt?.prompt.split("\n") ?? [];
+    expect(lines[0]).toBe(
+      'Fix the client-to-server boundary leak where `components/users.tsx` (`"use client"`) uses the database table users (defined in lib/db/schema.ts) (line 3).',
+    );
+    expect(lines).toContain(
+      "- Table `users` (defined in `lib/db/schema.ts`) is a database table, which GitTopo counts as server code.",
+    );
+    expect(lines).toContain(
+      "- GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that use of table `users` out of the browser.",
+    );
+    expect(lines.filter((l) => /^\d\. /.test(l))).toEqual([
+      "1. Remove the use of table `users` from `components/users.tsx`.",
+      '2. Move the code that uses table `users` into a dedicated API route handler or `"use server"` Server Action, and call that from `components/users.tsx` with plain JSON-serializable arguments.',
+      "3. Give `components/users.tsx` the data it needs as props or as the return value of that server call.",
+      '4. Confirm no `"use client"` file uses a database table.',
+    ]);
+    expect(prompt?.prompt).not.toMatch(/calls? the database|database call|database client/);
+  });
+
+  it("says a client imports a table object only where the map holds an import link to the table", () => {
+    const graph = graphWith(
+      [
+        codeNode("components/users.tsx", {
+          kind: "component",
+          lane: "ui",
+          directive: "use_client",
+        }),
+        {
+          id: "table:users",
+          label: "users",
+          kind: "db_table",
+          lane: "data",
+          filePath: "lib/db/schema.ts",
+          exportedSymbols: [],
+        },
+      ],
+      [edge("file:components/users.tsx", "table:users", "import", ["users"])],
+    );
+
+    expect(scoreRepoHealth(graph).issues[0]?.summary).toBe(
+      '"use client" file components/users.tsx imports the database table users (defined in lib/db/schema.ts). GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.',
+    );
+    const prompt = generateFixPrompts(graph).find(
+      (p) => p.affectedFiles[0] === "components/users.tsx",
+    );
     expect(prompt?.title).toBe(
       "Remove database table import from client file components/users.tsx",
     );
@@ -2077,15 +2123,10 @@ describe("the rule that decides what proves server code", () => {
       'Fix the client-to-server boundary leak where `components/users.tsx` (`"use client"`) imports the database table users (defined in lib/db/schema.ts) (line 3).',
     );
     expect(lines).toContain(
-      "- Table `users` (defined in `lib/db/schema.ts`) is a database table, which GitTopo counts as server code.",
-    );
-    expect(lines).toContain(
       "- GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps `lib/db/schema.ts` and the modules it imports out of the browser.",
     );
-    expect(lines.filter((l) => /^\d\. /.test(l))).toEqual([
+    expect(lines.filter((l) => /^[14]\. /.test(l))).toEqual([
       "1. Remove the import of table object `users` from `components/users.tsx`.",
-      '2. Move the code that uses table `users` into a dedicated API route handler or `"use server"` Server Action, and call that from `components/users.tsx` with plain JSON-serializable arguments.',
-      "3. Give `components/users.tsx` the data it needs as props or as the return value of that server call.",
       '4. Confirm no `"use client"` file imports a database table object.',
     ]);
     expect(prompt?.prompt).not.toMatch(/calls? the database|database call|database client/);

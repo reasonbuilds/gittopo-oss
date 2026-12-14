@@ -1186,9 +1186,26 @@ export function describeHowImported(
   return joinList(ways);
 }
 
-/** The client file calls the database itself, such as `prisma.user.count()`, rather than importing a table object. */
+/**
+ * The client file calls the database itself, such as `prisma.user.count()`, rather than importing a
+ * table object. A Prisma model has no table object to import, so a link to a table defined in a
+ * Prisma schema is a call even when the map holds only the model, as for `prisma.user[op]()`.
+ */
 export function leakCallsDatabase(leak: ClientToServerLeakDetail): boolean {
-  return leak.reason === "db_table" && leak.symbols.some((s) => s.includes("."));
+  return (
+    leak.reason === "db_table" &&
+    (leak.symbols.some((s) => s.includes(".")) || leak.targetRef.endsWith(".prisma"))
+  );
+}
+
+/**
+ * The map holds an import link from the client file to the table, so the client imports a table
+ * object. The analyzer links a file to a table only for a database call (a db_query link), so
+ * such a link comes from a map made another way, and a db_query link without a proven call reads
+ * only "uses the database table".
+ */
+export function leakImportsTable(leak: ClientToServerLeakDetail): boolean {
+  return leak.reason === "db_table" && leak.edgeKind === "import";
 }
 
 export function describeDatabaseTableUse(
@@ -1203,7 +1220,10 @@ export function describeDatabaseTableUse(
   if (leakCallsDatabase(leak)) {
     return `calls the database itself on table ${table} (defined in ${leak.targetRef})`;
   }
-  return `imports the database table ${table} (defined in ${leak.targetRef})`;
+  if (leakImportsTable(leak)) {
+    return `imports the database table ${table} (defined in ${leak.targetRef})`;
+  }
+  return `uses the database table ${table} (defined in ${leak.targetRef})`;
 }
 
 /**
@@ -1254,7 +1274,11 @@ function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail, namesHidden: b
     return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak, namesHidden)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`;
   }
   if (leak.reason === "api_route") {
-    return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
+    const how = describeHowImported(
+      { ...leak, targetRef: `API route ${leak.targetRef}` },
+      { namesHidden },
+    );
+    return `"use client" file ${leak.sourceRef} ${how} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
   }
   if (leak.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";

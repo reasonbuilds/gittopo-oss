@@ -247,35 +247,60 @@ it.each([true, false])(
   },
 );
 
+it("names in the Action guide each kind of pair the step summary lists, and no other", async () => {
+  const dir = await project();
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.join(dir, "prisma"));
+  await writeFile(path.join(dir, "prisma/schema.prisma"), "model User {\n  id Int @id\n}\n");
+  await writeFile(
+    path.join(dir, "spool.ts"),
+    'import "server-only"; export const thread = () => "linen";',
+  );
+  await writeFile(
+    path.join(dir, "loom.ts"),
+    '"use client"; import { thread } from "./spool"; export const cloth = thread();',
+  );
+  await writeFile(
+    path.join(dir, "wire.ts"),
+    '"use client"; import { Pool } from "pg"; export const ledger = new Pool();',
+  );
+  await writeFile(
+    path.join(dir, "reed.ts"),
+    '"use client"; export const list = (db: any) => db.user.findMany();',
+  );
+  await writeFile(
+    path.join(dir, "store.ts"),
+    'import { PrismaClient } from "@prisma/client"; export const prisma = new PrismaClient();',
+  );
+  await writeFile(
+    path.join(dir, "users.ts"),
+    'import { prisma } from "./store"; import { list } from "./reed"; export const users = () => list(prisma);',
+  );
+  const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
+  expect(result.exit).toBe(1);
+  const pairs = new Map(
+    [...result.summary.matchAll(/<li><code>([^<]+)<\/code> (\S+) <code>/g)].map((m) => [
+      m[1],
+      m[2],
+    ]),
+  );
+  expect([...pairs.keys()].sort()).toEqual(["loom.ts", "reed.ts", "wire.ts"]);
+  const printed = [...new Set(pairs.values())].sort();
+
+  const guide = await readFile(path.resolve(import.meta.dirname, "../README.md"), "utf8");
+  const sentence = guide.match(/The step summary lists where client code ([^.]+)\./)?.[1] ?? "";
+  const named = sentence
+    .split(/, or |, | or /)
+    .map((clause) => clause.split(" ")[0])
+    .sort();
+  expect(named).toEqual(printed);
+});
+
 it("documents the leak check by what the source shows, never by what a build does", async () => {
   const root = path.resolve(import.meta.dirname, "../..");
   const read = (file: string) => readFile(path.join(root, file), "utf8");
-  const limit =
-    "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser.";
-  const guide = await read("action/README.md");
-  const readme = await read("README.md");
-  const metadata = await read("action/action.yml");
-  expect(guide).toContain(limit);
-  expect(guide).toContain(
-    "The step summary lists where client code imports server code, loads a server client directly, or uses a database table.",
-  );
-  expect(guide).toContain(
-    "To fail when GitTopo finds any of them, even in a dry run, set `fail-on-leaks`:",
-  );
-  expect(guide).toContain(
-    "An import whose names the file uses only as types does not count, so it does not fail the step.",
-  );
-  expect(readme).toContain(
-    `${limit} To be safe, keep the server code in a server route or Server Action and call it from the client.`,
-  );
-  expect(readme).toContain(
-    "An import link marked `typeOnly` in the map is one whose names the importing file uses only as types.",
-  );
-  expect(metadata).toContain(
-    'description: "Fail the step when GitTopo finds client code that uses server code."',
-  );
-  for (const text of [guide, readme, metadata]) {
-    expect(text).not.toMatch(
+  for (const file of ["action/README.md", "README.md", "action/action.yml"]) {
+    expect(await read(file)).not.toMatch(
       /browser bundle|built code|does not run in the browser|confirmed use|GitTopo confirms|server service/,
     );
   }

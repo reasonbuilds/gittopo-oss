@@ -548,6 +548,41 @@ describe("@gittopo/action", () => {
     expect(cut.stepSummary).not.toContain("client-to-server check left out");
   });
 
+  it("names the test files the changed files reach, and only their count when names are hidden", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "pay.test.ts"),
+      'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+    );
+    const run = (redact: boolean) =>
+      runZeroTrustAction({
+        workingDirectory: dir,
+        owner: "local",
+        name: "pay",
+        commitSha: "abcdef1",
+        dryRun: true,
+        redact,
+        changedFiles: ["pay.ts"],
+      });
+    const named = await run(false);
+    expect(named.ir.nodes.find((node) => node.filePath === "pay.test.ts")?.testFile).toBe(true);
+    expect(named.outputs.testsTouched).toEqual({
+      note: "1 test file is touched by this change.",
+      files: ["pay.test.ts"],
+    });
+    expect(named.stepSummary).toContain(
+      "- **Tests touched:** 1 test file is touched by this change.\n  - `pay.test.ts`",
+    );
+    const hidden = await run(true);
+    expect(hidden.ir.nodes.filter((node) => node.testFile === true)).toHaveLength(1);
+    expect(hidden.outputs.testsTouched).toEqual({ note: "1 test file is touched by this change." });
+    expect(hidden.stepSummary).toContain(
+      "- **Tests touched:** 1 test file is touched by this change.",
+    );
+    expect(hidden.stepSummary).not.toContain("pay.test.ts");
+  });
+
   it("keeps the cycle gate separate from the risk of the changed files", async () => {
     const result = await runZeroTrustAction({
       workingDirectory: FIXTURE_DIR,

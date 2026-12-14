@@ -246,6 +246,38 @@ describe("@gittopo/cli", () => {
     });
     expect(json.subgraphNodeIds).toContain("file:pay.test.ts");
   });
+  it("marks test files when it maps a folder, and says how many it left out of high-impact files", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "__tests__"), { recursive: true });
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "pay.test.ts"),
+      'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+    );
+    await writeFile(
+      path.join(dir, "__tests__/pay.ts"),
+      'import { pay } from "../pay";\nexport const again = pay() === 1;\n',
+    );
+    const scoreCap = createCaptureIO();
+    expect(await runCli(["score", dir], scoreCap.io)).toBe(0);
+    expect(scoreCap.stdout.join("\n")).toContain(
+      "Imports from test files do not count toward high-impact files. 2 test files were left out.",
+    );
+    const map = path.join(dir, "graph.json");
+    expect(await runCli(["analyze", dir, "--out", map], createCaptureIO().io)).toBe(0);
+    const ir = parseGraphIR(JSON.parse(await readFile(map, "utf8")));
+    expect(
+      ir.nodes
+        .filter((node) => node.testFile === true)
+        .map((node) => node.filePath)
+        .sort(),
+    ).toEqual(["__tests__/pay.ts", "pay.test.ts"]);
+    const blastCap = createCaptureIO();
+    expect(await runCli(["blast", map, "--changed", "pay.ts"], blastCap.io)).toBe(0);
+    expect(blastCap.stdout.join("\n")).toContain(
+      "Tests Touched:      __tests__/pay.ts (service), pay.test.ts (service)",
+    );
+  });
   it("reports unlinked database calls without mixing the report into the map", async () => {
     const dir = await makeTempDir();
     await writeFile(path.join(dir, "schema.prisma"), "model Parcel {\n id Int @id\n}");

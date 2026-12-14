@@ -1,5 +1,11 @@
 import path from "node:path";
-import type { ArchLane, GraphDomain, GraphNode, NodeKind } from "@gittopo/graph-ir";
+import {
+  type ArchLane,
+  type GraphDomain,
+  type GraphNode,
+  type NodeKind,
+  isServedByNextjs,
+} from "@gittopo/graph-ir";
 import type { ParsedModule } from "./types.js";
 
 const UTILITY_PATH_PATTERNS: ReadonlyArray<RegExp> = [
@@ -32,7 +38,25 @@ export interface FileClassification {
   appId: string;
   domainId: string;
   isUtility?: boolean;
+  testFile?: boolean;
   apiRoutePattern?: string;
+}
+
+const TEST_FILE_NAME_RE = /.\.(?:test|spec)\../s;
+
+/**
+ * A test file is named *.test.* or *.spec.*, with at least one character before and after the
+ * test part, where a line break counts like any other character, or sits in a __tests__ folder, unless isServedByNextjs in @gittopo/graph-ir calls
+ * it served. That is the one served rule, which the testMaterial mark and the client-to-server
+ * check use too. It takes every file below a folder named pages, also one that Next.js does not
+ * route, so pages/about.test.js is not marked, while a pages folder that itself sits in a
+ * __tests__ folder holds a test app and its files are marked.
+ */
+export function isTestFilePath(filePath: string): boolean {
+  const segments = filePath.split("/");
+  const fileName = segments[segments.length - 1] ?? "";
+  if (!TEST_FILE_NAME_RE.test(fileName) && !segments.includes("__tests__")) return false;
+  return !isServedByNextjs(filePath);
 }
 
 function slugify(raw: string): string {
@@ -318,6 +342,7 @@ export function classifyCodeFile(mod: ParsedModule, isPureBarrel: boolean): File
     appId,
     domainId: `domain:${domainSlug}`,
     ...(isUtility ? { isUtility: true } : {}),
+    ...(isTestFilePath(filePath) ? { testFile: true } : {}),
     ...(apiRoutePattern ? { apiRoutePattern } : {}),
   };
 }

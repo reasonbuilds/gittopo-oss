@@ -19,6 +19,7 @@ export {
   classifyCodeFile,
   extractApiRoutePattern,
   formatDomainLabel,
+  isTestFilePath,
   matchApiRouteUrl,
 } from "./classifier.js";
 export { type DrizzleExtractionResult, extractDrizzleSchemas } from "./drizzle-extractor.js";

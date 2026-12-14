@@ -25,6 +25,8 @@ import(workerData.dist).then((m) => {
     { text: "x".repeat(20000), names },
   ];
   let sent = 0;
+  const many = Array.from({ length: 200000 }, (_, i) => "n" + i);
+  sent += m.serializeCompactToolOutput({ many }, {}, 200000).length;
   for (const answer of answers) {
     for (const max of [200, 1000, 10000]) {
       sent += m.serializeCompactToolOutput(answer, {}, max).length;

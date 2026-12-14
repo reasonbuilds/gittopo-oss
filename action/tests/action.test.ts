@@ -21,6 +21,7 @@ import {
   runMain,
   runZeroTrustAction,
 } from "../src/index.js";
+import { REDACT_WITHOUT_KEY } from "../src/runner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = path.resolve(__dirname, "../../fixtures/next-saas-demo");
@@ -400,6 +401,69 @@ describe("@gittopo/action", () => {
     for (const node of fileNodes) {
       expect(node.filePath?.startsWith("redacted/")).toBe(true);
     }
+  });
+
+  it("hides every name with redact-key, keeps ids for the same key, and warns without one", async () => {
+    const tmpDir = await makeTempDir();
+    const run = (file: string, redactKey?: string) =>
+      runZeroTrustAction({
+        workingDirectory: FIXTURE_DIR,
+        owner: "acme",
+        name: "next-saas-demo",
+        commitSha: "1234567890abcdef",
+        redact: true,
+        dryRun: true,
+        outFile: path.join(tmpDir, file),
+        ...(redactKey ? { redactKey } : {}),
+      });
+    const first = await run("a.json", "a secret value");
+    const body = await readFile(path.join(tmpDir, "a.json"), "utf8");
+    for (const name of ["invoices", "subscriptions", "Billing", "Checkout", "Stripe", "OpenAI"]) {
+      expect(body).not.toContain(name);
+    }
+    expect(`${body}${JSON.stringify(first)}`).not.toContain("a secret value");
+    expect(first.warnings).not.toContain(REDACT_WITHOUT_KEY);
+    expect((await run("b.json", "a secret value")).ir.nodes.map((n) => n.id)).toEqual(
+      first.ir.nodes.map((n) => n.id),
+    );
+    const keyless = await run("c.json");
+    expect(keyless.warnings).toContain(REDACT_WITHOUT_KEY);
+    expect(keyless.ir.nodes.map((n) => n.id)).not.toEqual(first.ir.nodes.map((n) => n.id));
+  });
+
+  it("masks redact-key first and keeps it out of its environment and every output", async () => {
+    const key = "redact-key-value-0123456789";
+    const tmpDir = await makeTempDir();
+    const outFile = path.join(tmpDir, "graph.json");
+    const summary = path.join(tmpDir, "summary.md");
+    const outputs = path.join(tmpDir, "outputs");
+    const lines: string[] = [];
+    const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      lines.push(String(chunk).trimEnd());
+      return true;
+    });
+    process.env["INPUT_REDACT-KEY"] = key;
+    let result: Awaited<ReturnType<typeof runMain>>;
+    try {
+      result = await runMain({
+        "INPUT_WORKING-DIRECTORY": FIXTURE_DIR,
+        "INPUT_DRY-RUN": "true",
+        INPUT_REDACT: "true",
+        "INPUT_REDACT-KEY": key,
+        "INPUT_OUT-FILE": outFile,
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: outputs,
+      });
+    } finally {
+      write.mockRestore();
+    }
+    expect(lines[0]).toBe(`::add-mask::${key}`);
+    expect(lines.slice(1).join("\n")).not.toContain(key);
+    expect(process.env["INPUT_REDACT-KEY"]).toBeUndefined();
+    expect(result.redacted).toBe(true);
+    const written = [JSON.stringify(result), await readFile(outFile, "utf8")];
+    written.push(await readFile(summary, "utf8"), await readFile(outputs, "utf8"));
+    expect(written.join("\n")).not.toContain(key);
   });
 
   it("fails with exitCode 1 when failOnCycles is enabled and cycles exist", async () => {

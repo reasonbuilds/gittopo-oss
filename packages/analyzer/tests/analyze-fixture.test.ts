@@ -5,6 +5,7 @@ import {
   GITTOPO_CLI_COMMAND,
   assertZeroSourceCodeEgress,
   computeBlastRadius,
+  computePrArchitectureDiff,
   detectClientToServerLeaks,
   detectCycles,
   generateCompactAgentContext,
@@ -256,21 +257,18 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect({ ...runA, generatedAt: "fixed" }).toEqual({ ...runB, generatedAt: "fixed" });
   });
 
-  it("redacts file paths and exported symbols with a per-run cryptographic salt when redact=true", async () => {
-    const redactedA = await analyzeRepository({
-      rootDir: FIXTURE_DIR,
-      owner: "acme",
-      name: "next-saas-demo",
-      commitSha: "1234567",
-      redact: true,
-    });
-    const redactedB = await analyzeRepository({
-      rootDir: FIXTURE_DIR,
-      owner: "acme",
-      name: "next-saas-demo",
-      commitSha: "1234567",
-      redact: true,
-    });
+  it("redacts file paths and exported symbols, with the same ids for the same key", async () => {
+    const run = (redactKey?: string) =>
+      analyzeRepository({
+        rootDir: FIXTURE_DIR,
+        owner: "acme",
+        name: "next-saas-demo",
+        commitSha: "1234567",
+        redact: true,
+        ...(redactKey !== undefined ? { redactKey } : {}),
+      });
+    const redactedA = await run("first key");
+    const redactedB = await run("first key");
 
     expect(redactedA.redacted).toBe(true);
     expect(() => parseGraphIR(redactedA)).not.toThrow();
@@ -281,12 +279,25 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(serializedA).not.toContain("lib/billing.ts");
     expect(serializedA).not.toContain("createCheckout");
     expect(serializedA).not.toContain("STRIPE_WEBHOOK_SECRET");
+    expect(serializedA).not.toContain("first key");
 
-    // Per-run random salt ensures two redacted runs produce different path hashes
-    const fileIdsA = redactedA.nodes.filter((n) => n.id.startsWith("file:")).map((n) => n.id);
-    const fileIdsB = redactedB.nodes.filter((n) => n.id.startsWith("file:")).map((n) => n.id);
-    expect(fileIdsA.length).toBeGreaterThan(5);
-    expect(fileIdsA).not.toEqual(fileIdsB);
+    const fileIds = (ir: typeof redactedA) =>
+      ir.nodes.filter((n) => n.id.startsWith("file:")).map((n) => n.id);
+    expect(fileIds(redactedA).length).toBeGreaterThan(5);
+    expect({ ...redactedA, generatedAt: "fixed" }).toEqual({ ...redactedB, generatedAt: "fixed" });
+    const diff = computePrArchitectureDiff(redactedA, redactedB, []);
+    expect([
+      diff.addedNodeIds,
+      diff.removedNodeIds,
+      diff.addedEdgeIds,
+      diff.removedEdgeIds,
+      diff.changedNodeIds,
+      diff.shouldComment,
+    ]).toEqual([[], [], [], [], [], false]);
+
+    expect(fileIds(await run("second key"))).not.toEqual(fileIds(redactedA));
+    // Without a key each run draws its own, so two such runs share no ids
+    expect(fileIds(await run())).not.toEqual(fileIds(await run()));
   });
 
   it("supports Next.js Pages Router pages and API routes plus maxFiles truncation", async () => {

@@ -57,6 +57,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
   const workspaceToken = readWorkspaceToken(env);
+  const redactKey = readRawInput(env, "redact-key");
   const rawMaxFiles = readRawInput(env, "max-files");
   const maxFiles =
     rawMaxFiles === undefined || rawMaxFiles === ""
@@ -92,6 +93,7 @@ export function readActionOptionsFromEnv(env: NodeJS.ProcessEnv): ZeroTrustActio
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(workspaceToken ? { workspaceToken } : {}),
+    ...(redactKey ? { redactKey } : {}),
     ...(maxFiles !== undefined ? { maxFiles } : {}),
     ...(defaultBranch ? { defaultBranch } : {}),
     ...(ref ? { ref } : {}),
@@ -111,7 +113,14 @@ export async function runMain(
   if (workspaceToken && isSendableWorkspaceToken(workspaceToken)) {
     process.stdout.write(`::add-mask::${escapeCommandData(workspaceToken)}\n`);
   }
-  for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
+  const redactKey = readRawInput(inputs, "redact-key");
+  if (redactKey) process.stdout.write(`::add-mask::${escapeCommandData(redactKey)}\n`);
+  for (const key of [
+    "INPUT_WORKSPACE-TOKEN",
+    "INPUT_WORKSPACE_TOKEN",
+    "INPUT_REDACT-KEY",
+    "INPUT_REDACT_KEY",
+  ]) {
     Reflect.deleteProperty(process.env, key);
   }
   const options = readActionOptionsFromEnv(inputs);

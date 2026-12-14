@@ -1700,7 +1700,7 @@ describe("client-to-server leaks need proof of server code", () => {
       '"use client" file components/role-picker.tsx loads lib/db.ts with a dynamic import(), which holds server code: it uses the server client Prisma. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads.',
     );
     expect(byClient.get("components/loader.tsx")?.summary).toBe(
-      '"use client" file components/loader.tsx loads lib/db.ts for its side effects, which holds server code: it uses the server client Prisma. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads.',
+      '"use client" file components/loader.tsx loads lib/db.ts, which holds server code: it uses the server client Prisma. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads.',
     );
     expect(byClient.get("components/stats.tsx")).toMatchObject({
       title: "Client file uses a database table: components/stats.tsx -> User",
@@ -1718,7 +1718,7 @@ describe("client-to-server leaks need proof of server code", () => {
       'Fix the client-to-server boundary leak where `components/role-picker.tsx` (`"use client"`) loads `lib/db.ts` with a dynamic import() (line 3).',
     );
     expect(promptFor("components/loader.tsx")).toBe(
-      'Fix the client-to-server boundary leak where `components/loader.tsx` (`"use client"`) loads `lib/db.ts` for its side effects (line 3).',
+      'Fix the client-to-server boundary leak where `components/loader.tsx` (`"use client"`) loads `lib/db.ts` (line 3).',
     );
     expect(promptFor("components/stats.tsx")).toBe(
       'Fix the client-to-server boundary leak where `components/stats.tsx` (`"use client"`) calls the database itself on table User (defined in prisma/schema.prisma) (line 3).',
@@ -1789,7 +1789,7 @@ describe("client-to-server leaks need proof of server code", () => {
       "loads lib/db.ts with a dynamic import()",
     );
     expect(namedText.get("components/loader.tsx")).toContain(
-      "loads lib/db.ts for its side effects",
+      "components/loader.tsx loads lib/db.ts, which holds server code",
     );
     expect(namedText.get("components/users.tsx")).toContain(
       "imports lib/db.ts, which holds server code: it uses the server client Prisma. Names in its imports of lib/db.ts: getUsers.",
@@ -2148,7 +2148,9 @@ describe("the rule that decides what proves server code", () => {
     expect(lines).toContain(
       "- `Prisma` is also used by `lib/db.ts`. Keep its server exports backward-compatible.",
     );
-    expect(lines).toContain("1. Remove the run-time import of `Prisma` from `components/c.tsx`.");
+    expect(lines).toContain(
+      "1. Remove from `components/c.tsx` what loads `Prisma` at run time: its import, require() or re-export of `Prisma`, or, if it imports `Prisma` through a file that re-exports it (such as an index file), the names it takes from that file that come from `Prisma`.",
+    );
     expect(prompt).not.toContain("app/page.tsx");
     expect(prompt).not.toMatch(/\bdirect(ly)? (runtime )?import/);
   });
@@ -2626,7 +2628,7 @@ describe("the words of the client-to-server check", () => {
       `"use client" file components/panel.tsx imports lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. Names in its imports of lib/checker/utils.ts: getTimingPhases and regionFormatter. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
     );
     expect(summaryOf("a side-effect import of a file that queries a table")).toBe(
-      `"use client" file components/panel.tsx loads lib/seed.ts for its side effects, which holds server code: it queries User. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads.`,
+      `"use client" file components/panel.tsx loads lib/seed.ts, which holds server code: it queries User. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads.`,
     );
     expect(summaryOf("a proven server client next to a likely query")).toBe(
       `"use client" file components/panel.tsx imports lib/lookup.ts. Names in its imports of lib/lookup.ts: lookup. The query to Order is likely, not proven. lib/lookup.ts holds server code because it uses the server client Prisma. ${LIMIT} To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
@@ -2692,6 +2694,28 @@ describe("the words of the client-to-server check", () => {
     expect(first(hidden)).toBe(
       '"use client" file components/panel.tsx imports lib/lookup.ts, which holds server code: it queries Order. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads.',
     );
+  });
+
+  it("keeps a server client's names in the repair prompt of a hidden map, which keeps them readable", () => {
+    const named = graphWith(
+      [
+        clientNode,
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+      ],
+      [edge(client, "sdk:postgres", "sdk_call", ["Pool"])],
+    );
+    const hidden: GraphIR = { ...named, redacted: true };
+    for (const graph of [named, hidden]) {
+      expect(generateFixPrompts(graph)[0]?.prompt.split("\n")[0]).toBe(
+        'Fix the client-to-server boundary leak where `components/panel.tsx` (`"use client"`) uses `PostgreSQL` at run time through `Pool` (line 3).',
+      );
+    }
   });
 
   it("gives repair prompts the same limit and an impact line that names no bundle", () => {

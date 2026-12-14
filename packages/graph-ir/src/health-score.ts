@@ -1166,9 +1166,11 @@ export function describeServerCodeProof(
 }
 
 /**
- * How the client file loads the target: by a static import, with a dynamic import(), or for its
- * side effects. With `namesHidden` (see mapHidesLinkNames) the map cannot show which of these it
- * is, so the text says only "imports".
+ * How the client file loads the target. The map holds the names of a static import, "import()" for
+ * a dynamic import, and "*" for a side-effect import, a require() call or an `export * from` (see
+ * analyzeRepository in packages/analyzer/src/analyze.ts). The "*" mark cannot tell these apart, so
+ * it reads only "loads". With `namesHidden` (see mapHidesLinkNames) the map cannot show which of
+ * these it is, so the text says only "imports".
  */
 export function describeHowImported(
   leak: ClientToServerLeakDetail,
@@ -1179,7 +1181,7 @@ export function describeHowImported(
   if (importedNames(leak).length > 0) ways.push(`imports ${leak.targetRef}`);
   if (leak.symbols.includes("import()"))
     ways.push(`loads ${leak.targetRef} with a dynamic import()`);
-  if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef} for its side effects`);
+  if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef}`);
   if (ways.length === 0) ways.push(`imports ${leak.targetRef}`);
   return joinList(ways);
 }

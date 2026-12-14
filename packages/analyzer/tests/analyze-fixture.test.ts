@@ -700,7 +700,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         ],
         [
           "components/setup.tsx",
-          `"use client" file components/setup.tsx loads lib/checker/utils.ts for its side effects, ${proof}.`,
+          `"use client" file components/setup.tsx loads lib/checker/utils.ts, ${proof}.`,
         ],
       ]),
     );
@@ -818,7 +818,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       namespace: named("u"),
       typebeside: named("Cfg and fmt"),
       dynamic: `loads lib/t.ts with a dynamic import(), ${proof} ${limit}.`,
-      sideeffect: `loads lib/t.ts for its side effects, ${proof} ${limit}.`,
+      sideeffect: `loads lib/t.ts, ${proof} ${limit}.`,
       several: `imports lib/t.ts and loads lib/t.ts with a dynamic import(), ${proof} Names in its imports of lib/t.ts: fmt, persist, and u. ${limit}${advice}`,
     };
     expect(Object.fromEntries(summaries)).toEqual(
@@ -843,6 +843,107 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     expect(promptLine("several")).toBe(
       'Fix the client-to-server boundary leak where `components/several.tsx` (`"use client"`) imports `lib/t.ts` and loads `lib/t.ts` with a dynamic import() (names in its imports: `fmt`, `persist`, `u`) (line 2).',
     );
+  });
+
+  it("words each source form behind the map's import marks by what is true of all of them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-marks-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const clients: Record<string, string> = {
+      sideeffect: `import "../lib/t";\nexport const a = 1;`,
+      require: `const t = require("../lib/t");\nexport const a = () => t.fmt("eu");`,
+      exportstar: `export * from "../lib/t";`,
+      dynamic: `export const a = async () => (await import("../lib/t")).fmt("eu");`,
+      throughindex: `import { fmt } from "../lib";\nexport const a = () => fmt("eu");`,
+    };
+    const files: Record<string, string> = {
+      "lib/t.ts": `
+        import { Redis } from "@upstash/redis";
+        export function fmt(region: string) {
+          return region.toUpperCase();
+        }
+        export async function store(id: string) {
+          await Redis.fromEnv().set(id, "1");
+        }
+      `,
+      "lib/index.ts": `export { fmt } from "./t";\n`,
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-marks",
+      commitSha: "eeeeeee",
+    });
+
+    const symbolsOf = (name: string) =>
+      ir.edges.find((e) => e.source === `file:components/${name}.tsx` && e.kind === "import")
+        ?.symbols;
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, symbolsOf(name)]))).toEqual(
+      {
+        sideeffect: ["*"],
+        require: ["*"],
+        exportstar: ["*"],
+        dynamic: ["import()"],
+        throughindex: ["fmt"],
+      },
+    );
+
+    const proof = "which holds server code: it uses the server client Upstash Redis.";
+    const limit =
+      'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
+    const summaries = new Map(
+      scoreRepoHealth(ir)
+        .issues.filter((i) => i.category === "boundary_leak")
+        .map((i) => [i.affectedFiles[0]?.replace(/^components\/|\.tsx$/g, ""), i.summary]),
+    );
+    const expected: Record<string, string> = {
+      sideeffect: `loads lib/t.ts, ${proof} ${limit}.`,
+      require: `loads lib/t.ts, ${proof} ${limit}.`,
+      exportstar: `loads lib/t.ts, ${proof} ${limit}.`,
+      dynamic: `loads lib/t.ts with a dynamic import(), ${proof} ${limit}.`,
+      throughindex: `imports lib/t.ts, ${proof} Names in its imports of lib/t.ts: fmt. ${limit}; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
+    };
+    expect(Object.fromEntries(summaries)).toEqual(
+      Object.fromEntries(
+        Object.entries(expected).map(([name, text]) => [
+          name,
+          `"use client" file components/${name}.tsx ${text}`,
+        ]),
+      ),
+    );
+
+    const prompts = generateFixPrompts(ir);
+    const promptOf = (name: string) =>
+      prompts.find((p) => p.affectedFiles[0] === `components/${name}.tsx`)?.prompt.split("\n") ??
+      [];
+    const how = (name: string) => promptOf(name)[0]?.replace(/^.*\(`"use client"`\) /, "");
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, how(name)]))).toEqual({
+      sideeffect: "loads `lib/t.ts` (line 2).",
+      require: "loads `lib/t.ts` (line 2).",
+      exportstar: "loads `lib/t.ts` (line 2).",
+      dynamic: "loads `lib/t.ts` with a dynamic import() (line 2).",
+      throughindex: "imports `lib/t.ts` (names in its imports: `fmt`) (line 2).",
+    });
+    for (const name of Object.keys(clients)) {
+      expect(promptOf(name).filter((line) => /^[14]\. /.test(line))).toEqual([
+        `1. Remove from \`components/${name}.tsx\` what loads \`lib/t.ts\` at run time: its import, require() or re-export of \`lib/t.ts\`, or, if it imports \`lib/t.ts\` through a file that re-exports it (such as an index file), the names it takes from that file that come from \`lib/t.ts\`.`,
+        '4. Confirm no `"use client"` component loads `lib/t.ts` or its database/server dependencies, directly or through a file that re-exports them.',
+      ]);
+    }
+    for (const text of [...summaries.values(), ...prompts.map((p) => p.prompt)]) {
+      expect(text).not.toMatch(/side effect/);
+    }
   });
 
   it("follows the compiler settings for kept value imports and reports a client that uses a database driver", async () => {

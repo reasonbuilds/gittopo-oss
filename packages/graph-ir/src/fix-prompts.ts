@@ -126,7 +126,7 @@ function describeImportForPrompt(
   if (leak.symbols.includes("import()")) {
     ways.push(`loads \`${targetRef}\` with a dynamic import()`);
   }
-  if (leak.symbols.includes("*")) ways.push(`loads \`${targetRef}\` for its side effects`);
+  if (leak.symbols.includes("*")) ways.push(`loads \`${targetRef}\``);
   if (ways.length === 0) ways.push(`imports \`${targetRef}\``);
   const how = ways.join(" and ");
   if (names.length === 0) return how;
@@ -279,10 +279,10 @@ function buildBoundaryLeakPrompt(
             : `4. Confirm no \`"use client"\` file imports a database table object.`,
       ]
     : [
-        `1. Remove the run-time import of \`${targetRef}\` from \`${sourceRef}\`.`,
+        `1. Remove from \`${sourceRef}\` what loads \`${targetRef}\` at run time: its import, require() or re-export of \`${targetRef}\`, or, if it imports \`${targetRef}\` through a file that re-exports it (such as an index file), the names it takes from that file that come from \`${targetRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
-        `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,
+        `4. Confirm no \`"use client"\` component loads \`${targetRef}\` or its database/server dependencies, directly or through a file that re-exports them.`,
       ];
 
   const prompt = [

@@ -41,6 +41,8 @@ export interface ZeroTrustActionOptions {
   webUrl?: string;
   audience?: string;
   redact?: boolean;
+  /** Key of the hash that hides names. Never written to the map, the summary or a log. */
+  redactKey?: string;
   dryRun?: boolean;
   failOnCycles?: boolean;
   failOnLeaks?: boolean;
@@ -373,6 +375,8 @@ function describeTestsTouched(tests: { note: string; files?: string[] }): string
 }
 
 const BASE_PREFIX = "Pull request base: ";
+export const REDACT_WITHOUT_KEY =
+  "redact is on without redact-key, so this run hid names with a key of its own. Its ids match no other run, so maps cannot be compared. Store a secret value as a GitHub secret and pass it as redact-key to keep ids the same.";
 const LEAK_CHECK_PARTIAL =
   "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
 
@@ -526,7 +530,9 @@ export async function runZeroTrustAction(
       : []),
   ];
   const prepared = prepareUploadPayload(
-    redact ? canonicalizeGraphIR(redactGraphIR(analyzed, undefined, redactedIds)) : analyzed,
+    redact
+      ? canonicalizeGraphIR(redactGraphIR(analyzed, options.redactKey, redactedIds))
+      : analyzed,
   );
   const redactedNames = redact
     ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label]))
@@ -659,6 +665,7 @@ export async function runZeroTrustAction(
     warnings: [
       ...fileLimitNotices,
       ...(leakCheckPartial ? [LEAK_CHECK_PARTIAL] : []),
+      ...(redact && !options.redactKey ? [REDACT_WITHOUT_KEY] : []),
       ...(riskWarning ? [riskWarning] : []),
       ...(uploadWarning ? [uploadWarning] : []),
       ...(uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []),

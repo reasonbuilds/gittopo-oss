@@ -8,6 +8,8 @@ export interface AnalyzeRepositoryOptions {
   defaultBranch?: string;
   ref?: string;
   redact?: boolean;
+  /** Key of the hash that hides names when redact is set. Without it each run draws its own key. */
+  redactKey?: string;
   maxFiles?: number;
   onReport?: (report: { unlinkedDatabaseCalls: number }) => void;
 }

@@ -106,6 +106,15 @@ describe("what a run did not read, in every command", () => {
     expect(cap.stderr).toEqual([...NOTICES, ...NAMES]);
   });
 
+  it("`analyze --redact` prints the counts without the names", async () => {
+    const cap = capture();
+    cap.io.env = { GITTOPO_REDACT_KEY: "a key" };
+    expect(await runCli(["analyze", repo, ...ANALYZE_META, "--redact", "--out", "-"], cap.io)).toBe(
+      0,
+    );
+    expect(cap.stderr).toEqual(NOTICES.filter((line) => !line.startsWith("  ")));
+  });
+
   it("`check` and `score` print the counts in text mode and add them to JSON", async () => {
     for (const command of ["check", "score"]) {
       const text = capture();

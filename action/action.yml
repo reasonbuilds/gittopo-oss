@@ -23,9 +23,13 @@ inputs:
     required: false
     default: "https://api.gittopo.com"
   redact:
-    description: "Hash file paths and internal symbol names with a salted SHA-256 redactor before egress."
+    description: "Hide names before upload. File paths, symbol names and the names of tables, areas, apps and outside packages become HMAC-SHA-256 hashes. The repository owner and name, the branch and the commit stay readable, because the upload is filed under them. Set redact-key to keep ids the same between runs."
     required: false
     default: "false"
+  redact-key:
+    description: "Optional secret key of the redact hash. Store it as a GitHub secret and pass the secret here. Runs with the same key give the same ids, so their maps can be compared. The Action registers the value with GitHub's add-mask command, removes it from its own environment before it starts any program, and never writes it to the map, an output, the step summary or a log. Left empty with redact on, each run uses a key of its own, its ids match no other run, and the step warns."
+    required: false
+    default: ""
   dry-run:
     description: "Analyze and verify zero-source-code egress offline without requesting OIDC or uploading."
     required: false

@@ -980,9 +980,9 @@ export async function analyzeRepositoryWithCoverage(
   // Apply gravity-sink utility scoring
   ir = applyUtilityScoring(ir);
 
-  // Optional salted SHA-256 redaction
+  // Optional keyed hash of every name (HMAC-SHA-256)
   if (options.redact) {
-    ir = redactGraphIR(ir);
+    ir = redactGraphIR(ir, options.redactKey);
   }
 
   // Deterministic canonicalization + strict zero-trust schema validation

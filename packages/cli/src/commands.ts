@@ -45,6 +45,8 @@ import { detectRepoMetadata } from "./git-meta.js";
 export interface CliIO {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
+  /** Where GITTOPO_REDACT_KEY is read. Defaults to the process environment. */
+  env?: NodeJS.ProcessEnv;
   /** The command that runs this CLI for the user, used in printed texts. */
   command?: string;
 }
@@ -95,11 +97,15 @@ Usage:
   ${command} check [dir] [--fail-on-cycles] [--include-utilities] [--max-files n] [--json]
 
 Options:
+  --redact             On analyze, hide every name with a keyed hash. The key is read from GITTOPO_REDACT_KEY.
   --include-utilities  On check, include a true shared helper in the loop check. Does not change which files change impact lists.
   --max-files n        Read at most n code files (default: all); dropped files are reported
   -h, --help           Show help
   -v, --version        Show CLI version`);
 }
+
+const REDACT_WITHOUT_KEY =
+  "GITTOPO_REDACT_KEY is not set, so this run hid names with a key of its own. Its ids match no other run, so maps cannot be compared. Set GITTOPO_REDACT_KEY to the same secret value on every run to keep ids the same.";
 
 function likelyQuerySummary(ir: GraphIR): string | undefined {
   const count = ir.edges.filter(
@@ -192,6 +198,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   const defaultBranch =
     typeof parsed.values.branch === "string" ? parsed.values.branch : detected.defaultBranch;
   const redact = Boolean(parsed.values.redact);
+  const redactKey = redact ? (io.env ?? process.env).GITTOPO_REDACT_KEY : undefined;
   const dryRun = Boolean(parsed.values["dry-run"]);
 
   let maxFiles: number | undefined;
@@ -210,6 +217,7 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
     commitSha,
     ...(defaultBranch ? { defaultBranch } : {}),
     redact,
+    ...(redactKey ? { redactKey } : {}),
     onReport: (report) => {
       unlinkedDatabaseCalls = report.unlinkedDatabaseCalls;
     },
@@ -220,7 +228,11 @@ export async function runAnalyzeCommand(args: string[], io: CliIO = DEFAULT_IO):
   assertZeroSourceCodeEgress(ir);
   const validated = parseGraphIR(ir);
   const notice = fileLimitNotice(validated, droppedCodeFiles);
-  const coverageLines = [...runCoverageNotices(validated, coverage), ...runCoverageNames(coverage)];
+  const coverageLines = [
+    ...runCoverageNotices(validated, coverage),
+    ...(validated.redacted ? [] : runCoverageNames(coverage)),
+  ];
+  if (redact && !redactKey) io.stderr(REDACT_WITHOUT_KEY);
   const elapsedMs = Date.now() - startedAt;
 
   if (dryRun) {

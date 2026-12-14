@@ -8,6 +8,16 @@ var __export = (target, all) => {
 import path9 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
+// ../packages/graph-ir/dist/area-names.js
+function idBody(domainId) {
+  return domainId.startsWith("domain:") ? domainId.slice("domain:".length) : domainId;
+}
+function areaNameFromId(domainId) {
+  const body = idBody(domainId);
+  const colon = body.lastIndexOf(":");
+  return colon === -1 ? body : body.slice(colon + 1);
+}
+
 // ../packages/graph-ir/dist/helper-rule.js
 var HELPER_NAME_PATTERNS = [
   /(^|\/)(utils?|helpers?|common|shared|constants?|types?|logger|logging|formatters?|cn)(\/|\.|$)/i,
@@ -730,7 +740,91 @@ function isNodeModuleWithoutBrowserBuild(specifier) {
 }
 
 // ../packages/graph-ir/dist/health-score.js
+var KNOWN_AI_SDK_IDS = /* @__PURE__ */ new Set([
+  "sdk:openai",
+  "sdk:anthropic",
+  "sdk:google-genai",
+  "sdk:vercel-ai",
+  "sdk:langchain",
+  "sdk:mastra",
+  "sdk:replicate",
+  "sdk:groq",
+  "sdk:cohere",
+  "sdk:pinecone",
+  "sdk:qdrant",
+  "sdk:mistral",
+  "sdk:ollama",
+  "sdk:together-ai",
+  "sdk:openrouter",
+  "sdk:aws-bedrock"
+]);
+var SHARED_FOUNDATION_DOMAIN_SLUGS = /* @__PURE__ */ new Set([
+  "ui",
+  "components",
+  "lib",
+  "utils",
+  "shared",
+  "common",
+  "types",
+  "config",
+  "constants",
+  "hooks",
+  "styles",
+  "data",
+  "schema",
+  "schemas",
+  "core",
+  "db",
+  "database",
+  "prisma",
+  "drizzle",
+  "swr",
+  "state",
+  "layout",
+  "layouts",
+  "context",
+  "test",
+  "tests",
+  "e2e",
+  "examples",
+  "tooling"
+]);
+var EXEMPT_HOTSPOT_DOMAIN_SLUGS = /* @__PURE__ */ new Set([
+  "ui",
+  "components",
+  "lib",
+  "utils",
+  "shared",
+  "common",
+  "types",
+  "config",
+  "constants",
+  "hooks",
+  "styles",
+  "theme",
+  "icons",
+  "locale",
+  "i18n",
+  "dayjs",
+  "date",
+  "errors",
+  "error",
+  "schema",
+  "schemas",
+  "generated",
+  "context",
+  "swr",
+  "tests",
+  "test",
+  "e2e",
+  "examples",
+  "app-tests",
+  "test-server"
+]);
 var TEST_OR_STORY_PATH_RE = /\.(?:test|spec|stories|story|e2e)\.[cm]?[tj]sx?$|(^|\/)(?:__tests__|__mocks__|tests?|e2e|cypress|playwright|fixtures?|mocks?|testcontainers?|test-server|app-tests|seeds?|stories|storybook)(\/|$)/i;
+var EXAMPLE_PATH_RE = /(^|\/)(?:examples?|demos?)(\/|$)/i;
+var EXEMPT_HOTSPOT_PATH_RE = /(^|[/._-])(ui|design-system|components?|primitives?|buttons?|icons?|badges?|tooltips?|spinners?|modals?|dialogs?|inputs?|hooks?|utils?|utilities|helpers?|cn|classnames|clsx|types?|constants?|consts?|styles?|themes?|locales?|i18n|translations?|dayjs|dates?|errors?|errorHandler|generated|generated-metadata|__generated__|schema|schemas|version|isomorphic|params|swr)([/._-]|$)/i;
+var REACT_HOOK_FILE_RE = /(^|\/)(?:use[A-Z]|use-)[^/]*\.[cm]?[tj]sx?$/;
 function compareLex3(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -825,6 +919,21 @@ function countTestClientFilesLeftOut(graph) {
 }
 function describeTestClientFilesLeftOut(count) {
   return `The client-to-server check left out ${pluralize(count, "client file")} in tests, stories or fixtures, because this map records no import of ${count === 1 ? "it" : "them"} from outside such files.`;
+}
+function isTestOrExamplePath(filePath) {
+  return TEST_OR_STORY_PATH_RE.test(filePath) || EXAMPLE_PATH_RE.test(filePath);
+}
+function isSharedArea(domainId) {
+  return SHARED_FOUNDATION_DOMAIN_SLUGS.has(areaNameFromId(domainId));
+}
+function isHotspotExemptName(node) {
+  const domainSlug = node.domainId ? areaNameFromId(node.domainId) : "";
+  if (EXEMPT_HOTSPOT_DOMAIN_SLUGS.has(domainSlug))
+    return true;
+  const candidatePath = node.filePath ?? node.label ?? "";
+  if (REACT_HOOK_FILE_RE.test(candidatePath))
+    return true;
+  return EXEMPT_HOTSPOT_PATH_RE.test(candidatePath);
 }
 function formatNodeRef(node, fallbackId) {
   if (!node)
@@ -8925,36 +9034,49 @@ function extractModuleInfo(filePath, sourceText, emitOptions = DEFAULT_EMIT_OPTI
 }
 
 // ../packages/analyzer/dist/redactor.js
-import { createHash, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import path3 from "node:path";
-function sha256Hex(salt, namespace, value, length) {
-  return createHash("sha256").update(`${salt}:${namespace}:${value}`).digest("hex").slice(0, length);
+var HASH_HEX_DIGITS = 32;
+var RANDOM_KEY_BYTES = 32;
+var LOAD_SYMBOLS = /* @__PURE__ */ new Set(["*", "import()"]);
+function prefixOf(id) {
+  return id.slice(0, id.indexOf(":") + 1);
 }
-function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) {
-  const salt = saltOverride ?? randomBytes(16).toString("hex");
-  const redactedNodes = ir.nodes.map((node) => {
-    const hashSymbol = (sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`;
-    if (node.filePath) {
-      const ext = path3.extname(node.filePath);
-      const pathHash = sha256Hex(salt, "path", node.filePath, 16);
-      const redactedPath = `redacted/${pathHash}${ext}`;
-      const isFileNode = node.id.startsWith("file:");
-      const redactedId = isFileNode ? `file:${redactedPath}` : node.id;
-      nodeIdMap.set(node.id, redactedId);
-      const { summary: _omitSummary2, ...rest2 } = node;
-      return {
-        ...rest2,
-        id: redactedId,
-        label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
-        filePath: redactedPath,
-        exportedSymbols: node.exportedSymbols.map(hashSymbol)
-      };
-    }
-    nodeIdMap.set(node.id, node.id);
+function nodeMarks(node) {
+  return {
+    ...hasHelperName(node) ? { helperName: true } : {},
+    ...node.filePath && isTestOrExamplePath(node.filePath) ? { testOrExample: true } : {},
+    ...isHotspotExemptName(node) ? { hotspotExemptName: true } : {},
+    ...node.filePath && hasSensitiveName(node.filePath) ? { sensitiveName: true } : {},
+    ...node.kind === "external_sdk" && KNOWN_AI_SDK_IDS.has(node.id) ? { aiSdk: true } : {}
+  };
+}
+function redactGraphIR(ir, key, nodeIdMap = /* @__PURE__ */ new Map()) {
+  const secret = key || randomBytes(RANDOM_KEY_BYTES).toString("hex");
+  const hash = (kind, value) => createHmac("sha256", secret).update(`${kind}\0${value}`).digest("hex").slice(0, HASH_HEX_DIGITS);
+  const hashSymbol = (symbol) => LOAD_SYMBOLS.has(symbol) ? symbol : symbol.split(".").map((part) => `sym_${hash("symbol", part)}`).join(".");
+  const hiddenPath = (filePath) => `redacted/${hash("path", filePath)}${path3.extname(filePath)}`;
+  const hiddenId = (id) => {
+    if (id.startsWith("file:"))
+      return `file:${hiddenPath(id.slice("file:".length))}`;
+    const prefix = prefixOf(id);
+    return `${prefix}${hash(prefix, id.slice(prefix.length))}`;
+  };
+  const shownName = (id) => id.startsWith("file:") ? path3.basename(id) : id.slice(prefixOf(id).length);
+  for (const node of ir.nodes)
+    nodeIdMap.set(node.id, hiddenId(node.id));
+  const nodes = ir.nodes.map((node) => {
     const { summary: _omitSummary, ...rest } = node;
+    const id = hiddenId(node.id);
     return {
       ...rest,
-      exportedSymbols: node.exportedSymbols.map(hashSymbol)
+      id,
+      label: shownName(id),
+      ...node.filePath ? { filePath: hiddenPath(node.filePath) } : {},
+      ...node.domainId ? { domainId: hiddenId(node.domainId) } : {},
+      ...node.appId ? { appId: hiddenId(node.appId) } : {},
+      exportedSymbols: node.exportedSymbols.map(hashSymbol),
+      ...nodeMarks(node)
     };
   });
   const edgeBuckets = /* @__PURE__ */ new Map();
@@ -8962,7 +9084,8 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
     const newSource = nodeIdMap.get(edge.source) ?? edge.source;
     const newTarget = nodeIdMap.get(edge.target) ?? edge.target;
     const newId = `${newSource}->${newTarget}:${edge.kind}`;
-    const newSymbols = edge.kind === "sdk_call" ? edge.symbols : edge.symbols.map((sym) => `sym_${sha256Hex(salt, "sym", sym, 12)}`);
+    const newSymbols = edge.symbols.map(hashSymbol);
+    const provesServerCode = edge.kind === "sdk_call" && isServerClientUse(edge.target, edge.symbols);
     const existing = edgeBuckets.get(newId);
     if (existing) {
       const merged = /* @__PURE__ */ new Set([...existing.symbols, ...newSymbols]);
@@ -8976,20 +9099,27 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
         id: newId,
         source: newSource,
         target: newTarget,
-        symbols: newSymbols
+        symbols: newSymbols,
+        ...provesServerCode ? { serverClientUse: true } : {}
       });
     }
   }
-  const redactedDomains = ir.domains.map((domain) => {
+  const domains = ir.domains.map((domain) => {
     const { summary: _omitSummary, ...rest } = domain;
-    return rest;
+    const id = hiddenId(domain.id);
+    return {
+      ...rest,
+      id,
+      label: shownName(id),
+      ...domain.appId ? { appId: hiddenId(domain.appId) } : {},
+      ...isSharedArea(domain.id) ? { sharedArea: true } : {}
+    };
   });
-  const nodes = redactedNodes;
   const edges = [...edgeBuckets.values()];
   return {
     ...ir,
     redacted: true,
-    domains: redactedDomains,
+    domains,
     nodes,
     edges,
     stats: {
@@ -11541,7 +11671,7 @@ async function analyzeRepositoryWithCoverage(options) {
   };
   ir = applyUtilityScoring(ir);
   if (options.redact) {
-    ir = redactGraphIR(ir);
+    ir = redactGraphIR(ir, options.redactKey);
   }
   ir = canonicalizeGraphIR(ir);
   const coverage = {
@@ -12124,6 +12254,7 @@ function describeTestsTouched(tests) {
   ];
 }
 var BASE_PREFIX = "Pull request base: ";
+var REDACT_WITHOUT_KEY = "redact is on without redact-key, so this run hid names with a key of its own. Its ids match no other run, so maps cannot be compared. Store a secret value as a GitHub secret and pass it as redact-key to keep ids the same.";
 var LEAK_CHECK_PARTIAL = "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
 function collectFileLimitNotices(head, base) {
   if (head && base && head === base) {
@@ -12255,7 +12386,7 @@ async function runZeroTrustAction(options) {
     ) : []
   ];
   const prepared = prepareUploadPayload(
-    redact ? canonicalizeGraphIR(redactGraphIR(analyzed, void 0, redactedIds)) : analyzed
+    redact ? canonicalizeGraphIR(redactGraphIR(analyzed, options.redactKey, redactedIds)) : analyzed
   );
   const redactedNames = redact ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label])) : void 0;
   const displayName = (id, ref) => redactedNames ? redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown" : ref;
@@ -12361,6 +12492,7 @@ async function runZeroTrustAction(options) {
     warnings: [
       ...fileLimitNotices,
       ...leakCheckPartial ? [LEAK_CHECK_PARTIAL] : [],
+      ...redact && !options.redactKey ? [REDACT_WITHOUT_KEY] : [],
       ...riskWarning ? [riskWarning] : [],
       ...uploadWarning ? [uploadWarning] : [],
       ...uploadFailure && options.failOnUploadError === false ? [uploadFailure] : []
@@ -12419,6 +12551,7 @@ function readActionOptionsFromEnv(env) {
   const failOnCycles = parseBoolInput(readInput(env, "fail-on-cycles"), false);
   const outFile = readInput(env, "out-file");
   const workspaceToken = readWorkspaceToken(env);
+  const redactKey = readRawInput(env, "redact-key");
   const rawMaxFiles = readRawInput(env, "max-files");
   const maxFiles = rawMaxFiles === void 0 || rawMaxFiles === "" ? void 0 : parseWholeNumber(rawMaxFiles, "max-files");
   const repositorySlug = env.GITHUB_REPOSITORY ?? "";
@@ -12448,6 +12581,7 @@ function readActionOptionsFromEnv(env) {
     failOnUploadError: parseBoolInput(readInput(env, "fail-on-upload-error"), true),
     ...outFile !== void 0 ? { outFile } : {},
     ...workspaceToken ? { workspaceToken } : {},
+    ...redactKey ? { redactKey } : {},
     ...maxFiles !== void 0 ? { maxFiles } : {},
     ...defaultBranch ? { defaultBranch } : {},
     ...ref ? { ref } : {},
@@ -12464,7 +12598,15 @@ async function runMain(env = process.env, fetchImpl) {
     process.stdout.write(`::add-mask::${escapeCommandData(workspaceToken)}
 `);
   }
-  for (const key of ["INPUT_WORKSPACE-TOKEN", "INPUT_WORKSPACE_TOKEN"]) {
+  const redactKey = readRawInput(inputs, "redact-key");
+  if (redactKey) process.stdout.write(`::add-mask::${escapeCommandData(redactKey)}
+`);
+  for (const key of [
+    "INPUT_WORKSPACE-TOKEN",
+    "INPUT_WORKSPACE_TOKEN",
+    "INPUT_REDACT-KEY",
+    "INPUT_REDACT_KEY"
+  ]) {
     Reflect.deleteProperty(process.env, key);
   }
   const options = readActionOptionsFromEnv(inputs);

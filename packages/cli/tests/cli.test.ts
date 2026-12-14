@@ -390,6 +390,53 @@ describe("@gittopo/cli", () => {
     expect(raw).not.toContain("createCheckout");
   });
 
+  it("hides every table, area and outside package name in a redacted dry run", async () => {
+    const run = async (env: NodeJS.ProcessEnv) => {
+      const cap = createCaptureIO();
+      const code = await runCli(
+        ["analyze", FIXTURE_DIR, "--owner", "acme", "--name", "demo", "--sha", "abcdef1234"].concat(
+          ["--redact", "--dry-run"],
+        ),
+        { ...cap.io, env },
+      );
+      return { code, stdout: cap.stdout.join("\n"), stderr: cap.stderr.join("\n") };
+    };
+    const keyed = await run({ GITTOPO_REDACT_KEY: "a secret value" });
+    expect(keyed.code).toBe(0);
+    expect(keyed.stdout).toMatch(/Domains: {3}12 \([0-9a-f]{32}, /);
+    for (const name of [
+      "invoices",
+      "subscriptions",
+      "webhook_events",
+      "Billing",
+      "Checkout",
+      "Invoicing",
+      "Stripe",
+      "OpenAI",
+      "Resend",
+      "PostHog",
+      "a secret value",
+    ]) {
+      expect(`${keyed.stdout}\n${keyed.stderr}`).not.toContain(name);
+    }
+    expect(keyed.stderr).toBe("");
+    expect((await run({})).stderr).toContain("GITTOPO_REDACT_KEY is not set");
+  });
+
+  it("gives the same ids to two redacted maps made with the same key", async () => {
+    const tmpDir = await makeTempDir();
+    const write = async (file: string, key: string) => {
+      const out = path.join(tmpDir, file);
+      const cap = createCaptureIO();
+      const args = ["analyze", FIXTURE_DIR, "--out", out, "--sha", "abcdef1234", "--redact"];
+      expect(await runCli(args, { ...cap.io, env: { GITTOPO_REDACT_KEY: key } })).toBe(0);
+      return parseGraphIR(JSON.parse(await readFile(out, "utf8"))).nodes.map((n) => n.id);
+    };
+    const first = await write("a.json", "key one");
+    expect(await write("b.json", "key one")).toEqual(first);
+    expect(await write("c.json", "key two")).not.toEqual(first);
+  });
+
   it("detects cycles in `gittopo check` and exits non-zero only when `--fail-on-cycles` is set", async () => {
     const warnCap = createCaptureIO();
     const warnCode = await runCli(["check", FIXTURE_DIR], warnCap.io);

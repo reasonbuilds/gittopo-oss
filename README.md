@@ -162,7 +162,7 @@ Add to your Antigravity MCP config (`~/.gemini/antigravity/mcp_config.json`):
 | `get_architecture_overview` | L0/L1/L2 semantic-zoom domains, DB tables, external SDKs, top super-edges, and canvas deep-link |
 | `get_blast_radius` | N-hop impacted routes, API endpoints, server actions, DB tables, SDKs, and risk level for target files |
 | `trace_path` | Shortest directed BFS dependency path between any two files, routes, tables, or SDKs with imported symbols |
-| `get_pr_architecture_diff` | Full GraphIR diff or blast-radius report for PR changed files, introduced cycles, and new cross-domain edges |
+| `get_pr_architecture_diff` | Full GraphIR diff or blast-radius report for PR changed files, introduced and changed cycles, the former users of deleted files, and new cross-domain edges |
 | `check_boundary_health` | Tarjan SCC circular dependencies, `'use client'` → server/DB leaks, and top 10 highest-coupling nodes |
 
 ---

@@ -118,3 +118,52 @@ it("gives only the count of tests touched when file names are hidden", async () 
   );
   expect(result.stepSummary).not.toContain(".test.ts");
 });
+
+it("names a test that only the base map holds by its path", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "gittopo-tests-touched-"));
+  dirs.push(tmp);
+  const source = path.join(tmp, "source");
+  execFileSync("git", ["init", "-q", source]);
+  execFileSync("git", ["fast-import", "--quiet"], {
+    cwd: source,
+    input: [
+      "commit refs/heads/base",
+      "committer GitTopo <> 0 +0000",
+      "data 4",
+      "base",
+      ...file("b/gone.ts", "export const g = 1;\n"),
+      ...file("b/user.ts", "import { g } from './gone';\nexport const u = g;\n"),
+      ...file("b/zz.test.ts", "import { g } from './gone';\nexport const checked = g > 0;\n"),
+      "commit refs/heads/head",
+      "committer GitTopo <> 1 +0000",
+      "data 4",
+      "head",
+      "from refs/heads/base",
+      "D project/b/gone.ts",
+      ...file("a/1.ts", "export const x = 1;\n"),
+      ...file("a/2.ts", "export const y = 2;\n"),
+      "done\n",
+    ].join("\n"),
+  });
+  execFileSync("git", ["checkout", "-q", "head"], { cwd: source });
+  const sha = (ref: string) =>
+    execFileSync("git", ["rev-parse", ref], { cwd: source, encoding: "utf8" }).trim();
+  const event = path.join(tmp, "event.json");
+  await writeFile(
+    event,
+    JSON.stringify({ pull_request: { base: { sha: sha("base") }, head: { sha: sha("head") } } }),
+  );
+  const result = await runMain({
+    INPUT_WORKING_DIRECTORY: path.join(source, "project"),
+    INPUT_DRY_RUN: "true",
+    INPUT_MAX_FILES: "3",
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: event,
+    GITHUB_SHA: sha("head"),
+  });
+  expect(result.ir.nodes.some((node) => node.filePath === "b/zz.test.ts")).toBe(false);
+  expect(result.outputs.testsTouched).toEqual({
+    note: "1 test file is touched by this change.",
+    files: ["b/zz.test.ts"],
+  });
+});

@@ -8,8 +8,8 @@ import {
   type RiskLevel,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
+  computeChangeImpact,
   countTestClientFilesLeftOut,
-  describeQueryRisk,
   describeTestClientFilesLeftOut,
   describeTestImpact,
   detectClientToServerLeaks,
@@ -20,7 +20,7 @@ import {
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 import { requestGitHubOidcToken } from "./oidc.js";
-import { type PullRequestChanges, changedFileImpact, testFilePaths } from "./pr-risk.js";
+import { type PullRequestChanges, testFilePaths } from "./pr-risk.js";
 import { readResponseText, serverReason } from "./response.js";
 import { ACTION_USER_AGENT } from "./user-agent.js";
 
@@ -186,15 +186,18 @@ function computeActionRisk(
   const pr = options.pullRequest;
   if (pr && "warning" in pr) return { riskLevel: "unknown" };
   const changed = pr?.files ?? options.changedFiles;
-  const current = changed && changedFileImpact(ir, changed);
+  if (!changed) return { riskLevel: "unknown" };
+  const { blastRadius: current, baseImpact } = computeChangeImpact(ir, changed, pr?.ancestor);
   const buildTimeNotes = [
-    current?.buildTimeImpact?.note,
-    pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`,
+    current.buildTimeImpact?.note,
+    baseImpact?.buildTimeImpact && `${BASE_PREFIX}${baseImpact.buildTimeImpact.note}`,
   ].filter((note): note is string => Boolean(note));
   const testFiles = [
     ...new Set([
-      ...(current?.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : []),
-      ...(pr?.ancestorTestFiles ?? []),
+      ...(current.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : []),
+      ...(baseImpact?.testImpact && pr?.ancestor
+        ? testFilePaths(pr.ancestor.ir, baseImpact.testImpact.nodeIds)
+        : []),
     ]),
   ].sort();
   const notes = {
@@ -206,24 +209,12 @@ function computeActionRisk(
       },
     }),
   };
-  const levels = [pr?.ancestorRisk, current?.riskLevel];
-  const riskLevel = levels.includes("high")
-    ? "high"
-    : levels.includes("medium")
-      ? "medium"
-      : levels.includes("low")
-        ? "low"
-        : "unknown";
-  if (
-    riskLevel === "unknown" ||
-    (!current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === undefined)
-  )
-    return { riskLevel, ...notes };
-  const depends =
-    (pr?.ancestorRisk !== riskLevel || pr.ancestorRiskDependsOnLikelyQueries === true) &&
-    (current?.riskLevel !== riskLevel ||
-      current.tableQueryEvidence?.riskDependsOnLikelyQueries === true);
-  return { riskLevel, queryRiskNote: describeQueryRisk(riskLevel, depends), ...notes };
+  if (!current.changedNodeIds.length && !baseImpact) return { riskLevel: "unknown", ...notes };
+  return {
+    riskLevel: current.riskLevel,
+    ...(current.tableQueryEvidence && { queryRiskNote: current.tableQueryEvidence.riskNote }),
+    ...notes,
+  };
 }
 
 interface LeakPair {

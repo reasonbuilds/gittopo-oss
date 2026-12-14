@@ -947,63 +947,84 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
   });
 
   it("words every source form of a link to a server client as loading the package, never as using it", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-clients-"));
-    tempDirs.push(dir);
     const { mkdir } = await import("node:fs/promises");
-    await mkdir(path.join(dir, "lib"), { recursive: true });
-    await mkdir(path.join(dir, "components"), { recursive: true });
-    const clients: Record<string, string> = {
+    const direct: Record<string, string> = {
       exportstar: `export * from "pg";`,
       exportnamed: `export { Pool } from "pg";`,
       sideeffect: `import "pg";\nexport const a = 1;`,
-      namespace: `import * as pg from "pg";\nexport const a = () => new pg.Pool();`,
+      namespace: `import * as db from "pg";\nexport const a = () => new db.Pool();`,
+      default: `import db from "pg";\nexport const a = () => new db.Pool();`,
       named: `import { Pool } from "pg";\nexport const a = () => new Pool();`,
-      require: `const pg = require("pg");\nexport const a = () => new pg.Pool();`,
+      renamed: `import { Pool as P } from "pg";\nexport const a = () => new P();`,
+      require: `const db = require("pg");\nexport const a = () => new db.Pool();`,
       dynamic: `export const a = async () => new (await import("pg")).Pool();`,
+    };
+    const throughFile: Record<string, string> = {
+      viaprisma: `import { PrismaClient } from "../lib/prisma";\nexport const a = () => new PrismaClient();`,
       viastar: `import { fmt } from "../lib/star";\nexport const a = () => fmt("eu");`,
       vianamed: `import { fmt } from "../lib/named";\nexport const a = () => fmt("eu");`,
     };
     const fmt = "export function fmt(region: string) {\n  return region.toUpperCase();\n}\n";
-    const files: Record<string, string> = {
+    const libs: Record<string, string> = {
       "lib/star.ts": `export * from "@upstash/redis";\n${fmt}`,
       "lib/named.ts": `export { Redis } from "@upstash/redis";\n${fmt}`,
-      ...Object.fromEntries(
-        Object.entries(clients).map(([name, body]) => [
-          `components/${name}.tsx`,
-          `"use client";\n${body}\n`,
-        ]),
-      ),
+      "lib/prisma.ts": `export * from "@prisma/client";\n`,
     };
-    for (const [file, content] of Object.entries(files)) {
-      await writeFile(path.join(dir, file), content, "utf8");
+    const irs = [];
+    for (const clients of [direct, throughFile]) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-clients-"));
+      tempDirs.push(dir);
+      await mkdir(path.join(dir, "lib"), { recursive: true });
+      await mkdir(path.join(dir, "components"), { recursive: true });
+      const files: Record<string, string> = {
+        ...libs,
+        ...Object.fromEntries(
+          Object.entries(clients).map(([name, body]) => [
+            `components/${name}.tsx`,
+            `"use client";\n${body}\n`,
+          ]),
+        ),
+      };
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(path.join(dir, file), content, "utf8");
+      }
+      irs.push(
+        await analyzeRepository({
+          rootDir: dir,
+          owner: "acme",
+          name: "leak-clients",
+          commitSha: "eeeeeee",
+        }),
+      );
     }
-    const ir = await analyzeRepository({
-      rootDir: dir,
-      owner: "acme",
-      name: "leak-clients",
-      commitSha: "eeeeeee",
-    });
+    const edges = irs.flatMap((ir) => ir.edges);
 
     const sdkSymbols = (source: string) =>
-      ir.edges.find((e) => e.source === `file:${source}` && e.kind === "sdk_call")?.symbols;
+      edges.find((e) => e.source === `file:${source}` && e.kind === "sdk_call")?.symbols;
     expect({
       exportstar: sdkSymbols("components/exportstar.tsx"),
       exportnamed: sdkSymbols("components/exportnamed.tsx"),
       sideeffect: sdkSymbols("components/sideeffect.tsx"),
       namespace: sdkSymbols("components/namespace.tsx"),
+      default: sdkSymbols("components/default.tsx"),
       named: sdkSymbols("components/named.tsx"),
+      renamed: sdkSymbols("components/renamed.tsx"),
       require: sdkSymbols("components/require.tsx"),
       dynamic: sdkSymbols("components/dynamic.tsx"),
+      viaprisma: sdkSymbols("components/viaprisma.tsx"),
       star: sdkSymbols("lib/star.ts"),
       reexport: sdkSymbols("lib/named.ts"),
     }).toEqual({
       exportstar: ["*"],
       exportnamed: ["Pool"],
       sideeffect: ["pg"],
-      namespace: ["pg"],
+      namespace: ["db"],
+      default: ["db"],
       named: ["Pool"],
+      renamed: ["Pool"],
       require: ["pg"],
       dynamic: ["pg"],
+      viaprisma: ["PrismaClient"],
       star: ["*"],
       reexport: ["Redis"],
     });
@@ -1011,6 +1032,8 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     const pgReason = "PostgreSQL drivers open network connections with database credentials.";
     const loadsPg = (held: string) =>
       `loads PostgreSQL, which GitTopo counts as a server client.${held ? ` The map holds these names for that link: ${held}.` : ""} ${pgReason}`;
+    const prismaReason =
+      "PrismaClient and the Prisma driver adapters open database connections. GitTopo does not count Prisma's enums, types or the Prisma namespace as server code.";
     const proof = "which holds server code: it loads the server client Upstash Redis.";
     const limit =
       'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.';
@@ -1031,11 +1054,21 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         why: "PostgreSQL",
       },
       namespace: {
-        summary: loadsPg("pg"),
-        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        summary: loadsPg("db"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `db`) (line 2).",
+        why: "PostgreSQL",
+      },
+      default: {
+        summary: loadsPg("db"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `db`) (line 2).",
         why: "PostgreSQL",
       },
       named: {
+        summary: loadsPg("Pool"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
+        why: "PostgreSQL",
+      },
+      renamed: {
         summary: loadsPg("Pool"),
         first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
         why: "PostgreSQL",
@@ -1050,6 +1083,11 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
         why: "PostgreSQL",
       },
+      viaprisma: {
+        summary: `loads Prisma, which GitTopo counts as a server client. The map holds these names for that link: PrismaClient. ${prismaReason}`,
+        first: "loads `Prisma` (names the map holds for that link: `PrismaClient`) (line 2).",
+        why: "Prisma",
+      },
       viastar: {
         summary: `imports lib/star.ts, ${proof} Names in its imports of lib/star.ts: fmt. ${limit}`,
         first: "imports `lib/star.ts` (names in its imports: `fmt`) (line 2).",
@@ -1061,9 +1099,12 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         why: "lib/named.ts",
       },
     };
-    const issues = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
-    const prompts = generateFixPrompts(ir);
-    const context = generateCompactAgentContext(ir);
+    const issues = irs
+      .flatMap((ir) => scoreRepoHealth(ir).issues)
+      .filter((i) => i.category === "boundary_leak");
+    const prompts = irs.flatMap((ir) => generateFixPrompts(ir));
+    const context = irs.map((ir) => generateCompactAgentContext(ir)).join("\n");
+    expect(issues).toHaveLength(Object.keys(expected).length);
     for (const [name, want] of Object.entries(expected)) {
       const file = `components/${name}.tsx`;
       const summary = issues.find((i) => i.affectedFiles[0] === file)?.summary;
@@ -1075,17 +1116,65 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       expect(lines).toContain(
         want.why === "PostgreSQL"
           ? `- \`PostgreSQL\` is a server client. ${pgReason}`
-          : `- \`${want.why}\` holds server code: it loads the server client Upstash Redis.`,
+          : want.why === "Prisma"
+            ? `- \`Prisma\` is a server client. ${prismaReason}`
+            : `- \`${want.why}\` holds server code: it loads the server client Upstash Redis.`,
       );
       for (const text of [summary ?? "", ...lines]) {
         expect(text).not.toMatch(
-          /\buses\b[^.]*(PostgreSQL|Upstash)|at run time through|uses the server client/,
+          /\buses\b[^.]*(PostgreSQL|Prisma\b|Upstash)|at run time through|uses the server client/,
         );
       }
     }
     expect(context).toContain("  - `components/exportstar.tsx` -> `PostgreSQL`\n");
     expect(context).toContain("  - `components/exportnamed.tsx` -> `PostgreSQL` (`Pool`)\n");
     expect(context).not.toMatch(/\(exports\)/);
+  });
+
+  it("words every source form of a server-only mark as loading the module", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-marks-only-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const fmt = "export function fmt(region: string) {\n  return region.toUpperCase();\n}\n";
+    const servers: Record<string, string> = {
+      serveronly: `import "server-only";\n${fmt}`,
+      named: `import { readFileSync } from "fs";\nexport const read = () => readFileSync("x");\n${fmt}`,
+      require: `const fs = require("node:fs");\nexport const read = () => fs.readFileSync("x");\n${fmt}`,
+      dynamic: `export const read = async () => (await import("fs")).readFileSync("x");\n${fmt}`,
+      reexport: `export * from "fs";\n${fmt}`,
+    };
+    const files: Record<string, string> = {};
+    for (const [name, body] of Object.entries(servers)) {
+      files[`lib/${name}.ts`] = body;
+      files[`components/${name}.tsx`] =
+        `"use client";\nimport { fmt } from "../lib/${name}";\nexport const a = () => fmt("eu");\n`;
+    }
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-marks-only",
+      commitSha: "eeeeeee",
+    });
+
+    const mark =
+      'has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net).';
+    const issues = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
+    const prompts = generateFixPrompts(ir);
+    for (const name of Object.keys(servers)) {
+      const file = `components/${name}.tsx`;
+      expect(ir.nodes.find((n) => n.id === `file:lib/${name}.ts`)?.serverOnly).toBe(true);
+      expect(issues.find((i) => i.affectedFiles[0] === file)?.summary).toBe(
+        `"use client" file ${file} imports lib/${name}.ts, which holds server code: it ${mark} Names in its imports of lib/${name}.ts: fmt. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
+      );
+      expect(prompts.find((p) => p.affectedFiles[0] === file)?.prompt.split("\n")).toContain(
+        `- \`lib/${name}.ts\` holds server code: it ${mark}`,
+      );
+    }
   });
 
   it("follows the compiler settings for kept value imports and reports a client that uses a database driver", async () => {

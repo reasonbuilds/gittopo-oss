@@ -1188,7 +1188,7 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
-  it("gives a small area's totals when the answer is too long and its lists are shortened", () => {
+  it("gives a small area's totals when the answer is too long and comes back cut", () => {
     for (const coverage of [undefined, ignoredBuildFolders(0)]) {
       const answer = getArchitectureOverview(
         { ir: areaMap(3, 1, 400), ...(coverage ? { coverage } : {}) },
@@ -1215,7 +1215,7 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
-  it("gives the totals before the area list, so a long area list cannot push them away", () => {
+  it("gives the totals before the area list, so a long area list cannot cut them away", () => {
     const map = areaMap(3, 1);
     const long: GraphIR = {
       ...map,
@@ -1237,7 +1237,7 @@ describe("@gittopo/mcp-local", () => {
     expect(sent.shortened.lists.map((l: { list: string }) => l.list)).toContain("/domains");
   });
 
-  it("gives the totals in an answer whose list of files is shortened, and the rest on request", () => {
+  it("gives the totals in a cut answer whose list of files is cut", () => {
     const map = areaMap(30, 0);
     const deep = `packages/ui/${"nested/".repeat(40)}`;
     const ir: GraphIR = {
@@ -1365,7 +1365,7 @@ describe("@gittopo/mcp-local", () => {
     expect(whole.areaTotals).toEqual({ ownFiles: 3, outsideItems: 1 });
   });
 
-  it("gives the totals before the coverage notices, also when a long notice list makes the answer too long", () => {
+  it("gives the totals before the coverage notices, also when a long notice list cuts the answer", () => {
     const listed = getArchitectureOverview(
       { ir: areaMap(40, 0), coverage: ignoredBuildFolders(2) },
       { domain: "ui" },
@@ -1428,7 +1428,7 @@ describe("@gittopo/mcp-local", () => {
       ["filler", filler],
     ]);
 
-  it("keeps the totals and notices whole and in one order when a list is shortened, whichever of them are present", () => {
+  it("keeps each kept field of a cut answer whole and in one order, whichever of them are present", () => {
     const filler = Array.from({ length: 600 }, (_, i) => `entry ${i} ${"x".repeat(20)}`);
     const subsets: string[][] = [[...KEPT_ORDER]];
     for (const key of KEPT_ORDER) {
@@ -1453,7 +1453,7 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
-  it("shortens a long answer the same way with or without the totals, apart from keeping them", () => {
+  it("cuts a long answer the same way with or without the totals, apart from keeping them", () => {
     const quotes = Array.from({ length: 900 }, () => '"'.repeat(10));
     const bare = serializeCompactToolOutput({ filler: quotes });
     expect(Object.keys(JSON.parse(bare))).toEqual(["shortened", "filler"]);
@@ -1507,7 +1507,7 @@ describe("@gittopo/mcp-local", () => {
     expect(serializeCompactToolOutput(short)).toBe(JSON.stringify(short));
   });
 
-  it("gives the totals of an area even when they take the answer past the budget", () => {
+  it("gives the totals of an area that is not listed whole even when they take the answer past the limit", () => {
     const withTable = (labelLength: number): GraphIR => {
       const map = areaMap(300, 1);
       return {
@@ -1772,7 +1772,7 @@ describe("@gittopo/mcp-local", () => {
     expect(blank.areaNames).toHaveLength(fixtureIr.domains.length);
   });
 
-  it("says how many of the matching areas an answer shortened to the output budget still shows, and sends the rest", () => {
+  it("says how many of the matching areas an answer cut to the output limit still shows", () => {
     const many: GraphIR = {
       ...fixtureIr,
       domains: [
@@ -1826,7 +1826,7 @@ describe("@gittopo/mcp-local", () => {
     expect(serializeCompactToolOutput(fits)).toBe(JSON.stringify(fits));
   });
 
-  it("states the shown count of a shortened list exactly where the count changes its number of digits", () => {
+  it("counts every whole area of a cut list where the count changes its number of digits", () => {
     const recorded: GraphIR = { ...fixtureIr, stats: { ...fixtureIr.stats, skippedFolders: 0 } };
     const cases = [
       { key: "areaNames", map: fixtureIr, count: 14, width: 300, boundary: 10 },
@@ -1865,10 +1865,17 @@ describe("@gittopo/mcp-local", () => {
         return { stated, total: answer[key]?.length ?? 0, shown: sent[key].length as number };
       };
       expect(lookup(0).shown).toBeGreaterThan(boundary);
-      let past = 0;
+      let before = 0;
+      let past = 25;
       while (lookup(past).shown >= boundary) {
-        past += 25;
-        expect(past).toBeLessThan(2 * MAX_TOOL_OUTPUT_BYTES);
+        before = past;
+        past *= 2;
+        expect(past).toBeLessThan(4 * MAX_TOOL_OUTPUT_BYTES);
+      }
+      while (past - before > 25) {
+        const middle = before + Math.floor((past - before) / 50) * 25;
+        if (lookup(middle).shown >= boundary) before = middle;
+        else past = middle;
       }
       const shownCounts = new Set<number>();
       for (let lead = Math.max(0, past - 25); lead <= past; lead += 1) {

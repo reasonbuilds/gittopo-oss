@@ -112,7 +112,7 @@ describe("what a run did not read, in every tool answer", () => {
     }
   });
 
-  it("keeps the counts when an answer is shortened to fit", () => {
+  it("keeps the counts when an answer is cut to fit", () => {
     const text = serializeCompactToolOutput(
       { coverageNotices: NOTICES, filler: Array.from({ length: 300 }, () => "x".repeat(30)) },
       {},

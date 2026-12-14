@@ -155,7 +155,7 @@ describe("compact output keeps the file limit notice", () => {
     expect(JSON.parse(compacted).shortened.lists.length).toBeGreaterThan(0);
   });
 
-  it("leaves output without a notice without one", () => {
+  it("leaves output without a notice unchanged", () => {
     const compacted = serializeCompactToolOutput(
       { data: Array.from({ length: 1_000 }, () => "x".repeat(20)) },
       {},

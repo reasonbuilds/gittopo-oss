@@ -229,6 +229,15 @@ describe("removed files in a comparison of two maps", () => {
     expect(diff.shouldComment).toBe(true);
   });
 
+  it("scores a removed item on the base map when the change list does not name it", () => {
+    const base = map(["app/x/page.tsx", "lib/c.ts"], [["app/x/page.tsx", "lib/c.ts"]]);
+    const head = map(["app/x/page.tsx"], [], "2222222");
+    const diff = computePrArchitectureDiff(base, head, []);
+    expect(diff.baseImpact?.changedNodeIds).toEqual(["lib/c.ts"]);
+    expect(diff.baseImpact?.impactedRoutes).toEqual(["app/x/page.tsx"]);
+    expect(diff.blastRadius.riskLevel).toBe("medium");
+  });
+
   it("scores a deletion and a modification together on the base map", () => {
     const pages = ["app/1/page.tsx", "app/2/page.tsx", "app/3/page.tsx"];
     const links: Link[] = [

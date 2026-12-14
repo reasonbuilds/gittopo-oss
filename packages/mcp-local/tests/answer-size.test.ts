@@ -64,7 +64,14 @@ async function receiveWhole(send: (page?: Page) => Promise<string>) {
       list.push(...entries);
       const lists = page.shortened?.lists ?? [];
       const rest = lists.find((l) => l.list === open.list);
-      if (rest) expect(rest).toMatchObject({ total: open.total, shown: entries.length });
+      if (rest) {
+        expect(rest).toEqual({
+          list: open.list,
+          total: open.total,
+          shown: entries.length,
+          next: { list: open.list, offset: next.offset + entries.length },
+        });
+      }
       next = rest?.next;
       queue.push(...lists.filter((l) => l.list !== open.list));
     }
@@ -264,6 +271,25 @@ describe("answers within the output budget", () => {
     expect(texts.length).toBeGreaterThan(30);
     for (const text of texts) expect(bytesOf(text)).toBeLessThanOrEqual(1500);
     expect(whole).toEqual(answer);
+  });
+
+  it("shortens the other lists before the notices, and keeps the notices whole when nothing fits", () => {
+    const coverageNotices = Array.from(
+      { length: 50 },
+      (_, i) => `Notice ${i} about files not read.`,
+    );
+    const answer = {
+      coverageNotices,
+      files: Array.from({ length: 300 }, (_, i) => `src/f${i}.ts`),
+    };
+    const sent = JSON.parse(serializeCompactToolOutput(answer, {}, 2500));
+    expect(sent.coverageNotices).toEqual(coverageNotices);
+    expect(sent.files.length).toBeGreaterThan(0);
+    expect(sent.files.length).toBeLessThan(50);
+    const long = { ...answer, text: "x".repeat(2 * MAX_TOOL_OUTPUT_BYTES) };
+    const whole = JSON.parse(serializeCompactToolOutput(long));
+    expect(whole.coverageNotices).toEqual(coverageNotices);
+    expect(whole.text).toBe(long.text);
   });
 
   it("sends an answer with no list to shorten as it is, also past the budget", () => {

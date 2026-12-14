@@ -1209,10 +1209,10 @@ export function describeDatabaseTableUse(
 /**
  * True when the names on the map's import and query links cannot be read. A map made with hidden
  * names (`redacted: true`) holds a salted hash in place of every name on every link except a
- * server client link (sdk_call): the imported names, the "import()" and "*" marks of a dynamic or
- * side-effect import, and the "model.operation" of a database call alike (see redactGraphIR in
- * packages/analyzer/src/redactor.ts). The salt is not kept, so no reader can tell a name from a
- * mark or a database call from a table import on such a map.
+ * server client link (sdk_call): the imported names, the "import()" mark of a dynamic import, the
+ * "*" mark of a whole-module load, and the "model.operation" of a database call alike (see
+ * redactGraphIR in packages/analyzer/src/redactor.ts). The salt is not kept, so no reader can tell
+ * a name from a mark or a database call from a table import on such a map.
  */
 export function mapHidesLinkNames(graph: GraphIR): boolean {
   return graph.redacted === true;

@@ -1154,12 +1154,12 @@ export function describeServerCodeProof(
   }
   if (leak.targetServerClients.length > 0) {
     proof.push(
-      `uses the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`,
+      `loads the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`,
     );
   }
   if (leak.targetServerOnlyMark) {
     proof.push(
-      `has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net)`,
+      `has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net)`,
     );
   }
   return proof;
@@ -1258,7 +1258,10 @@ function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail, namesHidden: b
   }
   if (leak.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
-    return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} at run time. ${reason}`.trim();
+    const names = namesHidden ? [] : importedNames(leak);
+    const held =
+      names.length > 0 ? ` The map holds these names for that link: ${joinList(names)}.` : "";
+    return `"use client" file ${leak.sourceRef} loads ${leak.targetRef}, which GitTopo counts as a server client.${held} ${reason}`.trim();
   }
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
   if (leak.queryNote && leak.likelyOnly)

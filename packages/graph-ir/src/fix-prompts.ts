@@ -115,14 +115,14 @@ function describeImportForPrompt(
   if (leak.reason === "db_table") return describeDatabaseTableUse(leak, namesHidden);
   if (namesHidden && leak.reason !== "server_sdk") return `imports \`${targetRef}\``;
   const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
-  const ways: string[] = [];
-  if (names.length > 0) {
-    ways.push(
-      leak.reason === "server_sdk"
-        ? `uses \`${targetRef}\` at run time`
-        : `imports \`${targetRef}\``,
-    );
+  if (leak.reason === "server_sdk") {
+    const loads = `loads \`${targetRef}\``;
+    return names.length > 0
+      ? `${loads} (names the map holds for that link: ${formatSymbols(names)})`
+      : loads;
   }
+  const ways: string[] = [];
+  if (names.length > 0) ways.push(`imports \`${targetRef}\``);
   if (leak.symbols.includes("import()")) {
     ways.push(`loads \`${targetRef}\` with a dynamic import()`);
   }
@@ -130,9 +130,7 @@ function describeImportForPrompt(
   if (ways.length === 0) ways.push(`imports \`${targetRef}\``);
   const how = ways.join(" and ");
   if (names.length === 0) return how;
-  return leak.reason === "server_sdk"
-    ? `${how} through ${formatSymbols(names)}`
-    : `${how} (names in its imports: ${formatSymbols(names)})`;
+  return `${how} (names in its imports: ${formatSymbols(names)})`;
 }
 
 /** GitTopo reads source files and never runs the app's build, so a prompt states nothing about what a build keeps or drops. */
@@ -252,7 +250,7 @@ function buildBoundaryLeakPrompt(
       : [`- Keep the server-side uses of table \`${tableName}\` working.`]
     : directUsers.length > 0
       ? [
-          `- \`${targetRef}\` is also used by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
+          `- \`${targetRef}\` is also ${leak?.reason === "server_sdk" ? "loaded" : "used"} by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
         ]
       : [`- Keep \`${targetRef}\` working cleanly for all server-side callers.`];
   if (tableName && serverCallers.likelyTableUsers.length > 0) {
@@ -819,8 +817,9 @@ export function generateCompactAgentContext(
       hasLikelyOnly ? "- Client-to-server boundary findings:" : "- Active boundary leaks to fix:",
     );
     for (const leak of leaks.slice(0, 5)) {
+      const shown = namesHidden ? [] : leak.symbols.filter((s) => s !== "*");
       lines.push(
-        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\`${namesHidden ? "" : ` (${formatSymbols(leak.symbols)})`}${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
+        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\`${shown.length > 0 ? ` (${formatSymbols(shown)})` : ""}${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
       );
     }
     if (leaks.length > 5) {

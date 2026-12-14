@@ -340,7 +340,7 @@ describe("@gittopo/mcp-local", () => {
       ],
     };
     const note =
-      'The query to users is likely, not proven. lib/lookup.ts holds server code because it has a server-only mark (it imports "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net).';
+      'The query to users is likely, not proven. lib/lookup.ts holds server code because it has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net).';
     expect(checkBoundaryHealth({ ir }).clientToServerLeaks).toEqual([
       expect.objectContaining({
         source: "components/panel.tsx",

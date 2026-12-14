@@ -108,9 +108,39 @@ it("shows a direct server service as a use, not a file import", async () => {
   );
   const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
   expect(result.exit).toBe(1);
-  expect(result.summary).toContain("### Client code uses server code");
-  expect(result.summary).toContain("<code>reed.ts</code> uses <code>PostgreSQL</code>");
-  expect(result.log).toContain("reed.ts uses PostgreSQL");
+  expect(result.summary).toContain("FAILED (client code loads server code)");
+  expect(result.summary).toContain("### Client code loads server code");
+  expect(result.summary).toContain("<code>reed.ts</code> loads <code>PostgreSQL</code>");
+  expect(result.log).toContain("reed.ts loads PostgreSQL");
+  expect(result.log).toContain("Client code loads server code and fail-on-leaks is enabled.");
+  expect(`${result.summary}\n${result.log}`).not.toMatch(
+    /\buses\b[^\n]*PostgreSQL|uses server code/,
+  );
+});
+
+it("names each way the client files reach server code in the heading and the failure", async () => {
+  const dir = await project();
+  await writeFile(
+    path.join(dir, "spool.ts"),
+    'import "server-only"; export const thread = () => "linen";',
+  );
+  await writeFile(
+    path.join(dir, "loom.ts"),
+    '"use client"; import { thread } from "./spool"; export const cloth = thread();',
+  );
+  await writeFile(
+    path.join(dir, "reed.ts"),
+    '"use client"; import { Pool } from "pg"; export const ledger = new Pool();',
+  );
+  const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
+  expect(result.exit).toBe(1);
+  expect(result.summary).toContain("FAILED (client code imports or loads server code)");
+  expect(result.summary).toContain("### Client code imports or loads server code");
+  expect(result.summary).toContain("<code>loom.ts</code> imports <code>spool.ts</code>");
+  expect(result.summary).toContain("<code>reed.ts</code> loads <code>PostgreSQL</code>");
+  expect(result.log).toContain(
+    "Client code imports or loads server code and fail-on-leaks is enabled.",
+  );
 });
 
 it("logs redacted pairs and explains how to see the paths locally", async () => {
@@ -202,7 +232,10 @@ it("documents the leak check by what the source shows, never by what a build doe
   const metadata = await read("action/action.yml");
   expect(guide).toContain(limit);
   expect(guide).toContain(
-    "To fail when GitTopo finds such a use, even in a dry run, set `fail-on-leaks`:",
+    "The step summary lists where client code imports server code or loads a server client directly.",
+  );
+  expect(guide).toContain(
+    "To fail when GitTopo finds any of them, even in a dry run, set `fail-on-leaks`:",
   );
   expect(guide).toContain(
     "An import whose names the file uses only as types does not count, so it does not fail the step.",
@@ -218,7 +251,7 @@ it("documents the leak check by what the source shows, never by what a build doe
   );
   for (const text of [guide, readme, metadata]) {
     expect(text).not.toMatch(
-      /browser bundle|built code|does not run in the browser|confirmed use|GitTopo confirms/,
+      /browser bundle|built code|does not run in the browser|confirmed use|GitTopo confirms|server service/,
     );
   }
 });

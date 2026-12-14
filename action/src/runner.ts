@@ -230,6 +230,7 @@ interface LeakPair {
   source: string;
   target: string;
   imports: boolean;
+  loadsServerClient?: boolean;
 }
 
 function describePair(pair: LeakPair, html = false): string {
@@ -239,7 +240,21 @@ function describePair(pair: LeakPair, html = false): string {
       ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>`
       : text;
   };
-  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+  return `${name(pair.source)} ${pairVerb(pair)} ${name(pair.target)}`;
+}
+
+/** A link to a server client shows that the file loads the package, not that it calls it. */
+function pairVerb(pair: LeakPair): "imports" | "loads" | "uses" {
+  return pair.imports ? "imports" : pair.loadsServerClient ? "loads" : "uses";
+}
+
+function describePairVerbs(pairs: LeakPair[]): string {
+  const verbs = (["imports", "loads", "uses"] as const).filter((verb) =>
+    pairs.some((pair) => pairVerb(pair) === verb),
+  );
+  return verbs.length === 1
+    ? verbs.join("")
+    : `${verbs.slice(0, -1).join(", ")} or ${verbs[verbs.length - 1]}`;
 }
 
 export function renderActionStepSummary(params: {
@@ -264,7 +279,9 @@ export function renderActionStepSummary(params: {
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
   const failures = [
     ...(failedCycleGate ? ["circular dependencies detected"] : []),
-    ...(params.failedLeakGate ? ["client code uses server code"] : []),
+    ...(params.failedLeakGate
+      ? [`client code ${describePairVerbs(params.leaks ?? [])} server code`]
+      : []),
   ];
   const statusLabel = failures.length
     ? `FAILED (${failures.join("; ")})`
@@ -314,13 +331,7 @@ export function renderActionStepSummary(params: {
   }
 
   if (params.leaks?.length) {
-    lines.push(
-      "",
-      params.leaks.every((leak) => leak.imports)
-        ? "### Client code imports server code"
-        : "### Client code uses server code",
-      "",
-    );
+    lines.push("", `### Client code ${describePairVerbs(params.leaks)} server code`, "");
     if (params.leaks.length > SUMMARY_LIST_LIMIT) {
       const hidden = params.leaks.length - SUMMARY_LIST_LIMIT;
       const where = params.failedLeakGate
@@ -534,10 +545,11 @@ export async function runZeroTrustAction(
   const displayName = (id: string, ref: string) =>
     redactedNames ? (redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown") : ref;
   const leaks = detectClientToServerLeaks(analyzed).map(
-    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind, reason }) => ({
       source: displayName(sourceNodeId, sourceRef),
       target: displayName(targetNodeId, targetRef),
       imports: edgeKind === "import",
+      loadsServerClient: reason === "server_sdk",
     }),
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
@@ -645,7 +657,9 @@ export async function runZeroTrustAction(
     failedCycleGate
       ? `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.`
       : undefined,
-    failedLeakGate ? "Client code uses server code and fail-on-leaks is enabled." : undefined,
+    failedLeakGate
+      ? `Client code ${describePairVerbs(leaks)} server code and fail-on-leaks is enabled.`
+      : undefined,
     options.failOnUploadError !== false ? uploadFailure : undefined,
   ]
     .filter(Boolean)

@@ -686,7 +686,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       commitSha: "eeeeeee",
     });
     const proof =
-      'which holds server code: it uses the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
+      'which holds server code: it loads the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
     const named = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
     expect(new Map(named.map((i) => [i.affectedFiles[0], i.summary]))).toEqual(
       new Map([
@@ -696,7 +696,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
         ],
         [
           "components/region.tsx",
-          `"use client" file components/region.tsx imports lib/checker/utils.ts, which holds server code: it uses the server client Upstash Redis. Names in its imports of lib/checker/utils.ts: regionFormatter. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no \"use client\" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
+          `"use client" file components/region.tsx imports lib/checker/utils.ts, which holds server code: it loads the server client Upstash Redis. Names in its imports of lib/checker/utils.ts: regionFormatter. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no \"use client\" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
         ],
         [
           "components/setup.tsx",
@@ -799,7 +799,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       },
     );
 
-    const proof = "which holds server code: it uses the server client Upstash Redis.";
+    const proof = "which holds server code: it loads the server client Upstash Redis.";
     const limit =
       'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
     const advice =
@@ -899,7 +899,7 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       },
     );
 
-    const proof = "which holds server code: it uses the server client Upstash Redis.";
+    const proof = "which holds server code: it loads the server client Upstash Redis.";
     const limit =
       'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
     const summaries = new Map(
@@ -944,6 +944,148 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
     for (const text of [...summaries.values(), ...prompts.map((p) => p.prompt)]) {
       expect(text).not.toMatch(/side effect/);
     }
+  });
+
+  it("words every source form of a link to a server client as loading the package, never as using it", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-clients-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const clients: Record<string, string> = {
+      exportstar: `export * from "pg";`,
+      exportnamed: `export { Pool } from "pg";`,
+      sideeffect: `import "pg";\nexport const a = 1;`,
+      namespace: `import * as pg from "pg";\nexport const a = () => new pg.Pool();`,
+      named: `import { Pool } from "pg";\nexport const a = () => new Pool();`,
+      require: `const pg = require("pg");\nexport const a = () => new pg.Pool();`,
+      dynamic: `export const a = async () => new (await import("pg")).Pool();`,
+      viastar: `import { fmt } from "../lib/star";\nexport const a = () => fmt("eu");`,
+      vianamed: `import { fmt } from "../lib/named";\nexport const a = () => fmt("eu");`,
+    };
+    const fmt = "export function fmt(region: string) {\n  return region.toUpperCase();\n}\n";
+    const files: Record<string, string> = {
+      "lib/star.ts": `export * from "@upstash/redis";\n${fmt}`,
+      "lib/named.ts": `export { Redis } from "@upstash/redis";\n${fmt}`,
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-clients",
+      commitSha: "eeeeeee",
+    });
+
+    const sdkSymbols = (source: string) =>
+      ir.edges.find((e) => e.source === `file:${source}` && e.kind === "sdk_call")?.symbols;
+    expect({
+      exportstar: sdkSymbols("components/exportstar.tsx"),
+      exportnamed: sdkSymbols("components/exportnamed.tsx"),
+      sideeffect: sdkSymbols("components/sideeffect.tsx"),
+      namespace: sdkSymbols("components/namespace.tsx"),
+      named: sdkSymbols("components/named.tsx"),
+      require: sdkSymbols("components/require.tsx"),
+      dynamic: sdkSymbols("components/dynamic.tsx"),
+      star: sdkSymbols("lib/star.ts"),
+      reexport: sdkSymbols("lib/named.ts"),
+    }).toEqual({
+      exportstar: ["*"],
+      exportnamed: ["Pool"],
+      sideeffect: ["pg"],
+      namespace: ["pg"],
+      named: ["Pool"],
+      require: ["pg"],
+      dynamic: ["pg"],
+      star: ["*"],
+      reexport: ["Redis"],
+    });
+
+    const pgReason = "PostgreSQL drivers open network connections with database credentials.";
+    const loadsPg = (held: string) =>
+      `loads PostgreSQL, which GitTopo counts as a server client.${held ? ` The map holds these names for that link: ${held}.` : ""} ${pgReason}`;
+    const proof = "which holds server code: it loads the server client Upstash Redis.";
+    const limit =
+      'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.';
+    const expected: Record<string, { summary: string; first: string; why: string }> = {
+      exportstar: {
+        summary: loadsPg(""),
+        first: "loads `PostgreSQL` (line 2).",
+        why: "PostgreSQL",
+      },
+      exportnamed: {
+        summary: loadsPg("Pool"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
+        why: "PostgreSQL",
+      },
+      sideeffect: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      namespace: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      named: {
+        summary: loadsPg("Pool"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
+        why: "PostgreSQL",
+      },
+      require: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      dynamic: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      viastar: {
+        summary: `imports lib/star.ts, ${proof} Names in its imports of lib/star.ts: fmt. ${limit}`,
+        first: "imports `lib/star.ts` (names in its imports: `fmt`) (line 2).",
+        why: "lib/star.ts",
+      },
+      vianamed: {
+        summary: `imports lib/named.ts, ${proof} Names in its imports of lib/named.ts: fmt. ${limit}`,
+        first: "imports `lib/named.ts` (names in its imports: `fmt`) (line 2).",
+        why: "lib/named.ts",
+      },
+    };
+    const issues = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
+    const prompts = generateFixPrompts(ir);
+    const context = generateCompactAgentContext(ir);
+    for (const [name, want] of Object.entries(expected)) {
+      const file = `components/${name}.tsx`;
+      const summary = issues.find((i) => i.affectedFiles[0] === file)?.summary;
+      const lines = prompts.find((p) => p.affectedFiles[0] === file)?.prompt.split("\n") ?? [];
+      expect(summary).toBe(`"use client" file ${file} ${want.summary}`);
+      expect(lines[0]).toBe(
+        `Fix the client-to-server boundary leak where \`${file}\` (\`"use client"\`) ${want.first}`,
+      );
+      expect(lines).toContain(
+        want.why === "PostgreSQL"
+          ? `- \`PostgreSQL\` is a server client. ${pgReason}`
+          : `- \`${want.why}\` holds server code: it loads the server client Upstash Redis.`,
+      );
+      for (const text of [summary ?? "", ...lines]) {
+        expect(text).not.toMatch(
+          /\buses\b[^.]*(PostgreSQL|Upstash)|at run time through|uses the server client/,
+        );
+      }
+    }
+    expect(context).toContain("  - `components/exportstar.tsx` -> `PostgreSQL`\n");
+    expect(context).toContain("  - `components/exportnamed.tsx` -> `PostgreSQL` (`Pool`)\n");
+    expect(context).not.toMatch(/\(exports\)/);
   });
 
   it("follows the compiler settings for kept value imports and reports a client that uses a database driver", async () => {

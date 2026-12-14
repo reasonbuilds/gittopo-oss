@@ -29,18 +29,25 @@ const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 type Page = { list: string; offset: number };
 type Sent = Record<string, unknown> & { shortened?: { lists: ShortenedList[] } };
 
-function listAt(answer: unknown, pointer: string): unknown[] {
+function listAt(answer: unknown, pointer: string): unknown[] | Record<string, unknown> {
   let value = answer;
   for (const part of pointer.slice(1).split("/")) {
     const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
     value = (value as Record<string, unknown>)[key];
   }
-  return value as unknown[];
+  return value as unknown[] | Record<string, unknown>;
+}
+
+/** Adds the entries of a page to a list, or to an object keyed by step number. */
+function append(list: unknown[] | Record<string, unknown>, entries: unknown) {
+  if (Array.isArray(list)) list.push(...(entries as unknown[]));
+  else Object.assign(list, entries);
 }
 
 /**
  * Asks for the first answer, then for the rest of every shortened list, page by page, as the
  * answers say, and puts the entries back in place. Checks each text it receives on the way.
+ * A page repeats the notices, so a notice list may be named again; it is received once.
  */
 async function receiveWhole(send: (page?: Page) => Promise<string>) {
   const texts: string[] = [];
@@ -51,31 +58,34 @@ async function receiveWhole(send: (page?: Page) => Promise<string>) {
   };
   const { shortened, ...whole } = await receive();
   const queue = [...(shortened?.lists ?? [])];
+  const received = new Set<string>();
   while (queue.length > 0) {
     const open = queue.shift() as ShortenedList;
+    if (received.has(open.list)) continue;
+    received.add(open.list);
     const list = listAt(whole, open.list);
-    expect(list).toHaveLength(open.next.offset);
+    expect(Object.keys(list)).toHaveLength(open.next.offset);
     let next: Page | undefined = open.next;
     while (next) {
       const page = await receive(next);
       expect(page).toMatchObject({ list: open.list, offset: next.offset, total: open.total });
-      const entries = page.entries as unknown[];
-      expect(entries.length).toBeGreaterThan(0);
-      list.push(...entries);
+      const count = Object.keys(page.entries as object).length;
+      expect(count).toBeGreaterThan(0);
+      append(list, page.entries);
       const lists = page.shortened?.lists ?? [];
       const rest = lists.find((l) => l.list === open.list);
       if (rest) {
         expect(rest).toEqual({
           list: open.list,
           total: open.total,
-          shown: entries.length,
-          next: { list: open.list, offset: next.offset + entries.length },
+          shown: count,
+          next: { list: open.list, offset: next.offset + count },
         });
       }
       next = rest?.next;
       queue.push(...lists.filter((l) => l.list !== open.list));
     }
-    expect(list).toHaveLength(open.total);
+    expect(Object.keys(list)).toHaveLength(open.total);
   }
   return { whole, texts };
 }
@@ -141,6 +151,11 @@ describe("answers within the output budget", () => {
         "get_blast_radius",
         { targets: ["lib/db.ts"] },
         () => getBlastRadius(ctx, { targets: ["lib/db.ts"] }),
+      ],
+      [
+        "get_blast_radius",
+        { targets: [file(NAMES[0] as string, 0)] },
+        () => getBlastRadius(ctx, { targets: [file(NAMES[0] as string, 0)] }),
       ],
       [
         "trace_path",
@@ -290,6 +305,43 @@ describe("answers within the output budget", () => {
     const whole = JSON.parse(serializeCompactToolOutput(long));
     expect(whole.coverageNotices).toEqual(coverageNotices);
     expect(whole.text).toBe(long.text);
+  });
+
+  it("shortens a long chain's steps as one list, so the answer fits however many steps it has", () => {
+    const target = `${NAMES[2]}/file "0" é.ts`;
+    const blast = getBlastRadius({ ir }, { targets: [target] });
+    expect(Object.keys(blast.hopBreakdown).length).toBeGreaterThan(140);
+    const sent = JSON.parse(serializeCompactToolOutput(blast));
+    expect(sent.shortened.lists).toContainEqual(
+      expect.objectContaining({
+        list: "/hopBreakdown",
+        total: Object.keys(blast.hopBreakdown).length,
+      }),
+    );
+    expect(Object.keys(sent.hopBreakdown)).toEqual(
+      Object.keys(blast.hopBreakdown).slice(0, Object.keys(sent.hopBreakdown).length),
+    );
+  });
+
+  it("sends a notice list asked for once, as the entries, and moves on by its own entries", async () => {
+    const coverageNotices = [
+      "Folders not read: 2.",
+      "x".repeat(6000),
+      "Files not read: 3.",
+      "y".repeat(6000),
+    ];
+    const answer = {
+      coverageNotices,
+      files: Array.from({ length: 400 }, (_, i) => `src/f${i}.ts`),
+    };
+    const { whole, texts } = await receiveWhole(async (page) =>
+      serializeCompactToolOutput(answer, page),
+    );
+    expect(whole).toEqual(answer);
+    for (const text of texts.slice(1)) {
+      const page = JSON.parse(text);
+      if (page.list === "/coverageNotices") expect(page).not.toHaveProperty("coverageNotices");
+    }
   });
 
   it("sends an answer with no list to shorten as it is, also past the budget", () => {

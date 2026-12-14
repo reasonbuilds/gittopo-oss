@@ -1636,6 +1636,9 @@ describe("@gittopo/mcp-local", () => {
         expect(tool.description, tool.name).toContain(
           "names it in shortened.lists with its total; call the tool again with the same arguments plus list and offset from that list's next",
         );
+        expect(tool.description, tool.name).toContain(
+          "An object keyed by whole numbers, such as hopBreakdown, counts as a list of its entries.",
+        );
         expect(Object.keys(tool.inputSchema.properties ?? {}), tool.name).toEqual(
           expect.arrayContaining(["list", "offset"]),
         );

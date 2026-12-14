@@ -68,7 +68,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     }
   };
 
-  const SHORTENED_LISTS = `Every answer is valid JSON of at most ${MAX_TOOL_OUTPUT_BYTES} bytes, unless a part that is not a list, such as one long entry, is longer by itself. When a list does not fit, the answer holds its first entries and names it in shortened.lists with its total; call the tool again with the same arguments plus list and offset from that list's next to receive the entries after them.`;
+  const SHORTENED_LISTS = `Every answer is valid JSON of at most ${MAX_TOOL_OUTPUT_BYTES} bytes, unless a part that is not a list, such as one long entry, is longer by itself. When a list does not fit, the answer holds its first entries and names it in shortened.lists with its total; call the tool again with the same arguments plus list and offset from that list's next to receive the entries after them. An object keyed by whole numbers, such as hopBreakdown, counts as a list of its entries.`;
 
   const server = new McpServer({
     name: options.name ?? "gittopo",

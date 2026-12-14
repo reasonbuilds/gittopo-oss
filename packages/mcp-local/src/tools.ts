@@ -1301,17 +1301,22 @@ function pointerPart(key: string): string {
   return key.replace(/~/g, "~0").replace(/\//g, "~1");
 }
 
+/** An object keyed by whole numbers, such as hopBreakdown, which is a list of its entries in key order. */
+function isNumberedMap(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every((key) => /^(?:0|[1-9]\d*)$/.test(key));
+}
+
 function longestList(value: unknown): number {
-  if (Array.isArray(value)) {
-    return value.reduce<number>((most, entry) => Math.max(most, longestList(entry)), value.length);
-  }
-  if (typeof value === "object" && value !== null) {
-    return Object.values(value).reduce<number>(
-      (most, entry) => Math.max(most, longestList(entry)),
-      0,
-    );
-  }
-  return 0;
+  if (typeof value !== "object" || value === null) return 0;
+  const inner = Object.values(value).reduce<number>(
+    (most, entry) => Math.max(most, longestList(entry)),
+    0,
+  );
+  return Array.isArray(value) || isNumberedMap(value)
+    ? Math.max(inner, Object.keys(value).length)
+    : inner;
 }
 
 /** Keeps the first `cap` entries of every list, at any depth, and records each list it shortens. */
@@ -1322,19 +1327,23 @@ function shortenLists(
   from: number,
   shortened: ShortenedList[],
 ): unknown {
-  if (Array.isArray(value)) {
-    const shown = Math.min(cap, value.length);
-    if (shown < value.length) {
+  if (Array.isArray(value) || isNumberedMap(value)) {
+    const entries = Array.isArray(value)
+      ? value.map((entry, index): [string, unknown] => [String(from + index), entry])
+      : Object.entries(value);
+    const shown = Math.min(cap, entries.length);
+    if (shown < entries.length) {
       shortened.push({
         list: pointer,
-        total: from + value.length,
+        total: from + entries.length,
         shown,
         next: { list: pointer, offset: from + shown },
       });
     }
-    return value
+    const kept = entries
       .slice(0, shown)
-      .map((entry, index) => shortenLists(entry, cap, `${pointer}/${from + index}`, 0, shortened));
+      .map(([key, entry]) => [key, shortenLists(entry, cap, `${pointer}/${key}`, 0, shortened)]);
+    return Array.isArray(value) ? kept.map(([, entry]) => entry) : Object.fromEntries(kept);
   }
   if (typeof value === "object" && value !== null) {
     return Object.fromEntries(
@@ -1347,7 +1356,7 @@ function shortenLists(
   return value;
 }
 
-function listAt(answer: object, pointer: string): unknown[] {
+function listAt(answer: object, pointer: string): unknown[] | Record<string, unknown> {
   const missing = new Error(
     `This answer has no list at "${pointer}". Ask with a list from shortened.lists of an earlier answer to the same arguments.`,
   );
@@ -1357,19 +1366,25 @@ function listAt(answer: object, pointer: string): unknown[] {
     if (typeof value !== "object" || value === null) throw missing;
     value = (value as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")];
   }
-  if (!Array.isArray(value)) throw missing;
+  if (!Array.isArray(value) && !isNumberedMap(value)) throw missing;
   return value;
 }
 
-/** The entries of one list from `offset` on, with the area totals, the notices and the repository. */
+/**
+ * The entries of one list from `offset` on, with the area totals, the notices and the repository.
+ * A notice list asked for is sent only once, as the entries.
+ */
 function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
-  const entries = listAt(answer, list);
+  const value = listAt(answer, list);
+  const entries = Array.isArray(value)
+    ? value.slice(offset)
+    : Object.fromEntries(Object.entries(value).slice(offset));
   const context = Object.fromEntries(
     ["areaTotals", ...FILE_LIMIT_KEYS, "repo"]
-      .filter((key) => answer[key] !== undefined)
+      .filter((key) => answer[key] !== undefined && list !== `/${key}`)
       .map((key) => [key, answer[key]]),
   );
-  return { ...context, list, offset, total: entries.length, entries: entries.slice(offset) };
+  return { ...context, list, offset, total: Object.keys(value).length, entries };
 }
 
 /**

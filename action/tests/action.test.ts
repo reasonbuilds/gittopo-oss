@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import {
   OidcTokenError,
   prepareUploadPayload,
   readActionOptionsFromEnv,
+  renderActionStepSummary,
   requestGitHubOidcToken,
   runMain,
   runZeroTrustAction,
@@ -441,6 +442,110 @@ describe("@gittopo/action", () => {
     expect(result.stepSummary).toContain(
       "- 1 file depends on the change only through imports of types. This is a build-time impact.",
     );
+  });
+
+  it("lists test files the change reaches under their own label, and leaves names out when hidden", async () => {
+    const dir = await makeTempDir();
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "receipt.ts"),
+      'import { pay } from "./pay";\nexport const paid = pay() === 1;\n',
+    );
+    const result = await runZeroTrustAction({
+      workingDirectory: dir,
+      owner: "local",
+      name: "pay",
+      commitSha: "abcdef1",
+      dryRun: true,
+      changedFiles: ["pay.ts"],
+    });
+    expect(result.outputs.testsTouched).toBeUndefined();
+    expect(result.stepSummary).not.toContain("Tests touched");
+
+    const files = Array.from({ length: 12 }, (_, index) => `checks/case-${index}.test.ts`);
+    const render = (testsTouched: { note: string; files?: string[] }) =>
+      renderActionStepSummary({
+        ir: result.ir,
+        outputs: { ...result.outputs, testsTouched },
+        cycles: result.cycles,
+        uploaded: false,
+        dryRun: true,
+        rawBytes: result.rawBytes,
+        gzipBytes: result.gzipBytes,
+        failedCycleGate: false,
+      });
+    const listed = render({ note: "12 test files are touched by this change.", files });
+    expect(listed).toContain(
+      [
+        "- **Tests touched:** 12 test files are touched by this change.",
+        ...files.slice(0, 10).map((file) => `  - \`${file}\``),
+        "  - 2 more not shown.",
+      ].join("\n"),
+    );
+    expect(listed).not.toContain("case-10");
+    const hidden = render({ note: "12 test files are touched by this change." });
+    expect(hidden).toContain("- **Tests touched:** 12 test files are touched by this change.\n");
+    expect(hidden).not.toContain("checks/");
+    expect(hidden).not.toContain("more not shown");
+    const one = render({ note: "1 test file is touched by this change.", files: [files[0] ?? ""] });
+    expect(one).toContain(
+      "- **Tests touched:** 1 test file is touched by this change.\n  - `checks/case-0.test.ts`\n",
+    );
+    expect(one).not.toContain("more not shown");
+    const ten = render({
+      note: "10 test files are touched by this change.",
+      files: files.slice(0, 10),
+    });
+    expect(ten).toContain(
+      [
+        "- **Tests touched:** 10 test files are touched by this change.",
+        ...files.slice(0, 10).map((file) => `  - \`${file}\``),
+      ].join("\n"),
+    );
+    expect(ten).not.toContain("more not shown");
+    const eleven = render({
+      note: "11 test files are touched by this change.",
+      files: files.slice(0, 11),
+    });
+    expect(eleven).toContain(
+      [
+        "- **Tests touched:** 11 test files are touched by this change.",
+        ...files.slice(0, 10).map((file) => `  - \`${file}\``),
+        "  - 1 more not shown.",
+      ].join("\n"),
+    );
+  });
+
+  it("says in the summary how many client files in tests the client-to-server check left out", async () => {
+    const dir = await makeTempDir();
+    await mkdir(path.join(dir, "tests"), { recursive: true });
+    await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+    await writeFile(
+      path.join(dir, "tests/row.tsx"),
+      '"use client";\nexport const Row = () => null;\n',
+    );
+    const sentence =
+      "The client-to-server check left out 1 client file in tests, stories or fixtures, because this map records no import of it from outside such files.";
+    for (const redact of [false, true]) {
+      const result = await runZeroTrustAction({
+        workingDirectory: dir,
+        owner: "local",
+        name: "pay",
+        commitSha: "abcdef1",
+        dryRun: true,
+        redact,
+      });
+      expect([redact, result.stepSummary.includes(`\n${sentence}\n`)]).toEqual([redact, true]);
+    }
+    const cut = await runZeroTrustAction({
+      workingDirectory: dir,
+      owner: "local",
+      name: "pay",
+      commitSha: "abcdef1",
+      dryRun: true,
+      maxFiles: 1,
+    });
+    expect(cut.stepSummary).not.toContain("client-to-server check left out");
   });
 
   it("keeps the cycle gate separate from the risk of the changed files", async () => {

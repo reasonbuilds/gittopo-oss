@@ -76,6 +76,22 @@ export const GraphNodeSchema = z
      * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
      */
     serverOnly: z.boolean().optional(),
+    /**
+     * True when the file is a test file. Imports from it do not make another file high-impact, and
+     * change impact lists it under its own heading while keeping it in the impact.
+     */
+    testFile: z.boolean().optional(),
+    /**
+     * True when the file is test material by isTestMaterialPath in health-score.ts: in a test,
+     * story or fixture folder, or with a test or story name, and not a file that isServedByNextjs
+     * calls served. Meant for maps with hidden names, which no longer hold folder and file names.
+     * The client-to-server check reads this field when the map's `redacted` flag is true, and reads
+     * the path and ignores this field when the flag is false or absent; the flag alone picks the
+     * rule. A map with hidden names is read as its writer made it: someone who edits one by hand
+     * can hide a warning with this mark, as they could by deleting a link. The same holds for a map
+     * that keeps real paths and says `redacted: true`, which only a hand edit makes.
+     */
+    testMaterial: z.boolean().optional(),
     summary: z.string().max(400).optional(),
     blobSha: z.string().min(7).max(64).optional(),
   })
@@ -336,6 +352,12 @@ export interface TableQueryEvidence {
   riskNote: string;
 }
 
+/** Test files a change touches. They stay in the impact subgraph and are listed on their own. */
+export interface TestImpact {
+  nodeIds: string[];
+  note: string;
+}
+
 /** Files that depend on the change only through links that import types, which TypeScript removes. */
 export interface BuildTimeImpact {
   nodeIds: string[];
@@ -360,6 +382,11 @@ export interface BlastRadiusResult {
   riskLevel: RiskLevel;
   /** Present when a file depends on the change only through imports of types. It never raises the risk level. */
   buildTimeImpact?: BuildTimeImpact;
+  /**
+   * Present when a test file is touched by the change and is not itself one of the changed files.
+   * The file also stays in the impact subgraph, so a test that exercises the change is not hidden.
+   */
+  testImpact?: TestImpact;
 }
 
 export interface PrArchitectureDiff {

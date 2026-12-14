@@ -35,12 +35,16 @@ function codeNodeCount(nodes) {
 function helperImporterThreshold(codeNodes) {
   return Math.max(HELPER_MIN_IMPORTERS, Math.ceil(codeNodes * HELPER_IMPORTER_RATIO));
 }
-function importerCounts(ir) {
+function importerCounts(ir, options = {}) {
   const counts = /* @__PURE__ */ new Map();
-  for (const node of ir.nodes)
+  const tests = /* @__PURE__ */ new Set();
+  for (const node of ir.nodes) {
     counts.set(node.id, 0);
+    if (node.testFile === true && options.countTestLinks !== true)
+      tests.add(node.id);
+  }
   for (const edge of ir.edges) {
-    if (edge.typeOnly === true)
+    if (edge.typeOnly === true || tests.has(edge.source))
       continue;
     counts.set(edge.target, (counts.get(edge.target) ?? 0) + 1);
   }
@@ -269,6 +273,9 @@ function computeBlastRadius(ir, options) {
   }
   const measure = (excluded) => measureImpact(nodeMap, changedNodeIds, options, forwardAdj, reverseAdj, excluded);
   const result = measure();
+  const testImpact = collectTestImpact(nodeMap, result);
+  if (testImpact)
+    result.testImpact = testImpact;
   const buildTimeImpact = typeReverseAdj.size > 0 ? measureBuildTimeImpact(changedNodeIds, reverseAdj, typeReverseAdj, result, options.maxUpstreamHops, () => measureImpact(nodeMap, changedNodeIds, { changedNodeIds }, forwardAdj, reverseAdj)) : void 0;
   if (buildTimeImpact)
     result.buildTimeImpact = buildTimeImpact;
@@ -302,6 +309,20 @@ function computeBlastRadius(ir, options) {
     riskNote: describeQueryRisk(result.riskLevel, riskDependsOnLikelyQueries)
   };
   return result;
+}
+function describeTestImpact(count) {
+  return count === 1 ? "1 test file is touched by this change." : `${count} test files are touched by this change.`;
+}
+function collectTestImpact(nodeMap, result) {
+  const changed = new Set(result.changedNodeIds);
+  const nodeIds = result.subgraphNodeIds.filter((id) => {
+    if (changed.has(id))
+      return false;
+    return nodeMap.get(id)?.testFile === true;
+  });
+  if (nodeIds.length === 0)
+    return void 0;
+  return { nodeIds, note: describeTestImpact(nodeIds.length) };
 }
 function describeBuildTimeImpact(count) {
   if (count === 0) {
@@ -710,28 +731,105 @@ var TEST_OR_STORY_PATH_RE = /\.(?:test|spec|stories|story|e2e)\.[cm]?[tj]sx?$|(^
 function compareLex3(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
-function isTestOrStoryNode(node) {
-  const filePath = node.filePath ?? "";
-  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
-}
-var APP_ROUTER_ROUTE_FILE_RE = /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;
-var PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
-function isRouteFile(node) {
-  const segments = (node.filePath ?? "").split("/");
+var APP_ROUTER_SERVED_FILE_RE = /^(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon|opengraph-image|twitter-image)\d*|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
+var PAGES_ROUTER_SERVED_FILE_RE = /\.(?:tsx|ts|jsx|js)$/;
+function isServedByNextjs(filePath) {
+  const segments = filePath.split("/");
   return segments.some((segment, index) => {
-    if (segment !== "app" && segment !== "pages")
+    const servedFileRe = segment === "app" ? APP_ROUTER_SERVED_FILE_RE : segment === "pages" ? PAGES_ROUTER_SERVED_FILE_RE : void 0;
+    if (servedFileRe === void 0)
       return false;
-    const folder = segments.slice(0, index).join("/");
-    if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`))
+    if (TEST_OR_STORY_PATH_RE.test(`${segments.slice(0, index).join("/")}/`))
       return false;
-    const routePath = segments.slice(index).join("/");
-    return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
+    return servedFileRe.test(segments.slice(index + 1).join("/"));
   });
+}
+function isTestMaterialPath(filePath) {
+  return TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
+}
+function isLeakCheckTestMaterial(graph, node) {
+  return graph.redacted ? node.testMaterial === true : isTestMaterialPath(node.filePath ?? "");
+}
+function loadsAtRunTime(edge) {
+  return (edge.kind === "import" || edge.kind === "server_action_call") && edge.typeOnly !== true;
+}
+function mayPassOnUnrecordedImports(node) {
+  return node.kind === "utility" || node.kind === "route" || node.kind === "api_route";
+}
+function recordsNoImporterOutsideTestMaterial(graph, nodeMap) {
+  const imports = /* @__PURE__ */ new Map();
+  for (const edge of graph.edges) {
+    if (!loadsAtRunTime(edge))
+      continue;
+    const targets = imports.get(edge.source) ?? [];
+    targets.push(edge.target);
+    imports.set(edge.source, targets);
+  }
+  const reachedFromOutside = /* @__PURE__ */ new Set();
+  const queue = graph.nodes.filter((node) => !isLeakCheckTestMaterial(graph, node)).map((node) => node.id);
+  for (const id of queue) {
+    for (const target of imports.get(id) ?? []) {
+      if (reachedFromOutside.has(target))
+        continue;
+      reachedFromOutside.add(target);
+      queue.push(target);
+    }
+  }
+  return (node) => {
+    if (reachedFromOutside.has(node.id))
+      return false;
+    const seen = /* @__PURE__ */ new Set([node.id]);
+    const way = [node.id];
+    for (const id of way) {
+      for (const target of imports.get(id) ?? []) {
+        if (seen.has(target))
+          continue;
+        seen.add(target);
+        const imported = nodeMap.get(target);
+        if (!imported || reachedFromOutside.has(target))
+          return false;
+        if (mayPassOnUnrecordedImports(imported))
+          return false;
+        way.push(target);
+      }
+    }
+    return true;
+  };
+}
+var UNREAD_CODE_STATS = [
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
+  "unreadableTsconfigs",
+  "stoppedChains"
+];
+function mapSaysCodeWasNotRead(graph) {
+  return graph.stats.truncated || UNREAD_CODE_STATS.some((key) => (graph.stats[key] ?? 0) > 0);
+}
+function testClientFilesLeftOutOfLeakCheck(graph, nodeMap) {
+  if (mapSaysCodeWasNotRead(graph))
+    return /* @__PURE__ */ new Set();
+  const candidates = graph.nodes.filter((node) => node.directive === "use_client" && isLeakCheckTestMaterial(graph, node));
+  if (candidates.length === 0)
+    return /* @__PURE__ */ new Set();
+  const leftOut = recordsNoImporterOutsideTestMaterial(graph, nodeMap);
+  return new Set(candidates.filter(leftOut).map((node) => node.id));
+}
+function countTestClientFilesLeftOut(graph) {
+  const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+  return testClientFilesLeftOutOfLeakCheck(graph, nodeMap).size;
+}
+function describeTestClientFilesLeftOut(count) {
+  return `The client-to-server check left out ${pluralize(count, "client file")} in tests, stories or fixtures, because this map records no import of ${count === 1 ? "it" : "them"} from outside such files.`;
 }
 function formatNodeRef(node, fallbackId) {
   if (!node)
     return fallbackId;
   return node.filePath ?? node.label ?? node.id;
+}
+function pluralize(count, singular, plural) {
+  return `${count} ${count === 1 ? singular : plural ?? `${singular}s`}`;
 }
 function joinList(items) {
   if (items.length === 0)
@@ -792,6 +890,7 @@ function describeLikelyQueries(likely, certain) {
 function collectClientToServerLeaks(graph) {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
+  const testClientFilesLeftOut = testClientFilesLeftOutOfLeakCheck(graph, nodeMap);
   const leakByPair = /* @__PURE__ */ new Map();
   for (const edge of graph.edges) {
     if (edge.kind !== "import" && edge.kind !== "db_query" && edge.kind !== "sdk_call") {
@@ -803,7 +902,9 @@ function collectClientToServerLeaks(graph) {
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt)
       continue;
-    if (src.directive !== "use_client" || isTestOrStoryNode(src) && !isRouteFile(src))
+    if (src.directive !== "use_client")
+      continue;
+    if (testClientFilesLeftOut.has(src.id))
       continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client")
       continue;
@@ -5003,6 +5104,22 @@ var GraphNodeSchema = external_exports.object({
    * imports a Node module that browser builds cannot provide (see server-code-rule.ts).
    */
   serverOnly: external_exports.boolean().optional(),
+  /**
+   * True when the file is a test file. Imports from it do not make another file high-impact, and
+   * change impact lists it under its own heading while keeping it in the impact.
+   */
+  testFile: external_exports.boolean().optional(),
+  /**
+   * True when the file is test material by isTestMaterialPath in health-score.ts: in a test,
+   * story or fixture folder, or with a test or story name, and not a file that isServedByNextjs
+   * calls served. Meant for maps with hidden names, which no longer hold folder and file names.
+   * The client-to-server check reads this field when the map's `redacted` flag is true, and reads
+   * the path and ignores this field when the flag is false or absent; the flag alone picks the
+   * rule. A map with hidden names is read as its writer made it: someone who edits one by hand
+   * can hide a warning with this mark, as they could by deleting a link. The same holds for a map
+   * that keeps real paths and says `redacted: true`, which only a hand edit makes.
+   */
+  testMaterial: external_exports.boolean().optional(),
   summary: external_exports.string().max(400).optional(),
   blobSha: external_exports.string().min(7).max(64).optional()
 }).strict();
@@ -5163,7 +5280,7 @@ var PROTECTED_KINDS2 = /* @__PURE__ */ new Set([
 function utilityIdsWrittenToMap(ir, options = {}) {
   const minInDegree = options.minInDegree ?? HELPER_MIN_IMPORTERS;
   const fanInRatio = options.fanInRatio ?? HELPER_IMPORTER_RATIO;
-  const counts = importerCounts(ir);
+  const counts = importerCounts(ir, { countTestLinks: true });
   const threshold = Math.max(minInDegree, Math.ceil(codeNodeCount(ir.nodes) * fanInRatio));
   const ids = /* @__PURE__ */ new Set();
   for (const node of ir.nodes) {
@@ -11482,6 +11599,10 @@ function changedFileImpact(ir, changedFiles) {
   ).map((n) => n.id);
   return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : void 0;
 }
+function testFilePaths(ir, nodeIds) {
+  const paths = new Map(ir.nodes.map((n) => [n.id, n.filePath ?? n.id]));
+  return nodeIds.map((id) => paths.get(id) ?? id);
+}
 function git2(cwd, args, env) {
   return execFileSync2("git", args, {
     cwd,
@@ -11559,6 +11680,9 @@ async function scoreAncestor(options, base, removed, files) {
         ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries
       },
       ...impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note },
+      ...impact?.testImpact && {
+        ancestorTestFiles: testFilePaths(graph, impact.testImpact.nodeIds)
+      },
       ...ancestorFileLimit ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } } : {},
       ...ancestorCoverageNotices.length > 0 ? { ancestorCoverageNotices } : {},
       unmappedRemoved: removed.filter((p) => !mapped.has(p))
@@ -11847,7 +11971,21 @@ function computeActionRisk(ir, options) {
     current?.buildTimeImpact?.note,
     pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`
   ].filter((note) => Boolean(note));
-  const notes = buildTimeNotes.length > 0 ? { buildTimeNotes } : {};
+  const testFiles = [
+    .../* @__PURE__ */ new Set([
+      ...current?.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : [],
+      ...pr?.ancestorTestFiles ?? []
+    ])
+  ].sort();
+  const notes = {
+    ...buildTimeNotes.length > 0 && { buildTimeNotes },
+    ...testFiles.length > 0 && {
+      testsTouched: {
+        note: describeTestImpact(testFiles.length),
+        ...options.redact !== true && { files: testFiles }
+      }
+    }
+  };
   const levels = [pr?.ancestorRisk, current?.riskLevel];
   const riskLevel = levels.includes("high") ? "high" : levels.includes("medium") ? "medium" : levels.includes("low") ? "low" : "unknown";
   if (riskLevel === "unknown" || !current?.tableQueryEvidence && pr?.ancestorRiskDependsOnLikelyQueries === void 0)
@@ -11880,6 +12018,7 @@ function renderActionStepSummary(params) {
     ...(params.coverageNotices ?? []).map((notice) => `- ${notice}`),
     ...outputs.queryRiskNote ? [outputs.queryRiskNote] : [],
     ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
+    ...outputs.testsTouched ? describeTestsTouched(outputs.testsTouched) : [],
     ...params.riskNote ? [
       `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`
     ] : [],
@@ -11936,11 +12075,23 @@ function renderActionStepSummary(params) {
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
+  if (params.testClientFilesLeftOut) {
+    lines.push("", describeTestClientFilesLeftOut(params.testClientFilesLeftOut));
+  }
   if (params.leakCheckPartial) {
     lines.push("", LEAK_CHECK_PARTIAL);
   }
   lines.push("");
   return lines.join("\n");
+}
+function describeTestsTouched(tests) {
+  const files = tests.files ?? [];
+  const hidden = files.length - SUMMARY_LIST_LIMIT;
+  return [
+    `- **Tests touched:** ${tests.note}`,
+    ...files.slice(0, SUMMARY_LIST_LIMIT).map((file) => `  - \`${file}\``),
+    ...hidden > 0 ? [`  - ${hidden} more not shown.`] : []
+  ];
 }
 var BASE_PREFIX = "Pull request base: ";
 var LEAK_CHECK_PARTIAL = "The file limit left code files out, so they were not checked for client code that uses server code. This result covers only the files that were read.";
@@ -12161,6 +12312,7 @@ async function runZeroTrustAction(options) {
     fileLimitNotices,
     leakCheckPartial,
     coverageNotices,
+    testClientFilesLeftOut: countTestClientFilesLeftOut(analyzed),
     ...riskNote ? { riskNote } : {}
   });
   if (options.stepSummaryPath) {

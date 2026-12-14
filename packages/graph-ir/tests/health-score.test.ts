@@ -2059,8 +2059,10 @@ describe("the rule that decides what proves server code", () => {
       "app/stories/page.tsx",
       "app/test/layout.tsx",
       "app/test/unauthorized.js",
+      "components/button.stories.tsx",
       "pages/fixtures/index.tsx",
       "src/app/test/page.tsx",
+      "tests/helpers/render.tsx",
     ]);
   });
 
@@ -2092,8 +2094,127 @@ describe("the rule that decides what proves server code", () => {
     );
 
     expect(detectClientToServerLeaks(graph).map((l) => l.sourceRef)).toEqual([
+      "__tests__/app/page.tsx",
+      "app/stories/_parts/page.tsx",
+      "apps/web/app/mocks/error.jsx",
+      "e2e/demo/pages/index.tsx",
+      "fixtures/next-saas-demo/app/checkout/page.tsx",
+    ]);
+    const ownDatabase: GraphIR = {
+      ...graph,
+      edges: [
+        ...graph.edges.filter((link) => link.kind !== "import"),
+        ...files.map((f) => edge(`file:${f}`, "sdk:postgres", "sdk_call", ["Pool"])),
+      ],
+    };
+    expect(detectClientToServerLeaks(ownDatabase).map((l) => l.sourceRef)).toEqual([
       "apps/web/app/mocks/error.jsx",
     ]);
+  });
+
+  it("checks a client file in a test, story or fixture folder unless the map records no importer outside test material", () => {
+    const client = { kind: "component", lane: "ui", directive: "use_client" } as const;
+    const imported = [
+      "stories/price-tag.tsx",
+      "fixtures/basket.tsx",
+      "tests/helpers/order-row.tsx",
+      "tests/helpers/api-only.tsx",
+      "tests/helpers/action-only.tsx",
+      "tests/helpers/test-page-row.tsx",
+      "tests/helpers/action-row.tsx",
+    ];
+    const unshown = [
+      "tests/helpers/imports-app-file.tsx",
+      "tests/helpers/through-index.tsx",
+      "tests/helpers/through-route.tsx",
+      "tests/helpers/through-page.tsx",
+      "tests/helpers/through-two.tsx",
+      "tests/helpers/through-unmapped.tsx",
+    ];
+    const onlyTests = [
+      "stories/unused.tsx",
+      "tests/helpers/typed.tsx",
+      "e2e/demo/components/stub.tsx",
+      "tests/helpers/route-call-only.tsx",
+      "tests/helpers/own-db.tsx",
+    ];
+    const graph = graphWith(
+      [
+        {
+          id: "sdk:postgres",
+          label: "PostgreSQL",
+          kind: "external_sdk",
+          lane: "external",
+          exportedSymbols: [],
+        },
+        codeNode("lib/db.ts"),
+        codeNode("app/shop/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("components/cart.tsx", { kind: "component", lane: "ui" }),
+        codeNode("pages/orders.tsx", { kind: "route", lane: "ui" }),
+        codeNode("pages/api/orders.ts", { kind: "api_route", lane: "api" }),
+        codeNode("app/shop/actions.ts", { kind: "server_action", lane: "api" }),
+        codeNode("e2e/demo/app/page.tsx", client),
+        codeNode("tests/api/rows.ts", { kind: "api_route", lane: "api" }),
+        codeNode("app/tests/page.tsx", { kind: "route", lane: "ui" }),
+        codeNode("tests/actions/save.ts", { kind: "server_action", lane: "api" }),
+        codeNode("instrumentation-client.ts"),
+        codeNode("tests/helpers/index.ts", { kind: "utility" }),
+        codeNode("tests/pages/index.tsx", { kind: "route", lane: "ui" }),
+        codeNode("tests/pages/api/index.ts", { kind: "api_route", lane: "api" }),
+        codeNode("tests/helpers/test-db.ts"),
+        codeNode("tests/helpers/mid-row.tsx", { kind: "component", lane: "ui" }),
+        ...[...imported, ...unshown, ...onlyTests].map((f) => codeNode(f, client)),
+      ],
+      [
+        edge("file:lib/db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        edge("file:app/shop/page.tsx", "file:components/cart.tsx", "import", ["Cart"]),
+        edge("file:components/cart.tsx", "file:stories/price-tag.tsx", "import", ["PriceTag"]),
+        edge("file:app/shop/page.tsx", "file:fixtures/basket.tsx", "import", ["Basket"]),
+        edge("file:pages/orders.tsx", "file:tests/helpers/order-row.tsx", "import", ["Row"]),
+        {
+          ...edge("file:app/shop/page.tsx", "file:tests/helpers/typed.tsx", "import", ["Props"]),
+          typeOnly: true,
+        },
+        edge("file:pages/api/orders.ts", "file:tests/helpers/api-only.tsx", "import", ["Row"]),
+        edge("file:app/shop/page.tsx", "file:app/shop/actions.ts", "server_action_call", ["save"]),
+        edge("file:app/shop/actions.ts", "file:tests/helpers/action-only.tsx", "import", ["Row"]),
+        edge("file:e2e/demo/app/page.tsx", "file:e2e/demo/components/stub.tsx", "import", ["S"]),
+        edge("file:app/shop/page.tsx", "file:tests/api/rows.ts", "route_call", ["GET"]),
+        edge("file:tests/api/rows.ts", "file:tests/helpers/route-call-only.tsx", "import", ["Row"]),
+        edge("file:app/tests/page.tsx", "file:tests/helpers/test-page-row.tsx", "import", ["Row"]),
+        edge("file:app/shop/page.tsx", "file:tests/actions/save.ts", "server_action_call", [
+          "save",
+        ]),
+        edge("file:tests/actions/save.ts", "file:tests/helpers/action-row.tsx", "import", ["Row"]),
+        edge("file:instrumentation-client.ts", "file:lib/db.ts", "import", ["count"]),
+        edge("file:tests/helpers/through-index.tsx", "file:tests/helpers/index.ts", "import", [
+          "count",
+        ]),
+        edge("file:tests/helpers/through-route.tsx", "file:tests/pages/api/index.ts", "import", [
+          "count",
+        ]),
+        edge("file:tests/helpers/through-page.tsx", "file:tests/pages/index.tsx", "import", [
+          "count",
+        ]),
+        edge("file:tests/helpers/own-db.tsx", "file:tests/helpers/test-db.ts", "import", ["count"]),
+        edge("file:tests/helpers/test-db.ts", "sdk:postgres", "sdk_call", ["Pool"]),
+        edge("file:tests/helpers/imports-app-file.tsx", "file:lib/db.ts", "import", ["count"]),
+        edge("file:tests/helpers/through-two.tsx", "file:tests/helpers/mid-row.tsx", "import", [
+          "Row",
+        ]),
+        edge("file:tests/helpers/mid-row.tsx", "file:lib/db.ts", "import", ["count"]),
+        edge("file:tests/helpers/through-unmapped.tsx", "file:tests/helpers/gone.ts", "import", [
+          "count",
+        ]),
+        ...[...imported, ...unshown, ...onlyTests]
+          .filter((f) => f !== "tests/helpers/imports-app-file.tsx")
+          .map((f) => edge(`file:${f}`, "sdk:postgres", "sdk_call", ["Pool"])),
+      ],
+    );
+
+    expect([...new Set(detectClientToServerLeaks(graph).map((l) => l.sourceRef))]).toEqual(
+      [...imported, ...unshown].sort(),
+    );
   });
 
   it("gives true repair steps for a client file's own database call", () => {

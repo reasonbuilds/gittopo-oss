@@ -93,6 +93,206 @@ describe("@gittopo/mcp-local", () => {
     });
   });
 
+  it("lists the test files a change reaches in blast and in both pull request answers", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-tests-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "pay.test.ts"),
+        'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+      );
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "tests",
+        commitSha: "1234567",
+      });
+      const unmarked: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map(({ testFile: _mark, ...node }) => node),
+      };
+      expect(getBlastRadius({ ir: unmarked }, { targets: ["pay.ts"] }).testImpact).toBeUndefined();
+      const ir: GraphIR = {
+        ...unmarked,
+        nodes: unmarked.nodes.map((node) =>
+          node.filePath === "pay.test.ts" ? { ...node, testFile: true } : node,
+        ),
+      };
+      const ctx = { ir };
+      const testImpact = {
+        count: 1,
+        files: ["pay.test.ts"],
+        note: "1 test file is touched by this change.",
+      };
+      const blast = getBlastRadius(ctx, { targets: ["pay.ts"] });
+      expect(blast.testImpact).toEqual(testImpact);
+      expect(blast.summary.totalImpactedNodes).toBe(2);
+      for (const base of [{}, { base_ir: { ...ir, edges: [] } }]) {
+        expect(
+          getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"], ...base }).testImpact,
+        ).toEqual(testImpact);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names at most 20 of the test files a change reaches and still gives the full count", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-many-tests-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      const tests = Array.from(
+        { length: 25 },
+        (_, index) => `pay-${String(index).padStart(2, "0")}.test.ts`,
+      );
+      for (const file of tests) {
+        await writeFile(
+          path.join(dir, file),
+          'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+        );
+      }
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "many-tests",
+        commitSha: "1234567",
+      });
+      const ir: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map((node) =>
+          node.filePath?.endsWith(".test.ts") ? { ...node, testFile: true } : node,
+        ),
+      };
+      const ctx = { ir };
+      const answers = [
+        getBlastRadius(ctx, { targets: ["pay.ts"] }).testImpact,
+        getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"] }).testImpact,
+        getPrArchitectureDiff(ctx, { changed_files: ["pay.ts"], base_ir: { ...ir, edges: [] } })
+          .testImpact,
+      ];
+      for (const testImpact of answers) {
+        expect(testImpact?.count).toBe(25);
+        expect(testImpact?.note).toBe("25 test files are touched by this change.");
+        expect(testImpact?.files).toHaveLength(20);
+        expect(new Set(testImpact?.files).size).toBe(20);
+        expect(testImpact?.files.every((file) => tests.includes(file))).toBe(true);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says how many client files in tests the client-to-server check left out", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-test-clients-"));
+    try {
+      await mkdir(path.join(dir, "tests"), { recursive: true });
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "tests/row.tsx"),
+        '"use client";\nexport const Row = () => null;\n',
+      );
+      const ir = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "test-clients",
+        commitSha: "1234567",
+      });
+      expect(checkBoundaryHealth({ ir }).testClientFilesLeftOutNote).toBe(
+        "The client-to-server check left out 1 client file in tests, stories or fixtures, because this map records no import of it from outside such files.",
+      );
+      const unread: GraphIR = { ...ir, stats: { ...ir.stats, truncated: true } };
+      expect(checkBoundaryHealth({ ir: unread }).testClientFilesLeftOutNote).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says one test file was left out of the coupling list in the singular", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-one-test-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "checkout.ts"),
+        'import { pay } from "./pay";\nexport const total = pay();\n',
+      );
+      await writeFile(
+        path.join(dir, "pay.test.ts"),
+        'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+      );
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "one-test",
+        commitSha: "1234567",
+      });
+      const ir: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map((node) =>
+          node.filePath === "pay.test.ts" ? { ...node, testFile: true } : node,
+        ),
+      };
+      expect(checkBoundaryHealth({ ir }).testFilesLeftOutNote).toBe(
+        "Links to and from test files do not count toward coupling. 1 test file was left out.",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves links to and from marked test files out of the coupling list and says how many", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-coupling-"));
+    try {
+      await writeFile(path.join(dir, "pay.ts"), "export const pay = () => 1;\n");
+      await writeFile(
+        path.join(dir, "checkout.ts"),
+        'import { pay } from "./pay";\nexport const total = pay();\n',
+      );
+      await writeFile(
+        path.join(dir, "run-checks.ts"),
+        'import { checked } from "./pay-0.test";\nexport const ran = checked;\n',
+      );
+      for (const index of [0, 1, 2]) {
+        await writeFile(
+          path.join(dir, `pay-${index}.test.ts`),
+          'import { pay } from "./pay";\nexport const checked = pay() === 1;\n',
+        );
+      }
+      const analyzed = await analyzeRepository({
+        rootDir: dir,
+        owner: "acme",
+        name: "coupling",
+        commitSha: "1234567",
+      });
+      const unmarked: GraphIR = {
+        ...analyzed,
+        nodes: analyzed.nodes.map(({ testFile: _mark, ...node }) => node),
+      };
+      const marked: GraphIR = {
+        ...unmarked,
+        nodes: unmarked.nodes.map((node) =>
+          node.filePath?.endsWith(".test.ts") ? { ...node, testFile: true } : node,
+        ),
+      };
+      const pay = (ir: GraphIR) =>
+        checkBoundaryHealth({ ir }).topCoupledNodes.find((node) => node.filePath === "pay.ts");
+
+      const plain = checkBoundaryHealth({ ir: unmarked });
+      expect(pay(unmarked)?.inDegree).toBe(4);
+      expect(plain.testFilesLeftOutNote).toBeUndefined();
+
+      const health = checkBoundaryHealth({ ir: marked });
+      expect(pay(marked)?.inDegree).toBe(1);
+      expect(health.topCoupledNodes.some((node) => node.filePath?.endsWith(".test.ts"))).toBe(
+        false,
+      );
+      expect(health.testFilesLeftOutNote).toBe(
+        "Links to and from test files do not count toward coupling. 3 test files were left out.",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("says in blast, pull request impact and path answers when a file depends on the change only through an import of types", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-types-"));
     try {

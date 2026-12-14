@@ -18,7 +18,9 @@ import {
   areaNameFromId,
   computeBlastRadius,
   computePrArchitectureDiff,
+  countTestClientFilesLeftOut,
   describeTableQueryEvidence,
+  describeTestClientFilesLeftOut,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
   detectCycles,
@@ -169,6 +171,12 @@ export interface BuildTimeImpactSummary {
   hopLimit?: { maxHops: number; truncated: boolean };
 }
 
+export interface TestImpactSummary {
+  count: number;
+  files: string[];
+  note: string;
+}
+
 export interface BlastRadiusToolResult extends FileLimitFields {
   repo: { owner: string; name: string; commitSha: string };
   riskLevel: RiskLevel;
@@ -198,6 +206,7 @@ export interface BlastRadiusToolResult extends FileLimitFields {
   impactedExternals: Array<{ id: string; label: string; hops: number }>;
   crossedDomains: Array<{ id: string; label: string }>;
   hopBreakdown: Record<string, BlastRadiusHopEntry[]>;
+  testImpact?: TestImpactSummary;
   buildTimeImpact?: BuildTimeImpactSummary;
   canvasUrl?: string;
 }
@@ -261,6 +270,7 @@ export interface PrArchitectureDiffToolResult extends FileLimitFields {
     externals: string[];
     crossedDomains: string[];
   };
+  testImpact?: TestImpactSummary;
   buildTimeImpact?: BuildTimeImpactSummary;
   prUrl?: string;
   canvasUrl?: string;
@@ -298,7 +308,11 @@ export interface BoundaryHealthResult extends FileLimitFields {
   /** Possible leaks in a map made before type-only links were marked; they do not make the status unhealthy. */
   unconfirmedClientToServerLeakCount: number;
   unconfirmedClientToServerLeakNote?: string;
+  /** Present when the client-to-server check left out client files in tests, stories or fixtures. */
+  testClientFilesLeftOutNote?: string;
   topCoupledNodes: CoupledNodeMetric[];
+  /** Present when links to or from test files were left out of the coupling list. */
+  testFilesLeftOutNote?: string;
   canvasUrl?: string;
 }
 
@@ -345,6 +359,21 @@ function normalizePathQuery(raw: string): string {
 function formatNodeRef(node: GraphNode | undefined, fallbackId: string): string {
   if (!node) return fallbackId;
   return node.filePath ?? node.id;
+}
+
+function summarizeTestImpact(
+  blast: BlastRadiusResult,
+  nodeMap: Map<string, GraphNode>,
+): { testImpact: TestImpactSummary } | undefined {
+  const impact = blast.testImpact;
+  if (!impact) return undefined;
+  return {
+    testImpact: {
+      count: impact.nodeIds.length,
+      files: impact.nodeIds.slice(0, 20).map((id) => formatNodeRef(nodeMap.get(id), id)),
+      note: impact.note,
+    },
+  };
 }
 
 function summarizeBuildTimeImpact(
@@ -852,6 +881,7 @@ export function getBlastRadius(
       id,
       label: domainNames.get(id) ?? id,
     })),
+    ...summarizeTestImpact(blast, nodeMap),
     hopBreakdown,
     ...summarizeBuildTimeImpact(blast, nodeMap),
     ...mapLinks(ctx, canvasPath),
@@ -1087,6 +1117,7 @@ export function getPrArchitectureDiff(
           .map((id) => nodeMap.get(id)?.label ?? id),
         crossedDomains: diff.blastRadius.crossedDomains.slice(0, 20),
       },
+      ...summarizeTestImpact(diff.blastRadius, nodeMap),
       ...summarizeBuildTimeImpact(diff.blastRadius, nodeMap),
       ...mapLinks(ctx, canvasPath, prPath),
     };
@@ -1141,9 +1172,14 @@ export function getPrArchitectureDiff(
       externals: blast.impactedExternals.slice(0, 20).map((id) => nodeMap.get(id)?.label ?? id),
       crossedDomains: blast.crossedDomains.slice(0, 20),
     },
+    ...summarizeTestImpact(blast, nodeMap),
     ...summarizeBuildTimeImpact(blast, nodeMap),
     ...mapLinks(ctx, prPath, prPath),
   };
+}
+
+function describeTestLinksLeftOut(count: number): string {
+  return `Links to and from test files do not count toward coupling. ${count} test ${count === 1 ? "file was" : "files were"} left out.`;
 }
 
 export function checkBoundaryHealth(
@@ -1176,8 +1212,14 @@ export function checkBoundaryHealth(
 
   const inDegrees = new Map<string, number>();
   const outDegrees = new Map<string, number>();
+  const leftOutTests = new Set<string>();
   for (const edge of ctx.ir.edges) {
     if (excludedIds.has(edge.source) || excludedIds.has(edge.target)) continue;
+    const tests = [edge.source, edge.target].filter((id) => nodeMap.get(id)?.testFile === true);
+    if (tests.length > 0) {
+      for (const id of tests) leftOutTests.add(id);
+      continue;
+    }
     outDegrees.set(edge.source, (outDegrees.get(edge.source) ?? 0) + 1);
     inDegrees.set(edge.target, (inDegrees.get(edge.target) ?? 0) + 1);
   }
@@ -1209,6 +1251,7 @@ export function checkBoundaryHealth(
   }));
 
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(ctx.ir).length;
+  const testClientFilesLeftOut = countTestClientFilesLeftOut(ctx.ir);
   const status =
     cycleReport.cycles.length > 0 || clientToServerLeaks.length > 0 ? "unhealthy" : "healthy";
 
@@ -1235,7 +1278,13 @@ export function checkBoundaryHealth(
             describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount),
         }
       : {}),
+    ...(testClientFilesLeftOut > 0 && {
+      testClientFilesLeftOutNote: describeTestClientFilesLeftOut(testClientFilesLeftOut),
+    }),
     topCoupledNodes,
+    ...(leftOutTests.size > 0 && {
+      testFilesLeftOutNote: describeTestLinksLeftOut(leftOutTests.size),
+    }),
     ...mapLinks(ctx, "?view=health"),
   };
 }

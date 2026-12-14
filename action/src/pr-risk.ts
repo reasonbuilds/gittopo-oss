@@ -19,6 +19,7 @@ export type PullRequestChanges = (
       ancestorFileLimit?: { notice: string; droppedCodeFiles: number };
       ancestorRiskDependsOnLikelyQueries?: boolean;
       ancestorBuildTimeNote?: string;
+      ancestorTestFiles?: string[];
       ancestorCoverageNotices?: string[];
       unmappedRemoved: string[];
     }
@@ -34,6 +35,11 @@ export function changedFileImpact(ir: GraphIR, changedFiles: string[]) {
     )
     .map((n) => n.id);
   return changedNodeIds.length ? computeBlastRadius(ir, { changedNodeIds }) : undefined;
+}
+
+export function testFilePaths(ir: GraphIR, nodeIds: string[]): string[] {
+  const paths = new Map(ir.nodes.map((n) => [n.id, n.filePath ?? n.id]));
+  return nodeIds.map((id) => paths.get(id) ?? id);
 }
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
@@ -122,6 +128,9 @@ async function scoreAncestor(
         ancestorRiskDependsOnLikelyQueries: impact.tableQueryEvidence.riskDependsOnLikelyQueries,
       }),
       ...(impact?.buildTimeImpact && { ancestorBuildTimeNote: impact.buildTimeImpact.note }),
+      ...(impact?.testImpact && {
+        ancestorTestFiles: testFilePaths(graph, impact.testImpact.nodeIds),
+      }),
       ...(ancestorFileLimit
         ? { ancestorFileLimit: { notice: ancestorFileLimit, droppedCodeFiles } }
         : {}),

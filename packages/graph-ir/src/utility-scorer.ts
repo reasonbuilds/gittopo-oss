@@ -69,12 +69,13 @@ function helperIdsAtThreshold(
 
 /**
  * Marks stored on a map stay as they are today. A stored helper mark is kept, and a
- * named file with enough links is marked. Reading a map uses the stricter rule.
+ * named file with enough links is marked. Links from test files still count here, so the
+ * stored marks that older readers use do not change. Reading a map uses the stricter rule.
  */
 function utilityIdsWrittenToMap(ir: GraphIR, options: UtilityScoreOptions = {}): Set<string> {
   const minInDegree = options.minInDegree ?? HELPER_MIN_IMPORTERS;
   const fanInRatio = options.fanInRatio ?? HELPER_IMPORTER_RATIO;
-  const counts = importerCounts(ir);
+  const counts = importerCounts(ir, { countTestLinks: true });
   const threshold = Math.max(minInDegree, Math.ceil(codeNodeCount(ir.nodes) * fanInRatio));
   const ids = new Set<string>();
   for (const node of ir.nodes) {

@@ -11,6 +11,7 @@ export {
   computePrArchitectureDiff,
   describeQueryRisk,
   describeTableQueryEvidence,
+  describeTestImpact,
 } from "./blast-radius.js";
 export { type CycleDetectOptions, type CycleReport, detectCycles } from "./cycles.js";
 export {
@@ -37,13 +38,18 @@ export {
   detectAiSdks,
   detectClientToServerLeaks,
   describeUnconfirmedClientToServerLeaks,
+  countTestClientFilesLeftOut,
+  describeTestClientFilesLeftOut,
+  describeTestFilesLeftOut,
   detectUnconfirmedClientToServerLeaks,
   marksTypeOnlyLinks,
   detectCrossDomainTangles,
   extractServerEnvKeys,
   findHighBlastRadiusHotspots,
   isPublicOrBundlerEnvKey,
+  isServedByNextjs,
   isSharedArea,
+  isTestMaterialPath,
   scoreRepoHealth,
 } from "./health-score.js";
 export {
@@ -101,6 +107,7 @@ export {
   RepoMetaSchema,
   type RiskLevel,
   type TableQueryEvidence,
+  type TestImpact,
   type ZoomLevel,
   type ZoomQuery,
 } from "./schema.js";

@@ -10,6 +10,8 @@ import {
   type TangleWithLinkKinds,
   describeDatabaseTableUse,
   describeServerCodeProof,
+  describeTestClientFilesLeftOut,
+  describeTestFilesLeftOut,
   describeUnconfirmedClientToServerLeaks,
   detectClientToServerLeaks,
   detectUnconfirmedClientToServerLeaks,
@@ -80,7 +82,7 @@ function findDirectServerCallers(
   for (const edge of graph.edges) {
     if (edge.target !== targetNodeId) continue;
     const src = nodeMap.get(edge.source);
-    if (!src) continue;
+    if (!src || src.testFile === true) continue;
     const ref = formatNodeRef(src, src.id);
     if (edge.kind === "db_query" && edge.confidence === "inferred") {
       if (src.directive !== "use_client" && edge.typeOnly !== true) likelyTableUsers.add(ref);
@@ -772,6 +774,8 @@ export function generateCompactAgentContext(
   } else {
     lines.push("- None detected.");
   }
+  const testFilesLeftOut = score.metrics.testFilesLeftOut ?? 0;
+  if (testFilesLeftOut > 0) lines.push(`- ${describeTestFilesLeftOut(testFilesLeftOut)}`);
   lines.push("");
 
   // Section 3: Forbidden Client -> Server Boundaries
@@ -808,6 +812,10 @@ export function generateCompactAgentContext(
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
   if (unconfirmedLeakCount > 0) {
     lines.push(`- ${describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount)}`);
+  }
+  const testClientFilesLeftOut = score.metrics.testClientFilesLeftOut ?? 0;
+  if (testClientFilesLeftOut > 0) {
+    lines.push(`- ${describeTestClientFilesLeftOut(testClientFilesLeftOut)}`);
   }
   lines.push("");
 

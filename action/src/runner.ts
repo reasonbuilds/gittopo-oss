@@ -8,7 +8,10 @@ import {
   type RiskLevel,
   assertZeroSourceCodeEgress,
   canonicalizeGraphIR,
+  countTestClientFilesLeftOut,
   describeQueryRisk,
+  describeTestClientFilesLeftOut,
+  describeTestImpact,
   detectClientToServerLeaks,
   detectCycles,
   fileLimitNotice,
@@ -17,7 +20,7 @@ import {
 } from "@gittopo/graph-ir";
 import { z } from "zod";
 import { requestGitHubOidcToken } from "./oidc.js";
-import { type PullRequestChanges, changedFileImpact } from "./pr-risk.js";
+import { type PullRequestChanges, changedFileImpact, testFilePaths } from "./pr-risk.js";
 import { readResponseText, serverReason } from "./response.js";
 import { ACTION_USER_AGENT } from "./user-agent.js";
 
@@ -63,6 +66,8 @@ export interface ZeroTrustActionOutputs {
   baseDroppedCodeFiles?: number;
   queryRiskNote?: string;
   buildTimeNotes?: string[];
+  /** Test files the changed files reach. File names are left out when the map is redacted. */
+  testsTouched?: { note: string; files?: string[] };
   mapUrl: string;
 }
 
@@ -177,7 +182,7 @@ export function prepareUploadPayload(payload: unknown): PreparedUploadPayload {
 function computeActionRisk(
   ir: GraphIR,
   options: ZeroTrustActionOptions,
-): Pick<ZeroTrustActionOutputs, "riskLevel" | "queryRiskNote" | "buildTimeNotes"> {
+): Pick<ZeroTrustActionOutputs, "riskLevel" | "queryRiskNote" | "buildTimeNotes" | "testsTouched"> {
   const pr = options.pullRequest;
   if (pr && "warning" in pr) return { riskLevel: "unknown" };
   const changed = pr?.files ?? options.changedFiles;
@@ -186,7 +191,21 @@ function computeActionRisk(
     current?.buildTimeImpact?.note,
     pr?.ancestorBuildTimeNote && `${BASE_PREFIX}${pr.ancestorBuildTimeNote}`,
   ].filter((note): note is string => Boolean(note));
-  const notes = buildTimeNotes.length > 0 ? { buildTimeNotes } : {};
+  const testFiles = [
+    ...new Set([
+      ...(current?.testImpact ? testFilePaths(ir, current.testImpact.nodeIds) : []),
+      ...(pr?.ancestorTestFiles ?? []),
+    ]),
+  ].sort();
+  const notes = {
+    ...(buildTimeNotes.length > 0 && { buildTimeNotes }),
+    ...(testFiles.length > 0 && {
+      testsTouched: {
+        note: describeTestImpact(testFiles.length),
+        ...(options.redact !== true && { files: testFiles }),
+      },
+    }),
+  };
   const levels = [pr?.ancestorRisk, current?.riskLevel];
   const riskLevel = levels.includes("high")
     ? "high"
@@ -239,6 +258,7 @@ export function renderActionStepSummary(params: {
   fileLimitNotices?: string[];
   leakCheckPartial?: boolean;
   coverageNotices?: string[];
+  testClientFilesLeftOut?: number;
 }): string {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
@@ -266,6 +286,7 @@ export function renderActionStepSummary(params: {
     ...(params.coverageNotices ?? []).map((notice) => `- ${notice}`),
     ...(outputs.queryRiskNote ? [outputs.queryRiskNote] : []),
     ...(outputs.buildTimeNotes ?? []).map((note) => `- ${note}`),
+    ...(outputs.testsTouched ? describeTestsTouched(outputs.testsTouched) : []),
     ...(params.riskNote
       ? [
           `<pre>${params.riskNote.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`,
@@ -330,12 +351,25 @@ export function renderActionStepSummary(params: {
   } else if (params.leaks) {
     lines.push("", "No confirmed uses of server code in client code.");
   }
+  if (params.testClientFilesLeftOut) {
+    lines.push("", describeTestClientFilesLeftOut(params.testClientFilesLeftOut));
+  }
   if (params.leakCheckPartial) {
     lines.push("", LEAK_CHECK_PARTIAL);
   }
 
   lines.push("");
   return lines.join("\n");
+}
+
+function describeTestsTouched(tests: { note: string; files?: string[] }): string[] {
+  const files = tests.files ?? [];
+  const hidden = files.length - SUMMARY_LIST_LIMIT;
+  return [
+    `- **Tests touched:** ${tests.note}`,
+    ...files.slice(0, SUMMARY_LIST_LIMIT).map((file) => `  - \`${file}\``),
+    ...(hidden > 0 ? [`  - ${hidden} more not shown.`] : []),
+  ];
 }
 
 const BASE_PREFIX = "Pull request base: ";
@@ -599,6 +633,7 @@ export async function runZeroTrustAction(
     fileLimitNotices,
     leakCheckPartial,
     coverageNotices,
+    testClientFilesLeftOut: countTestClientFilesLeftOut(analyzed),
     ...(riskNote ? { riskNote } : {}),
   });
 

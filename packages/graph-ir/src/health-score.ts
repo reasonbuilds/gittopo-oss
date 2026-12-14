@@ -46,6 +46,10 @@ export interface RepoHealthMetrics {
   totalRoutes: number;
   totalTables: number;
   aiSdksDetected: string[];
+  /** Test files whose imports were left out when finding high-impact files. */
+  testFilesLeftOut?: number;
+  /** Client files in tests, stories or fixtures that the client-to-server check left out. */
+  testClientFilesLeftOut?: number;
 }
 
 export interface RepoHealthScore {
@@ -241,43 +245,190 @@ function isCodeNode(node: GraphNode): boolean {
   );
 }
 
-function isTestOrStoryNode(node: GraphNode): boolean {
-  const filePath = node.filePath ?? "";
-  return filePath.length > 0 && TEST_OR_STORY_PATH_RE.test(filePath);
-}
-
 /**
- * Route files that Next.js ships to the browser, found below an `app` or `pages` folder.
- * App Router: layout, page, loading, not-found, error, global-error, template and default
- * (nextjs.org/docs/app/getting-started/project-structure, "Routing Files"; `route` is an API
- * endpoint and never a client file), and forbidden and unauthorized
- * (nextjs.org/docs/app/api-reference/file-conventions/forbidden and
- * nextjs.org/docs/app/api-reference/file-conventions/unauthorized; Next.js
- * 15.5.8 and 16.5.1 build them into the browser bundle without the experimental flag), outside
- * private `_folder` folders, which the project-structure page says
- * opt the folder and all its subfolders out of routing. Pages Router: every file outside
- * `pages/api` (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts).
- * Both with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
- * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions).
- * An `app` or `pages` folder that itself stands inside a test, story or fixture folder is
- * test material, so the skip of those folders applies to it.
+ * Files Next.js serves by its file conventions, found below an `app` or `pages` folder: the files
+ * by which it answers a request.
+ *
+ * App Router (nextjs.org/docs/app/getting-started/project-structure, "Routing Files" and
+ * "Metadata file conventions"; nextjs.org/docs/app/api-reference/file-conventions/metadata):
+ * - routing files: layout, page, loading, not-found, error, global-error, route, template and
+ *   default; forbidden and unauthorized (file-conventions/forbidden, file-conventions/unauthorized);
+ *   global-not-found (file-conventions/not-found);
+ * - metadata files made by code: icon and apple-icon (metadata/app-icons), opengraph-image and
+ *   twitter-image (metadata/opengraph-image), each also with a number such as icon1 or
+ *   opengraph-image2, sitemap (metadata/sitemap), robots (metadata/robots) and manifest
+ *   (metadata/manifest). The docs name the number only for icons. Next.js's own matcher,
+ *   lib/metadata/is-metadata-route.js, takes it for all four names; it takes one digit, Turbopack
+ *   takes more, and this rule takes any number of digits.
+ * Outside private `_folder` folders, which the project-structure page says opt the folder and all
+ * its subfolders out of routing.
+ *
+ * Pages Router: every file below `pages`, `pages/api` included
+ * (nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts and
+ * nextjs.org/docs/pages/building-your-application/routing/api-routes).
+ *
+ * Each with the endings Next.js accepts by default: .tsx, .ts, .jsx and .js
+ * (nextjs.org/docs/app/api-reference/config/next-config-js/pageExtensions). The map does not
+ * record a custom pageExtensions setting, so a file served only through one is not covered.
+ *
+ * The route folder is any path segment named `app` or `pages` with no test, story or fixture folder
+ * before it; such a folder holds a test app, so its files are test material and not served here.
+ * The map does not record which folders are Next.js projects, so this also takes `app` and `pages`
+ * folders that Next.js does not route. Where the rule says served and Next.js does not serve the
+ * file, such as robots or manifest below the root of `app`, the client-to-server check covers more
+ * files.
  */
-const APP_ROUTER_ROUTE_FILE_RE =
-  /^app\/(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|template|default|forbidden|unauthorized)\.(?:tsx|ts|jsx|js)$/;
-const PAGES_ROUTER_ROUTE_FILE_RE = /^pages\/(?!api\/).*\.(?:tsx|ts|jsx|js)$/;
+const APP_ROUTER_SERVED_FILE_RE =
+  /^(?:(?!_)[^/]*\/)*(?:layout|page|loading|not-found|error|global-error|global-not-found|route|template|default|forbidden|unauthorized|(?:icon|apple-icon|opengraph-image|twitter-image)\d*|sitemap|robots|manifest)\.(?:tsx|ts|jsx|js)$/;
+const PAGES_ROUTER_SERVED_FILE_RE = /\.(?:tsx|ts|jsx|js)$/;
 
-function isRouteFile(node: GraphNode): boolean {
-  const segments = (node.filePath ?? "").split("/");
+export function isServedByNextjs(filePath: string): boolean {
+  const segments = filePath.split("/");
   return segments.some((segment, index) => {
-    if (segment !== "app" && segment !== "pages") return false;
-    const folder = segments.slice(0, index).join("/");
-    if (folder.length > 0 && TEST_OR_STORY_PATH_RE.test(`${folder}/`)) return false;
-    const routePath = segments.slice(index).join("/");
-    return APP_ROUTER_ROUTE_FILE_RE.test(routePath) || PAGES_ROUTER_ROUTE_FILE_RE.test(routePath);
+    const servedFileRe =
+      segment === "app"
+        ? APP_ROUTER_SERVED_FILE_RE
+        : segment === "pages"
+          ? PAGES_ROUTER_SERVED_FILE_RE
+          : undefined;
+    if (servedFileRe === undefined) return false;
+    if (TEST_OR_STORY_PATH_RE.test(`${segments.slice(0, index).join("/")}/`)) return false;
+    return servedFileRe.test(segments.slice(index + 1).join("/"));
   });
 }
 
+/**
+ * The one rule for test, story or fixture material by path: a file in a test, story or fixture
+ * folder, or with a test or story name, that Next.js does not serve. The client-to-server check
+ * uses it on maps with real names, and the analyzer writes it as `testMaterial` when it hides
+ * names.
+ */
+export function isTestMaterialPath(filePath: string): boolean {
+  return TEST_OR_STORY_PATH_RE.test(filePath) && !isServedByNextjs(filePath);
+}
+
+/**
+ * Test material for the client-to-server check. The map's `redacted` flag alone picks the rule.
+ * When it is false or absent, the path decides and marks are ignored. When it is true, only the
+ * `testMaterial` mark decides, because the analyzer hides every path; a map that keeps real paths
+ * and says `redacted: true` was edited by hand.
+ */
+function isLeakCheckTestMaterial(graph: GraphIR, node: GraphNode): boolean {
+  return graph.redacted ? node.testMaterial === true : isTestMaterialPath(node.filePath ?? "");
+}
+
+/** A link that loads the target at run time: an import, or an import of a server action file. */
+function loadsAtRunTime(edge: GraphEdge): boolean {
+  return (edge.kind === "import" || edge.kind === "server_action_call") && edge.typeOnly !== true;
+}
+
+/**
+ * Whether a file may pass on imports the map does not record. An import of a name that a file
+ * re-exports is recorded from the importer straight to the file that defines the name, and a file
+ * that only re-exports records no links of its own. The analyzer gives such a file the kind
+ * utility, route or API route. A file with a directive, such as "use client", has code of its own,
+ * so the map records its re-exports as links.
+ */
+function mayPassOnUnrecordedImports(node: GraphNode): boolean {
+  return node.kind === "utility" || node.kind === "route" || node.kind === "api_route";
+}
+
+/**
+ * Decides whether the map records no importer of a test-material file outside test material. A
+ * file outside test material can import it directly, through a chain of imports, or by importing a
+ * name the file re-exports, which the map records as a link to a file the test-material file
+ * imports. So the map records no such importer when no recorded run-time import from outside test
+ * material reaches the file or any file it imports, and no file on that way may pass on imports
+ * the map does not record. This covers only imports the map records.
+ */
+function recordsNoImporterOutsideTestMaterial(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+): (node: GraphNode) => boolean {
+  const imports = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    if (!loadsAtRunTime(edge)) continue;
+    const targets = imports.get(edge.source) ?? [];
+    targets.push(edge.target);
+    imports.set(edge.source, targets);
+  }
+  const reachedFromOutside = new Set<string>();
+  const queue = graph.nodes
+    .filter((node) => !isLeakCheckTestMaterial(graph, node))
+    .map((node) => node.id);
+  for (const id of queue) {
+    for (const target of imports.get(id) ?? []) {
+      if (reachedFromOutside.has(target)) continue;
+      reachedFromOutside.add(target);
+      queue.push(target);
+    }
+  }
+  return (node) => {
+    if (reachedFromOutside.has(node.id)) return false;
+    const seen = new Set([node.id]);
+    const way = [node.id];
+    for (const id of way) {
+      for (const target of imports.get(id) ?? []) {
+        if (seen.has(target)) continue;
+        seen.add(target);
+        const imported = nodeMap.get(target);
+        if (!imported || reachedFromOutside.has(target)) return false;
+        if (mayPassOnUnrecordedImports(imported)) return false;
+        way.push(target);
+      }
+    }
+    return true;
+  };
+}
+
+/**
+ * Stats a map records when its run did not read code files it would have read, read one only in
+ * part, or could not follow its imports: the file limit, syntax errors, files, folders,
+ * package.json and tsconfig.json files that could not be opened, and chains of index files that
+ * were stopped. Folders, files and links that GitTopo does not read by design are not in this list.
+ */
+const UNREAD_CODE_STATS = [
+  "unparsedFiles",
+  "unreadableFiles",
+  "unreadableFolders",
+  "unreadablePackageJsons",
+  "unreadableTsconfigs",
+  "stoppedChains",
+] as const;
+
+function mapSaysCodeWasNotRead(graph: GraphIR): boolean {
+  return graph.stats.truncated || UNREAD_CODE_STATS.some((key) => (graph.stats[key] ?? 0) > 0);
+}
+
+/**
+ * The client files in tests, stories or fixtures that the client-to-server check leaves out: test
+ * material that Next.js does not serve as a route file and that no recorded import from outside
+ * test material reaches. A map that says its run did not read every code file leaves out none.
+ */
+function testClientFilesLeftOutOfLeakCheck(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+): Set<string> {
+  if (mapSaysCodeWasNotRead(graph)) return new Set();
+  const candidates = graph.nodes.filter(
+    (node) => node.directive === "use_client" && isLeakCheckTestMaterial(graph, node),
+  );
+  if (candidates.length === 0) return new Set();
+  const leftOut = recordsNoImporterOutsideTestMaterial(graph, nodeMap);
+  return new Set(candidates.filter(leftOut).map((node) => node.id));
+}
+
+export function countTestClientFilesLeftOut(graph: GraphIR): number {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  return testClientFilesLeftOutOfLeakCheck(graph, nodeMap).size;
+}
+
+export function describeTestClientFilesLeftOut(count: number): string {
+  return `The client-to-server check left out ${pluralize(count, "client file")} in tests, stories or fixtures, because this map records no import of ${count === 1 ? "it" : "them"} from outside such files.`;
+}
+
 function isTestOrExampleNode(node: GraphNode): boolean {
+  if (node.testFile === true) return true;
   const filePath = node.filePath ?? "";
   return (
     filePath.length > 0 && (TEST_OR_STORY_PATH_RE.test(filePath) || EXAMPLE_PATH_RE.test(filePath))
@@ -572,6 +723,7 @@ function describeLikelyQueries(likely: string[], certain: Set<string> | undefine
 function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const evidence = collectServerCodeEvidence(graph, nodeMap);
+  const testClientFilesLeftOut = testClientFilesLeftOutOfLeakCheck(graph, nodeMap);
 
   const leakByPair = new Map<string, FoundClientToServerLeak>();
 
@@ -584,7 +736,8 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-    if (src.directive !== "use_client" || (isTestOrStoryNode(src) && !isRouteFile(src))) continue;
+    if (src.directive !== "use_client") continue;
+    if (testClientFilesLeftOut.has(src.id)) continue;
     if (tgt.kind === "server_action" || tgt.directive === "use_client") continue;
 
     let reason: BoundaryLeakReason | null = null;
@@ -677,22 +830,31 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
   );
 }
 
-export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDetail[] {
-  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
-  const totalFiles = Math.max(1, graph.stats.totalFiles);
-  const directThreshold = Math.max(8, Math.round(Math.sqrt(totalFiles) * 1.5));
-  const minCandidateInDegree = totalFiles <= 250 ? 3 : directThreshold;
+export function describeTestFilesLeftOut(count: number): string {
+  return `Imports from test files do not count toward high-impact files. ${count} test ${count === 1 ? "file was" : "files were"} left out.`;
+}
 
-  const helpers = sharedHelperIds(graph);
+function tallyImporters(
+  graph: GraphIR,
+  nodeMap: Map<string, GraphNode>,
+  helpers: ReadonlySet<string>,
+) {
   const inDegree = new Map<string, number>();
   const outDegree = new Map<string, number>();
   const directCallersByTarget = new Map<string, Set<string>>();
+  const leftOutTestFiles = new Set<string>();
+  const counted = (node: GraphNode) =>
+    isCodeNode(node) && !isUtilityNode(helpers, node) && !isTestOrExampleNode(node);
 
   for (const edge of graph.edges) {
     if (edge.typeOnly === true) continue;
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
+    if (src.testFile === true) {
+      if (counted(tgt)) leftOutTestFiles.add(src.id);
+      continue;
+    }
     if (isUtilityNode(helpers, src) || isUtilityNode(helpers, tgt)) continue;
     if (isTestOrExampleNode(src) || isTestOrExampleNode(tgt)) continue;
 
@@ -702,6 +864,25 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     callers.add(src.id);
     directCallersByTarget.set(tgt.id, callers);
   }
+
+  return { inDegree, outDegree, directCallersByTarget, testFilesLeftOut: leftOutTestFiles.size };
+}
+
+function measureHighImpact(graph: GraphIR): {
+  hotspots: HighBlastRadiusDetail[];
+  testFilesLeftOut: number;
+} {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  const totalFiles = Math.max(1, graph.stats.totalFiles);
+  const directThreshold = Math.max(8, Math.round(Math.sqrt(totalFiles) * 1.5));
+  const minCandidateInDegree = totalFiles <= 250 ? 3 : directThreshold;
+
+  const helpers = sharedHelperIds(graph);
+  const { inDegree, outDegree, directCallersByTarget, testFilesLeftOut } = tallyImporters(
+    graph,
+    nodeMap,
+    helpers,
+  );
 
   // Evaluate top 40 candidate business-logic, server, API, auth, billing, or data-access modules
   const candidates = graph.nodes
@@ -727,9 +908,10 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
       maxDownstreamHops: 1,
     });
 
+    const marked = new Set(blast.testImpact?.nodeIds);
     let upstreamCount = 0;
-    for (const impact of Object.values(blast.impactByNodeId)) {
-      if (impact.direction === "upstream") {
+    for (const [id, impact] of Object.entries(blast.impactByNodeId)) {
+      if (impact.direction === "upstream" && !marked.has(id)) {
         upstreamCount += 1;
       }
     }
@@ -747,7 +929,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
 
     const routeSurfaces = impactedRoutes.length + impactedApiRoutes.length;
     const tableCount = impactedTables.length;
-    const impactCount = Math.max(0, blast.subgraphNodeIds.length - 1);
+    const impactCount = Math.max(0, blast.subgraphNodeIds.length - 1 - marked.size);
 
     const directCallers = [...(directCallersByTarget.get(node.id) ?? new Set<string>())]
       .map((id) => formatNodeRef(nodeMap.get(id), id))
@@ -798,7 +980,7 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     });
   }
 
-  return hotspots.sort((a, b) => {
+  hotspots.sort((a, b) => {
     const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
     if (sevDiff !== 0) return sevDiff;
     const impactDiff = b.impactCount - a.impactCount;
@@ -810,6 +992,11 @@ export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDeta
     if (surfaceDiff !== 0) return surfaceDiff;
     return compareLex(a.filePath, b.filePath);
   });
+  return { hotspots, testFilesLeftOut };
+}
+
+export function findHighBlastRadiusHotspots(graph: GraphIR): HighBlastRadiusDetail[] {
+  return measureHighImpact(graph).hotspots;
 }
 
 export function detectCrossDomainTangles(
@@ -1096,7 +1283,8 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   const leaks = detectClientToServerLeaks(graph);
   const unconfirmedLeakCount = detectUnconfirmedClientToServerLeaks(graph).length;
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
-  const hotspots = findHighBlastRadiusHotspots(graph);
+  const { hotspots, testFilesLeftOut } = measureHighImpact(graph);
+  const testClientFilesLeftOut = countTestClientFilesLeftOut(graph);
   const { crossDomainEdgeCount, tangles } = findTanglesWithLinkKinds(
     graph,
     new Set(cycleReport.cycleEdgeIds),
@@ -1302,6 +1490,8 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
     totalRoutes,
     totalTables,
     aiSdksDetected,
+    ...(testFilesLeftOut > 0 ? { testFilesLeftOut } : {}),
+    ...(testClientFilesLeftOut > 0 ? { testClientFilesLeftOut } : {}),
   };
 
   let summary = buildHealthSummary(metrics);
@@ -1315,6 +1505,12 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
   }
   if (unconfirmedLeakCount > 0) {
     summary = `${summary} ${describeUnconfirmedClientToServerLeaks(unconfirmedLeakCount)}`;
+  }
+  if (testFilesLeftOut > 0) {
+    summary = `${summary} ${describeTestFilesLeftOut(testFilesLeftOut)}`;
+  }
+  if (testClientFilesLeftOut > 0) {
+    summary = `${summary} ${describeTestClientFilesLeftOut(testClientFilesLeftOut)}`;
   }
 
   return {

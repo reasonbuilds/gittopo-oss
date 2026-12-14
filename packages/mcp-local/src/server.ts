@@ -40,7 +40,7 @@ export function createLocalMcpServer(options: LocalMcpServerOptions): McpServer 
     ...(options.coverage !== undefined ? { coverage: options.coverage } : {}),
   };
 
-  const answer = (run: () => unknown, page: ListPage, baseIr?: GraphIR) => {
+  const answer = (run: () => object, page: ListPage, baseIr?: GraphIR) => {
     try {
       return {
         content: [

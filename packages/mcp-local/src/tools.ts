@@ -79,7 +79,6 @@ const FILE_LIMIT_KEYS = [
 const listPageFields = {
   list: z
     .string()
-    .min(1)
     .optional()
     .describe(
       "Asks for the rest of a list that an earlier answer shortened. Send the same arguments as before, plus list and offset from that list's next in shortened.lists.",
@@ -886,7 +885,7 @@ function toEndpoint(query: string, node: GraphNode): TracePathEndpoint {
 
 export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePathResult {
   const input = TracePathInputSchema.parse(rawInput);
-  const maxDepth = input.max_depth;
+  const maxDepth = input.max_depth ?? Number.POSITIVE_INFINITY;
 
   const fromNode = resolvePrimaryNode(ctx.ir, input.from);
   const toNode = resolvePrimaryNode(ctx.ir, input.to);
@@ -955,7 +954,7 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
   while (queue.length > 0) {
     const current = queue.shift();
     if (!current) break;
-    if (maxDepth !== undefined && current.depth >= maxDepth) continue;
+    if (current.depth >= maxDepth) continue;
 
     const outgoing = adjacency.get(current.nodeId) ?? [];
     for (const edge of outgoing) {
@@ -985,8 +984,8 @@ export function tracePath(ctx: ToolContext, rawInput: TracePathInput): TracePath
       hopCount: null,
       hops: [],
       reason:
-        maxDepth !== undefined
-          ? `No directed path found within ${maxDepth} hops`
+        input.max_depth !== undefined
+          ? `No directed path found within ${input.max_depth} hops`
           : "No directed path found",
       ...mapLinks(ctx, canvasPath),
     };
@@ -1386,20 +1385,18 @@ function pageOf(answer: Record<string, unknown>, list: string, offset: number) {
  * total and the arguments that ask for the entries after it. With `page.list`, it sends that
  * list of the whole answer from `page.offset` on in `entries`, shortened the same way.
  *
- * What cannot be shortened, such as one long entry or the notices of a page, can take an
- * answer past `maxBytes`; it stays whole and valid. A page always holds at least one entry
- * when any is left, so asking for the next part always moves on.
+ * The notices are shortened last, and only when that makes the answer fit. What shortening
+ * cannot bring within `maxBytes`, such as one long entry or notice, takes the answer past it;
+ * the answer stays valid. A page always holds at least one entry when any is left, so asking
+ * for the next part always moves on.
  */
 export function serializeCompactToolOutput(
-  payload: unknown,
+  payload: object,
   page: ListPage = {},
   maxBytes = MAX_TOOL_OUTPUT_BYTES,
 ): string {
   if (page.offset !== undefined && page.list === undefined) {
     throw new Error("offset asks for a part of a list, so it needs list as well.");
-  }
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    return JSON.stringify(payload);
   }
   const answer = payload as Record<string, unknown>;
   const offset = page.offset ?? 0;
@@ -1450,9 +1447,7 @@ export function serializeCompactToolOutput(
 
   // The notices describe the whole map, so they are shortened only when shortening every other
   // list to its least is not enough, and only when that makes the answer fit.
-  const hasEntries =
-    page.list !== undefined && (source as { entries: unknown[] }).entries.length > 0;
-  const least = hasEntries ? 1 : 0;
+  const least = page.list === undefined ? 0 : 1;
   const longest = longestList(source);
   return (
     largestFitting(least, longest, (cap) => render(cap, longest)) ??

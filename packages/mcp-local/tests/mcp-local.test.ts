@@ -1640,6 +1640,11 @@ describe("@gittopo/mcp-local", () => {
           expect.arrayContaining(["list", "offset"]),
         );
       }
+      const about = (name: string) => listed.tools.find((tool) => tool.name === name)?.description;
+      expect(about("trace_path")).toContain("Without max_depth it searches the whole map.");
+      expect(about("check_boundary_health")).toContain(
+        "lists the linked nodes in topCoupledNodes, most links first",
+      );
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

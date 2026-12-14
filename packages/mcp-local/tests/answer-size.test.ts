@@ -206,6 +206,12 @@ describe("answers within the output budget", () => {
       total: 4,
       entries: ["y", "z"],
     });
+    expect(JSON.parse(serializeCompactToolOutput(answer, { list: "/notes" }))).toMatchObject({
+      list: "/notes",
+      offset: 0,
+      total: 4,
+      entries: ["short"],
+    });
     expect(JSON.parse(serializeCompactToolOutput(answer, { list: "/notes", offset: 9 }))).toEqual({
       list: "/notes",
       offset: 9,
@@ -231,9 +237,14 @@ describe("answers within the output budget", () => {
     });
   });
 
-  it("refuses a list that the answer does not have, and an offset without a list", () => {
+  it("sends an answer with no list to shorten as it is, also past the budget", () => {
+    const answer = { repo: { owner: "acme" }, text: "x".repeat(2 * MAX_TOOL_OUTPUT_BYTES) };
+    expect(serializeCompactToolOutput(answer)).toBe(JSON.stringify(answer));
+  });
+
+  it("refuses a list that the answer does not have, and an offset without a list", async () => {
     const answer = { items: [1, 2, 3], one: { value: 1 } };
-    for (const list of ["/missing", "items", "/one", "/one/value", "/items/7", "/items/01"]) {
+    for (const list of ["", "/missing", "items", "/one", "/one/value", "/items/7", "/items/01"]) {
       expect(() => serializeCompactToolOutput(answer, { list }), list).toThrow(
         `This answer has no list at "${list}"`,
       );
@@ -241,6 +252,31 @@ describe("answers within the output budget", () => {
     expect(() => serializeCompactToolOutput(answer, { offset: 1 })).toThrow(
       "offset asks for a part of a list, so it needs list as well.",
     );
+    const server = createLocalMcpServer({ ir });
+    const client = new Client({ name: "test-client", version: "0.1.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const text = async (args: Record<string, unknown>) => {
+        const result = await client.callTool({ name: "check_boundary_health", arguments: args });
+        return {
+          isError: result.isError,
+          text: (result.content as Array<{ text: string }>)[0]?.text,
+        };
+      };
+      const negative = await text({ list: "/topCoupledNodes", offset: -1 });
+      expect(negative.isError).toBe(true);
+      expect(negative.text).toMatch(/offset/);
+      const missing = await text({ list: "/nothing" });
+      expect(missing.isError).toBe(true);
+      expect(JSON.parse(missing.text ?? "").error).toContain(
+        'This answer has no list at "/nothing"',
+      );
+      const second = JSON.parse((await text({ list: "/topCoupledNodes", offset: 1 })).text ?? "");
+      expect(second.entries[0]).toEqual(checkBoundaryHealth({ ir }).topCoupledNodes[1]);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
   });
 
   it("finds a path of any length when no max_depth is given, and states a given one", () => {

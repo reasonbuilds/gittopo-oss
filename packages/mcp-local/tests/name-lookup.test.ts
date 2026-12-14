@@ -19,11 +19,14 @@ const node = (
 
 const ir = {
   nodes: [
-    node("file:app/checkout/page.tsx", "page.tsx", "route", "app/checkout/page.tsx"),
+    node("route:pay", "Pay", "route", "app/checkout/page.tsx"),
+    node("file:app/checkout/page.ts", "Checkout page", "component", "app/checkout/page.ts"),
     node("file:lib/Billing.ts", "Billing.ts", "service", "lib/Billing.ts"),
-    node("file:lib/billing-utils.ts", "billing-utils.ts", "utility", "lib/billing-utils.ts"),
-    node("table:invoices", "Invoices", "db_table"),
-    node("sdk:stripe", "Stripe", "external_sdk"),
+    node("file:lib/billing-utils.ts", "Billing helpers", "utility", "lib/billing-utils.ts"),
+    node("file:lib/invoices-export.ts", "Export", "file", "lib/invoices-export.ts"),
+    node("table:invoices", "Invoice records", "db_table"),
+    node("sdk:stripe", "Stripe Payments", "external_sdk"),
+    node("sdk:stripe-webhooks", "Webhooks", "external_sdk"),
     node("domain:billing", "Billing", "domain"),
     node("file:docs/readme.ts", "Payments Guide", "file", "docs/readme.ts"),
     node("file:a/same.ts", "same.ts", "file", "a/same.ts"),
@@ -36,8 +39,9 @@ const ids = (query: string) => resolveNodeCandidates(ir, query).map((n) => n.id)
 describe("looking up a node by name", () => {
   it("finds a node by its id or its file path first", () => {
     expect(ids("table:invoices")).toEqual(["table:invoices"]);
+    expect(ids("/sdk:stripe")).toEqual(["sdk:stripe"]);
     expect(ids("  ./lib/Billing.ts ")).toEqual(["file:lib/Billing.ts"]);
-    expect(ids("/app/checkout/page.tsx")).toEqual(["file:app/checkout/page.tsx"]);
+    expect(ids("/app/checkout/page.tsx")).toEqual(["route:pay"]);
   });
 
   it("then by a table, service or area name in any case", () => {
@@ -49,6 +53,7 @@ describe("looking up a node by name", () => {
   it("then by label, path without ending, file name or file name without ending", () => {
     expect(ids("payments guide")).toEqual(["file:docs/readme.ts"]);
     expect(ids("lib/billing")).toEqual(["file:lib/Billing.ts"]);
+    expect(ids("app/checkout/page")).toEqual(["route:pay", "file:app/checkout/page.ts"]);
     expect(ids("BILLING-UTILS.TS")).toEqual(["file:lib/billing-utils.ts"]);
     expect(ids("billing-utils")).toEqual(["file:lib/billing-utils.ts"]);
     expect(ids("same")).toEqual(["file:a/same.ts", "file:b/same.ts"]);
@@ -60,9 +65,9 @@ describe("looking up a node by name", () => {
       "domain:billing",
       "file:lib/billing-utils.ts",
     ]);
-    expect(ids("checkout")).toEqual(["file:app/checkout/page.tsx"]);
+    expect(ids("checkout")).toEqual(["route:pay", "file:app/checkout/page.ts"]);
     expect(ids("ments gu")).toEqual(["file:docs/readme.ts"]);
-    expect(ids("voices")).toEqual(["table:invoices"]);
+    expect(ids("voices")).toEqual(["table:invoices", "file:lib/invoices-export.ts"]);
     expect(ids("e:inv")).toEqual(["table:invoices"]);
   });
 
@@ -93,6 +98,7 @@ describe("looking up a node by name", () => {
       "x/dup.ts",
       "y/z.ts",
     ]);
+    expect(resolveNodeCandidates(twins, "twin").map((n) => n.filePath)).toEqual(["x/dup.ts"]);
   });
 
   it("matches every node for a name that is only slashes", () => {

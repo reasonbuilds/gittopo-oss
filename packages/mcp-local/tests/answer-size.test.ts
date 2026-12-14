@@ -783,6 +783,8 @@ describe("answers within the output budget", () => {
         expect(properties.list?.description, tool.name).toContain("next");
         expect(properties.offset?.description, tool.name).toContain("With list");
         expect(properties.offset?.description, tool.name).toContain("first entry");
+        expect(tool.description, tool.name).toContain("An error is sent as JSON too");
+        expect(tool.description, tool.name).toContain("namesNotRead names them");
       }
     } finally {
       await Promise.all([client.close(), server.close()]);
@@ -914,7 +916,7 @@ describe("answers within the output budget", () => {
     ];
     let checked = 0;
     for (const answer of answers) {
-      for (let max = 300; max <= 1500; max += 3) {
+      for (let max = 300; max <= 1500; max += 1) {
         const sent = serializeCompactToolOutput(answer, {}, max);
         if (bytesOf(sent) <= max) checked += expectNothingMoreFits(answer, {}, sent, max);
       }
@@ -987,6 +989,11 @@ describe("answers within the output budget", () => {
       expect(reads).toBe(computed);
       await text({ exclude_utilities: false });
       expect(reads).toBeGreaterThan(computed);
+      const overview = await client.callTool({ name: "get_architecture_overview", arguments: {} });
+      expect(
+        JSON.parse((overview.content as Array<{ text: string }>)[0]?.text ?? ""),
+      ).toHaveProperty("domains");
+      expect(await text({})).toHaveProperty("topCoupledNodes");
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

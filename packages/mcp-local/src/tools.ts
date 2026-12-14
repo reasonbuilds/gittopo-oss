@@ -1575,7 +1575,7 @@ function listAt(answer: object, pointer: string): unknown[] | Record<string, unk
   let value: unknown = answer;
   for (const part of pointer.slice(1).split("/")) {
     const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
-    if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) throw missing;
+    if (!Object.hasOwn(Object(value), key)) throw missing;
     value = (value as Record<string, unknown>)[key];
   }
   if (!Array.isArray(value) && !isNumberedMap(value)) throw missing;
@@ -1645,7 +1645,7 @@ export function serializeCompactToolOutput(
   const render = (caps: Caps) => {
     const shortened: Shortened[] = [];
     const cap = (group: ListGroup) => (list: string) =>
-      Math.max(list === page.list ? 1 : 0, caps.list.get(list) ?? 0, caps.group[group]);
+      Math.max(list === page.list ? 1 : 0, caps.list.get(list) ?? caps.group[group]);
     const body = Object.entries(source).map(([key, value]) => {
       const isEntries = page.list !== undefined && key === "entries";
       const group = groupOf(key);

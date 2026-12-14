@@ -492,7 +492,7 @@ var SERVER_CLIENT_RULES = [
     sdkId: "sdk:prisma",
     kind: "database",
     exports: ["PrismaClient", ...PRISMA_ADAPTER_CLASSES],
-    reason: "PrismaClient and the Prisma driver adapters open database connections. Enums, types and the Prisma namespace come from Prisma's browser build and hold no database code.",
+    reason: "PrismaClient and the Prisma driver adapters open database connections. GitTopo does not count Prisma's enums, types or the Prisma namespace as server code.",
     source: "@prisma/client 6.19.1 browser build throws 'PrismaClient is unable to run in this browser environment'; adapter class names from the type declarations of @prisma/adapter-* 7.10.1 and @prisma/adapter-libsql 6.16.1; next build of a Prisma 7 client with @prisma/adapter-pg fails: Can't resolve 'fs'"
   },
   {
@@ -656,7 +656,7 @@ var SERVER_CLIENT_RULES = [
   {
     sdkId: "sdk:twilio",
     kind: "node-only",
-    reason: "The Twilio client needs Node's file and network modules, which the browser build cannot provide.",
+    reason: "The Twilio client needs Node's file and network modules.",
     source: "twilio 6.4.0 lib/base/RequestClient.js requires 'fs'; next build fails: Can't resolve 'net'"
   }
 ];
@@ -979,7 +979,7 @@ function collectClientToServerLeaks(graph) {
     } else if (leak.reason === "server_module") {
       const proof = describeServerCodeProof(leak);
       if (proof.length)
-        leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
+        leak.queryNote += ` ${leak.targetRef} holds server code because it ${joinList(proof)}.`;
     }
   }
   return [...leakByPair.values()].sort((a, b) => compareLex3(a.leak.sourceRef, b.leak.sourceRef) || compareLex3(a.leak.targetRef, b.leak.targetRef));
@@ -993,10 +993,10 @@ function describeServerCodeProof(leak, limits = {}) {
     proof.push(`queries ${joinList(capped(certainTables, limits.tables))}`);
   }
   if (leak.targetServerClients.length > 0) {
-    proof.push(`uses the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`);
+    proof.push(`loads the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`);
   }
   if (leak.targetServerOnlyMark) {
-    proof.push(`can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide)`);
+    proof.push(`has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net)`);
   }
   return proof;
 }
@@ -11998,14 +11998,23 @@ function describePair(pair, html = false) {
     const text = JSON.stringify(ref).slice(1, -1);
     return html ? `<code>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>` : text;
   };
-  return `${name(pair.source)} ${pair.imports ? "imports" : "uses"} ${name(pair.target)}`;
+  return `${name(pair.source)} ${pairVerb(pair)} ${name(pair.target)}`;
+}
+function pairVerb(pair) {
+  return pair.imports ? "imports" : pair.loadsServerClient ? "loads" : "uses";
+}
+function describePairVerbs(pairs) {
+  const verbs = ["imports", "loads", "uses"].filter(
+    (verb) => pairs.some((pair) => pairVerb(pair) === verb)
+  );
+  return verbs.length === 1 ? verbs.join("") : `${verbs.slice(0, -1).join(", ")} or ${verbs[verbs.length - 1]}`;
 }
 function renderActionStepSummary(params) {
   const { ir, outputs, cycles, uploaded, dryRun, rawBytes, gzipBytes, failedCycleGate } = params;
   const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
   const failures = [
     ...failedCycleGate ? ["circular dependencies detected"] : [],
-    ...params.failedLeakGate ? ["client code uses server code"] : []
+    ...params.failedLeakGate ? [`client code ${describePairVerbs(params.leaks ?? [])} server code`] : []
   ];
   const statusLabel = failures.length ? `FAILED (${failures.join("; ")})` : dryRun ? "DRY RUN (offline, verified zero-source-code egress)" : uploaded ? "UPLOADED (OIDC verified, zero-source-code egress)" : params.localOnly ? "Local results only (upload skipped)" : "Upload failed";
   const lines = [
@@ -12042,11 +12051,7 @@ function renderActionStepSummary(params) {
     }
   }
   if (params.leaks?.length) {
-    lines.push(
-      "",
-      params.leaks.every((leak) => leak.imports) ? "### Client code imports server code" : "### Client code uses server code",
-      ""
-    );
+    lines.push("", `### Client code ${describePairVerbs(params.leaks)} server code`, "");
     if (params.leaks.length > SUMMARY_LIST_LIMIT) {
       const hidden = params.leaks.length - SUMMARY_LIST_LIMIT;
       const where = params.failedLeakGate ? "See the step log for every pair." : "To see every pair in the log, run the Action locally with `dry-run` and `fail-on-leaks` set to `true`.";
@@ -12064,7 +12069,7 @@ function renderActionStepSummary(params) {
       "",
       "With `fail-on-leaks` on, this fails the step even if no page uses that client file yet.",
       "",
-      "Move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded)."
+      "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move the server code into a server route or Server Action and call it from the client. See the [GitTopo Action guide](https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded)."
     );
     if (ir.redacted) {
       lines.push(
@@ -12230,10 +12235,11 @@ async function runZeroTrustAction(options) {
   const redactedNames = redact ? new Map(prepared.ir.nodes.map((n) => [n.id, n.filePath ?? n.label])) : void 0;
   const displayName = (id, ref) => redactedNames ? redactedNames.get(redactedIds.get(id) ?? "") ?? "Unknown" : ref;
   const leaks = detectClientToServerLeaks(analyzed).map(
-    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind }) => ({
+    ({ sourceNodeId, sourceRef, targetNodeId, targetRef, edgeKind, reason }) => ({
       source: displayName(sourceNodeId, sourceRef),
       target: displayName(targetNodeId, targetRef),
-      imports: edgeKind === "import"
+      imports: edgeKind === "import",
+      loadsServerClient: reason === "server_sdk"
     })
   );
   const cycles = detectCycles(prepared.ir, { excludeUtilities: true });
@@ -12320,7 +12326,7 @@ async function runZeroTrustAction(options) {
   }
   const failureReason = [
     failedCycleGate ? `Circular dependencies detected (${cycles.cycles.length} cycle(s)) with fail-on-cycles enabled.` : void 0,
-    failedLeakGate ? "Client code uses server code and fail-on-leaks is enabled." : void 0,
+    failedLeakGate ? `Client code ${describePairVerbs(leaks)} server code and fail-on-leaks is enabled.` : void 0,
     options.failOnUploadError !== false ? uploadFailure : void 0
   ].filter(Boolean).join(" ");
   return {

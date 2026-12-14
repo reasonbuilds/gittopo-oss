@@ -819,7 +819,7 @@ function collectClientToServerLeaks(graph: GraphIR): FoundClientToServerLeak[] {
     } else if (leak.reason === "server_module") {
       const proof = describeServerCodeProof(leak);
       if (proof.length)
-        leak.queryNote += ` ${leak.targetRef} is server code because it ${joinList(proof)}.`;
+        leak.queryNote += ` ${leak.targetRef} holds server code because it ${joinList(proof)}.`;
     }
   }
 
@@ -1154,62 +1154,147 @@ export function describeServerCodeProof(
   }
   if (leak.targetServerClients.length > 0) {
     proof.push(
-      `uses the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`,
+      `loads the server client ${joinList(cappedWithCount(leak.targetServerClients, limits.clients))}`,
     );
   }
   if (leak.targetServerOnlyMark) {
     proof.push(
-      `can run only on the server (it imports "server-only" or a Node module that browser builds cannot provide)`,
+      `has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net)`,
     );
   }
   return proof;
 }
 
-/** How the client file loads the target: by name, with a dynamic import(), or for its side effects. */
-export function describeHowImported(leak: ClientToServerLeakDetail): string {
-  const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
+/**
+ * How the client file loads the target. The map holds the names of a static import, "import()" for
+ * a dynamic import, and "*" for a side-effect import, a require() call or an `export * from` (see
+ * analyzeRepository in packages/analyzer/src/analyze.ts). The "*" mark cannot tell these apart, so
+ * it reads only "loads". With `namesHidden` (see mapHidesLinkNames) the map cannot show which of
+ * these it is, so the text says only "imports".
+ */
+export function describeHowImported(
+  leak: ClientToServerLeakDetail,
+  options: { namesHidden?: boolean } = {},
+): string {
+  if (options.namesHidden) return `imports ${leak.targetRef}`;
   const ways: string[] = [];
-  if (names.length > 0) ways.push(`imports ${leak.targetRef}`);
+  if (importedNames(leak).length > 0) ways.push(`imports ${leak.targetRef}`);
   if (leak.symbols.includes("import()"))
     ways.push(`loads ${leak.targetRef} with a dynamic import()`);
-  if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef} for its side effects`);
+  if (leak.symbols.includes("*")) ways.push(`loads ${leak.targetRef}`);
   if (ways.length === 0) ways.push(`imports ${leak.targetRef}`);
   return joinList(ways);
 }
 
-/** The client file calls the database itself, such as `prisma.user.count()`, rather than importing a table object. */
+/**
+ * The client file calls the database itself, such as `prisma.user.count()`, rather than importing a
+ * table object. A Prisma model has no table object to import, so a link to a table defined in a
+ * Prisma schema is a call even when the map holds only the model, as for `prisma.user[op]()`.
+ */
 export function leakCallsDatabase(leak: ClientToServerLeakDetail): boolean {
-  return leak.reason === "db_table" && leak.symbols.some((s) => s.includes("."));
+  return (
+    leak.reason === "db_table" &&
+    (leak.symbols.some((s) => s.includes(".")) || leak.targetRef.endsWith(".prisma"))
+  );
 }
 
-export function describeDatabaseTableUse(leak: ClientToServerLeakDetail): string {
+/**
+ * The map holds an import link from the client file to the table, so the client imports a table
+ * object. The analyzer links a file to a table only for a database call (a db_query link), so
+ * such a link comes from a map made another way, and a db_query link without a proven call reads
+ * only "uses the database table".
+ */
+export function leakImportsTable(leak: ClientToServerLeakDetail): boolean {
+  return leak.reason === "db_table" && leak.edgeKind === "import";
+}
+
+export function describeDatabaseTableUse(
+  leak: ClientToServerLeakDetail,
+  namesHidden = false,
+): string {
   const table = leak.targetTables[0] ?? leak.targetRef;
   if (leak.queryNote) {
     return `${leak.likelyOnly ? "may use" : "uses"} the database table ${table} (defined in ${leak.targetRef})`;
   }
+  if (namesHidden) return `uses the database table ${table} (defined in ${leak.targetRef})`;
   if (leakCallsDatabase(leak)) {
     return `calls the database itself on table ${table} (defined in ${leak.targetRef})`;
   }
-  return `imports the database table ${table} (defined in ${leak.targetRef})`;
+  if (leakImportsTable(leak)) {
+    return `imports the database table ${table} (defined in ${leak.targetRef})`;
+  }
+  return `uses the database table ${table} (defined in ${leak.targetRef})`;
 }
 
-function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail): string {
+/**
+ * True when the names on the map's import and query links cannot be read. A map made with hidden
+ * names (`redacted: true`) holds a salted hash in place of every name on every link except a
+ * server client link (sdk_call): the imported names, the "import()" mark of a dynamic import, the
+ * "*" mark of a whole-module load, and the "model.operation" of a database call alike (see
+ * redactGraphIR in packages/analyzer/src/redactor.ts). The salt is not kept, so no reader can tell
+ * a name from a mark or a database call from a table import on such a map.
+ */
+export function mapHidesLinkNames(graph: GraphIR): boolean {
+  return graph.redacted === true;
+}
+
+function importedNames(leak: ClientToServerLeakDetail): string[] {
+  return leak.symbols.filter((s) => s !== "*" && s !== "import()");
+}
+
+/**
+ * The names the map holds for the client's static imports of the target. For a named import the
+ * map holds the exported name (`import { fmt as f }` holds fmt); for a default or namespace import
+ * it holds the local name (`import p from` holds p, `import * as u from` holds u); a name used only
+ * as a type can sit beside value names (see analyzeRepository in packages/analyzer/src/analyze.ts).
+ * The map cannot tell these apart, so the text lists them as names in the imports and never says
+ * the target exports them.
+ */
+function describeImportNames(leak: ClientToServerLeakDetail, namesHidden: boolean): string {
+  const names = namesHidden ? [] : importedNames(leak);
+  return names.length > 0 ? ` Names in its imports of ${leak.targetRef}: ${joinList(names)}.` : "";
+}
+
+/**
+ * What GitTopo cannot tell about an import of server code, and what to do to be safe. GitTopo reads
+ * source files and never runs the app's build, so it states nothing about what a build keeps or drops.
+ */
+function describeServerImportLimit(leak: ClientToServerLeakDetail, namesHidden: boolean): string {
+  const names = namesHidden ? [] : importedNames(leak);
+  const keep = `keep the server code in a file that no "use client" file imports or loads`;
+  const call =
+    names.length > 0
+      ? "; if the imported code runs server code itself, call it through a server route or Server Action instead"
+      : "";
+  return `GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, ${keep}${call}.`;
+}
+
+function buildBoundaryLeakSummary(leak: ClientToServerLeakDetail, namesHidden: boolean): string {
   if (leak.reason === "db_table") {
-    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} Database tables can be used only from server code.`;
+    return `"use client" file ${leak.sourceRef} ${describeDatabaseTableUse(leak, namesHidden)}.${leak.queryNote ? ` ${leak.queryNote}` : ""} GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`;
   }
   if (leak.reason === "api_route") {
-    return `"use client" file ${leak.sourceRef} imports API route ${leak.targetRef} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
+    const how = describeHowImported(
+      { ...leak, targetRef: `API route ${leak.targetRef}` },
+      { namesHidden },
+    );
+    return `"use client" file ${leak.sourceRef} ${how} directly instead of calling it over HTTP or a Server Action.${leak.queryNote ? ` ${leak.queryNote}` : ""}`;
   }
   if (leak.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
-    return `"use client" file ${leak.sourceRef} uses ${leak.targetRef} at run time. ${reason}`.trim();
+    const names = namesHidden ? [] : importedNames(leak);
+    const held =
+      names.length > 0 ? ` The map holds these names for that link: ${joinList(names)}.` : "";
+    return `"use client" file ${leak.sourceRef} loads ${leak.targetRef}, which GitTopo counts as a server client.${held} ${reason}`.trim();
   }
   const proof = describeServerCodeProof(leak, { tables: 3, clients: 2 });
-  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak)}`;
-  const risk = "Loading it at run time puts that server code in the browser bundle.";
-  if (leak.queryNote)
-    return `${introduction}. ${leak.queryNote}${leak.likelyOnly ? "" : ` ${risk}`}`;
-  return `${introduction}, which is server code: it ${joinList(proof)}. ${risk}`;
+  if (leak.queryNote && leak.likelyOnly)
+    return `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { namesHidden })}. ${leak.queryNote}`;
+  const introduction = `"use client" file ${leak.sourceRef} ${describeHowImported(leak, { namesHidden })}`;
+  const names = describeImportNames(leak, namesHidden);
+  const limit = describeServerImportLimit(leak, namesHidden);
+  if (leak.queryNote) return `${introduction}.${names} ${leak.queryNote} ${limit}`;
+  return `${introduction}, which holds server code: it ${joinList(proof)}.${names} ${limit}`;
 }
 
 function buildBoundaryLeakTitle(leak: ClientToServerLeakDetail): string {
@@ -1348,7 +1433,7 @@ export function scoreRepoHealth(graph: GraphIR): RepoHealthScore {
       severity: "critical",
       category: "boundary_leak",
       title: buildBoundaryLeakTitle(leak),
-      summary: buildBoundaryLeakSummary(leak),
+      summary: buildBoundaryLeakSummary(leak, mapHidesLinkNames(graph)),
       ...(leak.likelyOnly ? { likelyOnly: true } : {}),
       affectedFiles: [...new Set([leak.sourceRef, leak.targetRef])],
       impactCount: 1 + leak.targetTables.length + leak.targetServerClients.length,

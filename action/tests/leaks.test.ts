@@ -87,7 +87,10 @@ it.each([true, false])(
         : "run the Action locally with `dry-run` and `fail-on-leaks` set to `true`",
     );
     expect(result.summary).toContain("even if no page uses that client file yet");
-    expect(result.summary).toContain("Move the server code into a server route or Server Action");
+    expect(result.summary).toContain(
+      "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, move the server code into a server route or Server Action and call it from the client.",
+    );
+    expect(result.summary).not.toMatch(/bundl|\bship|browser build/i);
     expect(result.summary).toContain(
       "https://github.com/reasonbuilds/gittopo-oss#zero-trust-github-action-0-bytes-of-source-code-uploaded",
     );
@@ -105,9 +108,64 @@ it("shows a direct server service as a use, not a file import", async () => {
   );
   const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
   expect(result.exit).toBe(1);
+  expect(result.summary).toContain("FAILED (client code loads server code)");
+  expect(result.summary).toContain("### Client code loads server code");
+  expect(result.summary).toContain("<code>reed.ts</code> loads <code>PostgreSQL</code>");
+  expect(result.log).toContain("reed.ts loads PostgreSQL");
+  expect(result.log).toContain("Client code loads server code and fail-on-leaks is enabled.");
+  expect(`${result.summary}\n${result.log}`).not.toMatch(
+    /\buses\b[^\n]*PostgreSQL|uses server code/,
+  );
+});
+
+it("names each way the client files reach server code in the heading and the failure", async () => {
+  const dir = await project();
+  await writeFile(
+    path.join(dir, "spool.ts"),
+    'import "server-only"; export const thread = () => "linen";',
+  );
+  await writeFile(
+    path.join(dir, "loom.ts"),
+    '"use client"; import { thread } from "./spool"; export const cloth = thread();',
+  );
+  await writeFile(
+    path.join(dir, "reed.ts"),
+    '"use client"; import { Pool } from "pg"; export const ledger = new Pool();',
+  );
+  const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
+  expect(result.exit).toBe(1);
+  expect(result.summary).toContain("FAILED (client code imports or loads server code)");
+  expect(result.summary).toContain("### Client code imports or loads server code");
+  expect(result.summary).toContain("<code>loom.ts</code> imports <code>spool.ts</code>");
+  expect(result.summary).toContain("<code>reed.ts</code> loads <code>PostgreSQL</code>");
+  expect(result.log).toContain(
+    "Client code imports or loads server code and fail-on-leaks is enabled.",
+  );
+});
+
+it("lists a client file that uses a database table as a use", async () => {
+  const dir = await project();
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.join(dir, "prisma"));
+  await writeFile(path.join(dir, "prisma/schema.prisma"), "model User {\n  id Int @id\n}\n");
+  await writeFile(
+    path.join(dir, "reed.ts"),
+    '"use client"; export const list = (db: any) => db.user.findMany();',
+  );
+  await writeFile(
+    path.join(dir, "store.ts"),
+    'import { PrismaClient } from "@prisma/client"; export const prisma = new PrismaClient();',
+  );
+  await writeFile(
+    path.join(dir, "users.ts"),
+    'import { prisma } from "./store"; import { list } from "./reed"; export const users = () => list(prisma);',
+  );
+  const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
+  expect(result.exit).toBe(1);
+  expect(result.summary).toContain("FAILED (client code uses server code)");
   expect(result.summary).toContain("### Client code uses server code");
-  expect(result.summary).toContain("<code>reed.ts</code> uses <code>PostgreSQL</code>");
-  expect(result.log).toContain("reed.ts uses PostgreSQL");
+  expect(result.summary).toContain("<code>reed.ts</code> uses <code>prisma/schema.prisma</code>");
+  expect(result.log).toContain("Client code uses server code and fail-on-leaks is enabled.");
 });
 
 it("logs redacted pairs and explains how to see the paths locally", async () => {
@@ -122,7 +180,10 @@ it("logs redacted pairs and explains how to see the paths locally", async () => 
   );
   const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true", INPUT_REDACT: "true" });
   expect(result.exit).toBe(1);
-  expect(result.log + result.summary).not.toMatch(/loom\.ts|spool\.ts/);
+  expect(result.log + result.summary).not.toMatch(/loom\.ts|spool\.ts|thread/);
+  expect(result.summary).toContain(
+    "GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser.",
+  );
   const pair = result.summary.match(
     /<code>(redacted\/[^<]*)<\/code> imports <code>(redacted\/[^<]*)<\/code>/,
   );
@@ -185,3 +246,62 @@ it.each([true, false])(
     expect(result.log.includes(`::warning::${note}`)).toBe(enabled);
   },
 );
+
+it("names in the Action guide each kind of pair the step summary lists, and no other", async () => {
+  const dir = await project();
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.join(dir, "prisma"));
+  await writeFile(path.join(dir, "prisma/schema.prisma"), "model User {\n  id Int @id\n}\n");
+  await writeFile(
+    path.join(dir, "spool.ts"),
+    'import "server-only"; export const thread = () => "linen";',
+  );
+  await writeFile(
+    path.join(dir, "loom.ts"),
+    '"use client"; import { thread } from "./spool"; export const cloth = thread();',
+  );
+  await writeFile(
+    path.join(dir, "wire.ts"),
+    '"use client"; import { Pool } from "pg"; export const ledger = new Pool();',
+  );
+  await writeFile(
+    path.join(dir, "reed.ts"),
+    '"use client"; export const list = (db: any) => db.user.findMany();',
+  );
+  await writeFile(
+    path.join(dir, "store.ts"),
+    'import { PrismaClient } from "@prisma/client"; export const prisma = new PrismaClient();',
+  );
+  await writeFile(
+    path.join(dir, "users.ts"),
+    'import { prisma } from "./store"; import { list } from "./reed"; export const users = () => list(prisma);',
+  );
+  const result = await run(dir, { INPUT_FAIL_ON_LEAKS: "true" });
+  expect(result.exit).toBe(1);
+  const pairs = new Map(
+    [...result.summary.matchAll(/<li><code>([^<]+)<\/code> (\S+) <code>/g)].map((m) => [
+      m[1],
+      m[2],
+    ]),
+  );
+  expect([...pairs.keys()].sort()).toEqual(["loom.ts", "reed.ts", "wire.ts"]);
+  const printed = [...new Set(pairs.values())].sort();
+
+  const guide = await readFile(path.resolve(import.meta.dirname, "../README.md"), "utf8");
+  const sentence = guide.match(/The step summary lists where client code ([^.]+)\./)?.[1] ?? "";
+  const named = sentence
+    .split(/, or |, | or /)
+    .map((clause) => clause.split(" ")[0])
+    .sort();
+  expect(named).toEqual(printed);
+});
+
+it("documents the leak check by what the source shows, never by what a build does", async () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const read = (file: string) => readFile(path.join(root, file), "utf8");
+  for (const file of ["action/README.md", "README.md", "action/action.yml"]) {
+    expect(await read(file)).not.toMatch(
+      /browser bundle|built code|does not run in the browser|confirmed use|GitTopo confirms|server service/,
+    );
+  }
+});

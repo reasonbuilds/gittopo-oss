@@ -20,6 +20,8 @@ import {
   findTanglesWithLinkKinds,
   formatNodeRef,
   leakCallsDatabase,
+  leakImportsTable,
+  mapHidesLinkNames,
   scoreRepoHealth,
 } from "./health-score.js";
 import { GITTOPO_CLI_COMMAND, GITTOPO_SETUP_HINT } from "./install-command.js";
@@ -108,25 +110,33 @@ function findDirectServerCallers(
 function describeImportForPrompt(
   leak: ClientToServerLeakDetail | undefined,
   targetRef: string,
+  namesHidden: boolean,
 ): string {
   if (!leak) return `imports server exports from \`${targetRef}\``;
-  if (leak.reason === "db_table") return describeDatabaseTableUse(leak);
+  if (leak.reason === "db_table") return describeDatabaseTableUse(leak, namesHidden);
+  if (namesHidden && leak.reason !== "server_sdk") return `imports \`${targetRef}\``;
   const names = leak.symbols.filter((s) => s !== "*" && s !== "import()");
-  const ways: string[] = [];
-  if (names.length > 0) {
-    ways.push(
-      leak.reason === "server_sdk"
-        ? `uses ${formatSymbols(names)} from \`${targetRef}\` at run time`
-        : `imports ${formatSymbols(names)} from \`${targetRef}\``,
-    );
+  if (leak.reason === "server_sdk") {
+    const loads = `loads \`${targetRef}\``;
+    return names.length > 0
+      ? `${loads} (names the map holds for that link: ${formatSymbols(names)})`
+      : loads;
   }
+  const ways: string[] = [];
+  if (names.length > 0) ways.push(`imports \`${targetRef}\``);
   if (leak.symbols.includes("import()")) {
     ways.push(`loads \`${targetRef}\` with a dynamic import()`);
   }
-  if (leak.symbols.includes("*")) ways.push(`loads \`${targetRef}\` for its side effects`);
+  if (leak.symbols.includes("*")) ways.push(`loads \`${targetRef}\``);
   if (ways.length === 0) ways.push(`imports \`${targetRef}\``);
-  return ways.join(" and ");
+  const how = ways.join(" and ");
+  if (names.length === 0) return how;
+  return `${how} (names in its imports: ${formatSymbols(names)})`;
 }
+
+/** GitTopo reads source files and never runs the app's build, so a prompt states nothing about what a build keeps or drops. */
+const BUILD_NOT_RUN =
+  "GitTopo reads the source and does not run the build, so it cannot tell whether a build";
 
 function buildBoundaryLeakPrompt(
   graph: GraphIR,
@@ -139,8 +149,10 @@ function buildBoundaryLeakPrompt(
   const targetRef = leak?.targetRef ?? issue.affectedFiles[1] ?? "server module";
   const lineText = formatLineSuffix(leak?.line);
   const tableName = leak?.reason === "db_table" ? (leak.targetTables[0] ?? targetRef) : undefined;
-  const callsDatabase = leak ? leakCallsDatabase(leak) : false;
-  const howText = describeImportForPrompt(leak, targetRef);
+  const namesHidden = mapHidesLinkNames(graph);
+  const callsDatabase = leak && !namesHidden ? leakCallsDatabase(leak) : false;
+  const usesTableOnly = !callsDatabase && !(leak && !namesHidden && leakImportsTable(leak));
+  const howText = describeImportForPrompt(leak, targetRef, namesHidden);
   if (leak?.likelyOnly) {
     return {
       id: `fix:${issue.id}`,
@@ -165,7 +177,7 @@ function buildBoundaryLeakPrompt(
   const riskReasons: string[] = [];
   if (leak?.reason === "db_table") {
     riskReasons.push(
-      `Table \`${tableName}\` (defined in \`${targetRef}\`) can be used only from server code, not from browser code.`,
+      `Table \`${tableName}\` (defined in \`${targetRef}\`) is a database table, which GitTopo counts as server code.`,
     );
   } else if (leak?.reason === "api_route") {
     riskReasons.push(
@@ -173,21 +185,23 @@ function buildBoundaryLeakPrompt(
     );
   } else if (leak?.reason === "server_sdk") {
     const reason = findServerClientRule(leak.targetNodeId)?.reason ?? "";
-    riskReasons.push(`\`${targetRef}\` can run only on the server. ${reason}`.trim());
+    riskReasons.push(`\`${targetRef}\` is a server client. ${reason}`.trim());
   } else if (!leak?.queryNote) {
     const proof = leak ? describeServerCodeProof(leak) : [];
     const detailSuffix = proof.length > 0 ? `: it ${proof.join("; ")}` : "";
-    riskReasons.push(`\`${targetRef}\` is server code${detailSuffix}.`);
+    riskReasons.push(`\`${targetRef}\` holds server code${detailSuffix}.`);
   }
   if (leak?.queryNote) riskReasons.push(leak.queryNote);
   riskReasons.push(
     mixedTable
       ? "The proven use of the database table belongs on the server. Verify the likely query separately before changing it."
       : tableName && callsDatabase
-        ? `Calling the database inside \`"use client"\` file \`${sourceRef}\` puts that database call and the database client it uses into the browser bundle.`
-        : tableName
-          ? `Importing table object \`${tableName}\` into \`"use client"\` file \`${sourceRef}\` puts \`${targetRef}\` and the modules it imports into the browser bundle.`
-          : `Loading \`${targetRef}\` at runtime inside \`"use client"\` file \`${sourceRef}\` pulls that server code into the browser bundle.`,
+        ? `${BUILD_NOT_RUN} keeps that database call and the database client it uses out of the browser.`
+        : tableName && usesTableOnly
+          ? `${BUILD_NOT_RUN} keeps that use of table \`${tableName}\` out of the browser.`
+          : tableName
+            ? `${BUILD_NOT_RUN} keeps \`${targetRef}\` and the modules it imports out of the browser.`
+            : `${BUILD_NOT_RUN} keeps the server code of \`${targetRef}\` out of the browser.`,
   );
 
   const serverCallers = leak
@@ -238,7 +252,7 @@ function buildBoundaryLeakPrompt(
       : [`- Keep the server-side uses of table \`${tableName}\` working.`]
     : directUsers.length > 0
       ? [
-          `- \`${targetRef}\` is also used by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
+          `- \`${targetRef}\` is also ${leak?.reason === "server_sdk" ? "loaded" : "used"} by ${shownDirectUsers.join(", ")}. Keep its server exports backward-compatible.`,
         ]
       : [`- Keep \`${targetRef}\` working cleanly for all server-side callers.`];
   if (tableName && serverCallers.likelyTableUsers.length > 0) {
@@ -253,18 +267,22 @@ function buildBoundaryLeakPrompt(
           ? `1. Remove the proven use of table \`${tableName}\` from \`${sourceRef}\`.`
           : callsDatabase
             ? `1. Remove the direct use of table \`${tableName}\` from \`${sourceRef}\`.`
-            : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
+            : usesTableOnly
+              ? `1. Remove the use of table \`${tableName}\` from \`${sourceRef}\`.`
+              : `1. Remove the import of table object \`${tableName}\` from \`${sourceRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. Give \`${sourceRef}\` the data it needs as props or as the return value of that server call.`,
         callsDatabase
           ? `4. Confirm no \`"use client"\` file calls the database itself.`
-          : `4. Confirm no \`"use client"\` file imports a database table object.`,
+          : usesTableOnly
+            ? `4. Confirm no \`"use client"\` file uses a database table.`
+            : `4. Confirm no \`"use client"\` file imports a database table object.`,
       ]
     : [
-        `1. Remove the run-time import of \`${targetRef}\` from \`${sourceRef}\`.`,
+        `1. Remove from \`${sourceRef}\` what loads \`${targetRef}\` at run time: its import, require() or re-export of \`${targetRef}\`, or, if it imports \`${targetRef}\` through a file that re-exports it (such as an index file), the names it takes from that file that come from \`${targetRef}\`.`,
         `2. ${bridgeInstruction}`,
         `3. If \`${sourceRef}\` only needs TypeScript types from \`${targetRef}\`, convert those imports to \`import type { ... }\` or move shared types into a client-safe types file.`,
-        `4. Confirm no \`"use client"\` component imports \`${targetRef}\` or its database/server dependencies.`,
+        `4. Confirm no \`"use client"\` component loads \`${targetRef}\` or its database/server dependencies, directly or through a file that re-exports them.`,
       ];
 
   const prompt = [
@@ -280,7 +298,7 @@ function buildBoundaryLeakPrompt(
     ...refactorSteps,
     "",
     "Verification:",
-    "- Run your typecheck, test suite, and production build to confirm client bundling succeeds without regressions.",
+    "- Run your typecheck, test suite, and production build to confirm nothing regressed.",
     ...rerunLines(command, `- Re-run \`${command}\` to confirm the boundary leak is resolved.`),
   ].join("\n");
 
@@ -290,9 +308,10 @@ function buildBoundaryLeakPrompt(
     severity: issue.severity,
     category: issue.category,
     title: tableName
-      ? `Remove ${mixedTable ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
+      ? `Remove ${mixedTable || usesTableOnly ? "database access" : callsDatabase ? "database call" : "database table import"} from client file ${sourceRef}`
       : `Remove server import from client file ${sourceRef}`,
-    estimatedImpact: "Removes 1 client-to-server leak · keeps server code out of client bundles",
+    estimatedImpact:
+      'Removes 1 client-to-server leak · keeps server code out of "use client" files',
     affectedFiles: issue.affectedFiles,
     prompt,
   };
@@ -675,6 +694,7 @@ export function generateCompactAgentContext(
   const score = health ?? scoreRepoHealth(graph);
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const leaks = detectClientToServerLeaks(graph);
+  const namesHidden = mapHidesLinkNames(graph);
   const cycleReport = detectCycles(graph, { excludeUtilities: true });
   const hotspots = findHighBlastRadiusHotspots(graph);
   const serverOnlyFiles = findServerOnlyModules(graph);
@@ -799,8 +819,9 @@ export function generateCompactAgentContext(
       hasLikelyOnly ? "- Client-to-server boundary findings:" : "- Active boundary leaks to fix:",
     );
     for (const leak of leaks.slice(0, 5)) {
+      const shown = namesHidden ? [] : leak.symbols.filter((s) => s !== "*");
       lines.push(
-        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\` (${formatSymbols(leak.symbols)})${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
+        `  - \`${leak.sourceRef}\` -> \`${leak.targetRef}\`${shown.length > 0 ? ` (${formatSymbols(shown)})` : ""}${leak.likelyOnly ? ". Possible leak." : ""}${leak.queryNote ? ` ${leak.queryNote}` : ""}`,
       );
     }
     if (leaks.length > 5) {

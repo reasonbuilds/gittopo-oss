@@ -14,7 +14,7 @@ Use this with `pull_request`. If history is missing, no changed files match the 
 
 On `pull_request_target`, or when `pull_request` analyzes a plain folder or an unrelated checkout, the step writes the local counts and `risk-level=unknown` without uploading. Use the default `actions/checkout` ref and a working directory inside that checkout.
 
-The step summary lists where client code imports server code or uses a server service directly. By default this does not fail the step. To fail on a confirmed use, even in a dry run, set `fail-on-leaks`:
+The step summary lists where client code imports server code, loads a server client directly, or uses a database table. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. By default this does not fail the step. To fail when GitTopo finds any of them, even in a dry run, set `fail-on-leaks`:
 
 ```yaml
 - uses: reasonbuilds/gittopo-oss/action@FULL_COMMIT_SHA
@@ -22,7 +22,7 @@ The step summary lists where client code imports server code or uses a server se
     fail-on-leaks: "true"
 ```
 
-An import used only as a type does not run in the browser, so it does not fail the step.
+An import whose names the file uses only as types does not count, so it does not fail the step.
 With `fail-on-leaks` on, a client file that uses server code fails the step even if no page uses that client file yet.
 If `max-files` leaves code files out, those files are not checked, so a pass covers only the files that were read.
 `true`, `True` and `TRUE` turn the input on; `false`, `False` and `FALSE` turn it off. Spaces around the value are ignored, and leaving it out or empty means `false`. Any other value, such as `yes`, `1`, only spaces or a typo, stops the run.

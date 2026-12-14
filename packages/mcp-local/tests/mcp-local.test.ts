@@ -293,6 +293,75 @@ describe("@gittopo/mcp-local", () => {
     }
   });
 
+  it("check_boundary_health says what makes the imported file server code and nothing about a build", async () => {
+    const client = "file:components/panel.tsx";
+    const lookup = "file:lib/lookup.ts";
+    const ir: GraphIR = {
+      ...fixtureIr,
+      nodes: [
+        ...fixtureIr.nodes.filter((n) => n.id === "table:users"),
+        {
+          id: client,
+          label: "panel.tsx",
+          kind: "component",
+          lane: "ui",
+          filePath: "components/panel.tsx",
+          exportedSymbols: [],
+          directive: "use_client",
+        },
+        {
+          id: lookup,
+          label: "lookup.ts",
+          kind: "service",
+          lane: "domain",
+          filePath: "lib/lookup.ts",
+          exportedSymbols: ["lookup"],
+          serverOnly: true,
+        },
+      ],
+      edges: [
+        {
+          id: "e1",
+          source: client,
+          target: lookup,
+          kind: "import",
+          confidence: "deterministic",
+          symbols: ["lookup"],
+          line: 2,
+        },
+        {
+          id: "e2",
+          source: lookup,
+          target: "table:users",
+          kind: "db_query",
+          confidence: "inferred",
+          symbols: ["user.findMany"],
+        },
+      ],
+    };
+    const note =
+      'The query to users is likely, not proven. lib/lookup.ts holds server code because it has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net).';
+    expect(checkBoundaryHealth({ ir }).clientToServerLeaks).toEqual([
+      expect.objectContaining({
+        source: "components/panel.tsx",
+        symbols: ["lookup"],
+        queryNote: note,
+      }),
+    ]);
+    const server = createLocalMcpServer({ ir });
+    const mcp = new Client({ name: "test-client", version: "0.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), mcp.connect(clientTransport)]);
+    try {
+      const res = await mcp.callTool({ name: "check_boundary_health", arguments: {} });
+      const text = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+      expect(text).toContain(JSON.stringify(note).slice(1, -1));
+      expect(text).not.toMatch(/bundl|\bship|browser builds?\b|can run only on the server/i);
+    } finally {
+      await Promise.all([mcp.close(), server.close()]);
+    }
+  });
+
   it("says in blast, pull request impact and path answers when a file depends on the change only through an import of types", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-mcp-types-"));
     try {

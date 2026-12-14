@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   analyzeRepository,
   analyzeRepositoryWithCoverage,
+  redactGraphIR,
   scanRepositoryFiles,
 } from "../src/index.js";
 
@@ -634,6 +635,729 @@ describe("analyzeRepository on next-saas-demo golden fixture", () => {
       ["components/integration-list.tsx", "lib/integrations.ts"],
     ]);
     expect(health.metrics.clientToServerLeaks).toBe(2);
+  });
+
+  it("words a client import of server code by what the source shows, and names no import form with hidden names", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-words-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib/checker"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const files: Record<string, string> = {
+      "lib/checker/utils.ts": `
+        import { Redis } from "@upstash/redis";
+        export function regionFormatter(region: string) {
+          return region.toUpperCase();
+        }
+        export async function storeCheck(id: string) {
+          const redis = Redis.fromEnv();
+          await redis.set(id, "1");
+        }
+      `,
+      "components/region.tsx": `
+        "use client";
+        import { regionFormatter } from "../lib/checker/utils";
+        export function Region(props: { region: string }) {
+          return <p>{regionFormatter(props.region)}</p>;
+        }
+      `,
+      "components/lazy.tsx": `
+        "use client";
+        export async function load() {
+          const mod = await import("../lib/checker/utils");
+          return mod.regionFormatter("eu");
+        }
+      `,
+      "components/setup.tsx": `
+        "use client";
+        import "../lib/checker/utils";
+        export function Setup() {
+          return null;
+        }
+      `,
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-words",
+      commitSha: "eeeeeee",
+    });
+    const proof =
+      'which holds server code: it loads the server client Upstash Redis. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
+    const named = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
+    expect(new Map(named.map((i) => [i.affectedFiles[0], i.summary]))).toEqual(
+      new Map([
+        [
+          "components/lazy.tsx",
+          `"use client" file components/lazy.tsx loads lib/checker/utils.ts with a dynamic import(), ${proof}.`,
+        ],
+        [
+          "components/region.tsx",
+          `"use client" file components/region.tsx imports lib/checker/utils.ts, which holds server code: it loads the server client Upstash Redis. Names in its imports of lib/checker/utils.ts: regionFormatter. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no \"use client\" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
+        ],
+        [
+          "components/setup.tsx",
+          `"use client" file components/setup.tsx loads lib/checker/utils.ts, ${proof}.`,
+        ],
+      ]),
+    );
+
+    const ids = new Map<string, string>();
+    const hidden = redactGraphIR(ir, "fixed-salt", ids);
+    const hiddenPath = (file: string) =>
+      hidden.nodes.find((n) => n.id === ids.get(`file:${file}`))?.filePath ?? "";
+    for (const file of ["components/region.tsx", "components/lazy.tsx", "components/setup.tsx"]) {
+      const symbols = hidden.edges.find(
+        (e) => e.source === ids.get(`file:${file}`) && e.kind === "import",
+      )?.symbols;
+      expect(symbols).toEqual([expect.stringMatching(/^sym_[0-9a-f]{12}$/)]);
+    }
+    const twin = scoreRepoHealth(hidden);
+    expect(twin.metrics).toEqual(scoreRepoHealth(ir).metrics);
+    const target = hiddenPath("lib/checker/utils.ts");
+    expect(
+      new Set(twin.issues.filter((i) => i.category === "boundary_leak").map((i) => i.summary)),
+    ).toEqual(
+      new Set(
+        ["components/region.tsx", "components/lazy.tsx", "components/setup.tsx"].map(
+          (file) => `"use client" file ${hiddenPath(file)} imports ${target}, ${proof}.`,
+        ),
+      ),
+    );
+  });
+
+  it("words every import form the map can hold without claiming a name is exported", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-forms-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const clients: Record<string, string> = {
+      named: `import { fmt } from "../lib/t";\nexport const a = () => fmt("eu");`,
+      aliased: `import { fmt as f } from "../lib/t";\nexport const a = () => f("eu");`,
+      default: `import persist from "../lib/t";\nexport const a = () => persist("x");`,
+      namespace: `import * as u from "../lib/t";\nexport const a = () => u.fmt("eu");`,
+      typebeside: `import { Cfg, fmt } from "../lib/t";\nexport const a = (c: Cfg) => fmt(c.region);`,
+      dynamic: `export const a = async () => (await import("../lib/t")).fmt("eu");`,
+      sideeffect: `import "../lib/t";\nexport const a = 1;`,
+      several: `import persist, { fmt } from "../lib/t";\nimport * as u from "../lib/t";\nexport const a = async () => [persist("x"), fmt("eu"), u.store, (await import("../lib/t")).store];`,
+    };
+    const files: Record<string, string> = {
+      "lib/t.ts": `
+        import { Redis } from "@upstash/redis";
+        export interface Cfg { region: string }
+        export function fmt(region: string) {
+          return region.toUpperCase();
+        }
+        export async function store(id: string) {
+          const redis = Redis.fromEnv();
+          await redis.set(id, "1");
+        }
+        export default function persist(id: string) {
+          return store(id);
+        }
+      `,
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-forms",
+      commitSha: "eeeeeee",
+    });
+
+    const symbolsOf = (name: string) =>
+      ir.edges.find((e) => e.source === `file:components/${name}.tsx` && e.kind === "import")
+        ?.symbols;
+    expect(ir.nodes.find((n) => n.id === "file:lib/t.ts")?.exportedSymbols).toEqual([
+      "Cfg",
+      "default",
+      "fmt",
+      "store",
+    ]);
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, symbolsOf(name)]))).toEqual(
+      {
+        named: ["fmt"],
+        aliased: ["fmt"],
+        default: ["persist"],
+        namespace: ["u"],
+        typebeside: ["Cfg", "fmt"],
+        dynamic: ["import()"],
+        sideeffect: ["*"],
+        several: ["fmt", "import()", "persist", "u"],
+      },
+    );
+
+    const proof = "which holds server code: it loads the server client Upstash Redis.";
+    const limit =
+      'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
+    const advice =
+      "; if the imported code runs server code itself, call it through a server route or Server Action instead.";
+    const named = (names: string) =>
+      `imports lib/t.ts, ${proof} Names in its imports of lib/t.ts: ${names}. ${limit}${advice}`;
+    const summaries = new Map(
+      scoreRepoHealth(ir)
+        .issues.filter((i) => i.category === "boundary_leak")
+        .map((i) => [i.affectedFiles[0]?.replace(/^components\/|\.tsx$/g, ""), i.summary]),
+    );
+    const expected: Record<string, string> = {
+      named: named("fmt"),
+      aliased: named("fmt"),
+      default: named("persist"),
+      namespace: named("u"),
+      typebeside: named("Cfg and fmt"),
+      dynamic: `loads lib/t.ts with a dynamic import(), ${proof} ${limit}.`,
+      sideeffect: `loads lib/t.ts, ${proof} ${limit}.`,
+      several: `imports lib/t.ts and loads lib/t.ts with a dynamic import(), ${proof} Names in its imports of lib/t.ts: fmt, persist, and u. ${limit}${advice}`,
+    };
+    expect(Object.fromEntries(summaries)).toEqual(
+      Object.fromEntries(
+        Object.entries(expected).map(([name, text]) => [
+          name,
+          `"use client" file components/${name}.tsx ${text}`,
+        ]),
+      ),
+    );
+    for (const text of summaries.values()) {
+      expect(text).not.toMatch(/imports (?!lib\/t\.ts)\S+ from|if (fmt|persist|u|Cfg) runs/);
+    }
+
+    const promptLine = (name: string) =>
+      generateFixPrompts(ir)
+        .find((p) => p.affectedFiles[0] === `components/${name}.tsx`)
+        ?.prompt.split("\n")[0];
+    expect(promptLine("namespace")).toBe(
+      'Fix the client-to-server boundary leak where `components/namespace.tsx` (`"use client"`) imports `lib/t.ts` (names in its imports: `u`) (line 2).',
+    );
+    expect(promptLine("several")).toBe(
+      'Fix the client-to-server boundary leak where `components/several.tsx` (`"use client"`) imports `lib/t.ts` and loads `lib/t.ts` with a dynamic import() (names in its imports: `fmt`, `persist`, `u`) (line 2).',
+    );
+  });
+
+  it("words each source form behind the map's import marks by what is true of all of them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-marks-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const clients: Record<string, string> = {
+      sideeffect: `import "../lib/t";\nexport const a = 1;`,
+      require: `const t = require("../lib/t");\nexport const a = () => t.fmt("eu");`,
+      exportstar: `export * from "../lib/t";`,
+      dynamic: `export const a = async () => (await import("../lib/t")).fmt("eu");`,
+      throughindex: `import { fmt } from "../lib";\nexport const a = () => fmt("eu");`,
+    };
+    const files: Record<string, string> = {
+      "lib/t.ts": `
+        import { Redis } from "@upstash/redis";
+        export function fmt(region: string) {
+          return region.toUpperCase();
+        }
+        export async function store(id: string) {
+          await Redis.fromEnv().set(id, "1");
+        }
+      `,
+      "lib/index.ts": `export { fmt } from "./t";\n`,
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-marks",
+      commitSha: "eeeeeee",
+    });
+
+    const symbolsOf = (name: string) =>
+      ir.edges.find((e) => e.source === `file:components/${name}.tsx` && e.kind === "import")
+        ?.symbols;
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, symbolsOf(name)]))).toEqual(
+      {
+        sideeffect: ["*"],
+        require: ["*"],
+        exportstar: ["*"],
+        dynamic: ["import()"],
+        throughindex: ["fmt"],
+      },
+    );
+
+    const proof = "which holds server code: it loads the server client Upstash Redis.";
+    const limit =
+      'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads';
+    const summaries = new Map(
+      scoreRepoHealth(ir)
+        .issues.filter((i) => i.category === "boundary_leak")
+        .map((i) => [i.affectedFiles[0]?.replace(/^components\/|\.tsx$/g, ""), i.summary]),
+    );
+    const expected: Record<string, string> = {
+      sideeffect: `loads lib/t.ts, ${proof} ${limit}.`,
+      require: `loads lib/t.ts, ${proof} ${limit}.`,
+      exportstar: `loads lib/t.ts, ${proof} ${limit}.`,
+      dynamic: `loads lib/t.ts with a dynamic import(), ${proof} ${limit}.`,
+      throughindex: `imports lib/t.ts, ${proof} Names in its imports of lib/t.ts: fmt. ${limit}; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
+    };
+    expect(Object.fromEntries(summaries)).toEqual(
+      Object.fromEntries(
+        Object.entries(expected).map(([name, text]) => [
+          name,
+          `"use client" file components/${name}.tsx ${text}`,
+        ]),
+      ),
+    );
+
+    const prompts = generateFixPrompts(ir);
+    const promptOf = (name: string) =>
+      prompts.find((p) => p.affectedFiles[0] === `components/${name}.tsx`)?.prompt.split("\n") ??
+      [];
+    const how = (name: string) => promptOf(name)[0]?.replace(/^.*\(`"use client"`\) /, "");
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, how(name)]))).toEqual({
+      sideeffect: "loads `lib/t.ts` (line 2).",
+      require: "loads `lib/t.ts` (line 2).",
+      exportstar: "loads `lib/t.ts` (line 2).",
+      dynamic: "loads `lib/t.ts` with a dynamic import() (line 2).",
+      throughindex: "imports `lib/t.ts` (names in its imports: `fmt`) (line 2).",
+    });
+    for (const name of Object.keys(clients)) {
+      expect(promptOf(name).filter((line) => /^[14]\. /.test(line))).toEqual([
+        `1. Remove from \`components/${name}.tsx\` what loads \`lib/t.ts\` at run time: its import, require() or re-export of \`lib/t.ts\`, or, if it imports \`lib/t.ts\` through a file that re-exports it (such as an index file), the names it takes from that file that come from \`lib/t.ts\`.`,
+        '4. Confirm no `"use client"` component loads `lib/t.ts` or its database/server dependencies, directly or through a file that re-exports them.',
+      ]);
+    }
+    for (const text of [...summaries.values(), ...prompts.map((p) => p.prompt)]) {
+      expect(text).not.toMatch(/side effect/);
+    }
+  });
+
+  it("words every source form of a link to a server client as loading the package, never as using it", async () => {
+    const { mkdir } = await import("node:fs/promises");
+    const direct: Record<string, string> = {
+      exportstar: `export * from "pg";`,
+      exportnamed: `export { Pool } from "pg";`,
+      sideeffect: `import "pg";\nexport const a = 1;`,
+      namespace: `import * as db from "pg";\nexport const a = () => new db.Pool();`,
+      default: `import db from "pg";\nexport const a = () => new db.Pool();`,
+      named: `import { Pool } from "pg";\nexport const a = () => new Pool();`,
+      renamed: `import { Pool as P } from "pg";\nexport const a = () => new P();`,
+      require: `const db = require("pg");\nexport const a = () => new db.Pool();`,
+      dynamic: `export const a = async () => new (await import("pg")).Pool();`,
+    };
+    const throughFile: Record<string, string> = {
+      viaprisma: `import { PrismaClient } from "../lib/prisma";\nexport const a = () => new PrismaClient();`,
+      viastar: `import { fmt } from "../lib/star";\nexport const a = () => fmt("eu");`,
+      vianamed: `import { fmt } from "../lib/named";\nexport const a = () => fmt("eu");`,
+    };
+    const fmt = "export function fmt(region: string) {\n  return region.toUpperCase();\n}\n";
+    const libs: Record<string, string> = {
+      "lib/star.ts": `export * from "@upstash/redis";\n${fmt}`,
+      "lib/named.ts": `export { Redis } from "@upstash/redis";\n${fmt}`,
+      "lib/prisma.ts": `export * from "@prisma/client";\n`,
+    };
+    const irs = [];
+    for (const clients of [direct, throughFile]) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-clients-"));
+      tempDirs.push(dir);
+      await mkdir(path.join(dir, "lib"), { recursive: true });
+      await mkdir(path.join(dir, "components"), { recursive: true });
+      const files: Record<string, string> = {
+        ...libs,
+        ...Object.fromEntries(
+          Object.entries(clients).map(([name, body]) => [
+            `components/${name}.tsx`,
+            `"use client";\n${body}\n`,
+          ]),
+        ),
+      };
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(path.join(dir, file), content, "utf8");
+      }
+      irs.push(
+        await analyzeRepository({
+          rootDir: dir,
+          owner: "acme",
+          name: "leak-clients",
+          commitSha: "eeeeeee",
+        }),
+      );
+    }
+    const edges = irs.flatMap((ir) => ir.edges);
+
+    const sdkSymbols = (source: string) =>
+      edges.find((e) => e.source === `file:${source}` && e.kind === "sdk_call")?.symbols;
+    expect({
+      exportstar: sdkSymbols("components/exportstar.tsx"),
+      exportnamed: sdkSymbols("components/exportnamed.tsx"),
+      sideeffect: sdkSymbols("components/sideeffect.tsx"),
+      namespace: sdkSymbols("components/namespace.tsx"),
+      default: sdkSymbols("components/default.tsx"),
+      named: sdkSymbols("components/named.tsx"),
+      renamed: sdkSymbols("components/renamed.tsx"),
+      require: sdkSymbols("components/require.tsx"),
+      dynamic: sdkSymbols("components/dynamic.tsx"),
+      viaprisma: sdkSymbols("components/viaprisma.tsx"),
+      star: sdkSymbols("lib/star.ts"),
+      reexport: sdkSymbols("lib/named.ts"),
+    }).toEqual({
+      exportstar: ["*"],
+      exportnamed: ["Pool"],
+      sideeffect: ["pg"],
+      namespace: ["db"],
+      default: ["db"],
+      named: ["Pool"],
+      renamed: ["Pool"],
+      require: ["pg"],
+      dynamic: ["pg"],
+      viaprisma: ["PrismaClient"],
+      star: ["*"],
+      reexport: ["Redis"],
+    });
+
+    const pgReason = "PostgreSQL drivers open network connections with database credentials.";
+    const loadsPg = (held: string) =>
+      `loads PostgreSQL, which GitTopo counts as a server client.${held ? ` The map holds these names for that link: ${held}.` : ""} ${pgReason}`;
+    const prismaReason =
+      "PrismaClient and the Prisma driver adapters open database connections. GitTopo does not count Prisma's enums, types or the Prisma namespace as server code.";
+    const proof = "which holds server code: it loads the server client Upstash Redis.";
+    const limit =
+      'GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.';
+    const expected: Record<string, { summary: string; first: string; why: string }> = {
+      exportstar: {
+        summary: loadsPg(""),
+        first: "loads `PostgreSQL` (line 2).",
+        why: "PostgreSQL",
+      },
+      exportnamed: {
+        summary: loadsPg("Pool"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
+        why: "PostgreSQL",
+      },
+      sideeffect: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      namespace: {
+        summary: loadsPg("db"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `db`) (line 2).",
+        why: "PostgreSQL",
+      },
+      default: {
+        summary: loadsPg("db"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `db`) (line 2).",
+        why: "PostgreSQL",
+      },
+      named: {
+        summary: loadsPg("Pool"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
+        why: "PostgreSQL",
+      },
+      renamed: {
+        summary: loadsPg("Pool"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `Pool`) (line 2).",
+        why: "PostgreSQL",
+      },
+      require: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      dynamic: {
+        summary: loadsPg("pg"),
+        first: "loads `PostgreSQL` (names the map holds for that link: `pg`) (line 2).",
+        why: "PostgreSQL",
+      },
+      viaprisma: {
+        summary: `loads Prisma, which GitTopo counts as a server client. The map holds these names for that link: PrismaClient. ${prismaReason}`,
+        first: "loads `Prisma` (names the map holds for that link: `PrismaClient`) (line 2).",
+        why: "Prisma",
+      },
+      viastar: {
+        summary: `imports lib/star.ts, ${proof} Names in its imports of lib/star.ts: fmt. ${limit}`,
+        first: "imports `lib/star.ts` (names in its imports: `fmt`) (line 2).",
+        why: "lib/star.ts",
+      },
+      vianamed: {
+        summary: `imports lib/named.ts, ${proof} Names in its imports of lib/named.ts: fmt. ${limit}`,
+        first: "imports `lib/named.ts` (names in its imports: `fmt`) (line 2).",
+        why: "lib/named.ts",
+      },
+    };
+    const issues = irs
+      .flatMap((ir) => scoreRepoHealth(ir).issues)
+      .filter((i) => i.category === "boundary_leak");
+    const prompts = irs.flatMap((ir) => generateFixPrompts(ir));
+    const context = irs.map((ir) => generateCompactAgentContext(ir)).join("\n");
+    expect(issues).toHaveLength(Object.keys(expected).length);
+    for (const [name, want] of Object.entries(expected)) {
+      const file = `components/${name}.tsx`;
+      const summary = issues.find((i) => i.affectedFiles[0] === file)?.summary;
+      const lines = prompts.find((p) => p.affectedFiles[0] === file)?.prompt.split("\n") ?? [];
+      expect(summary).toBe(`"use client" file ${file} ${want.summary}`);
+      expect(lines[0]).toBe(
+        `Fix the client-to-server boundary leak where \`${file}\` (\`"use client"\`) ${want.first}`,
+      );
+      expect(lines).toContain(
+        want.why === "PostgreSQL"
+          ? `- \`PostgreSQL\` is a server client. ${pgReason}`
+          : want.why === "Prisma"
+            ? `- \`Prisma\` is a server client. ${prismaReason}`
+            : `- \`${want.why}\` holds server code: it loads the server client Upstash Redis.`,
+      );
+      for (const text of [summary ?? "", ...lines]) {
+        expect(text).not.toMatch(
+          /\buses\b[^.]*(PostgreSQL|Prisma\b|Upstash)|at run time through|uses the server client/,
+        );
+      }
+    }
+    expect(context).toContain("  - `components/exportstar.tsx` -> `PostgreSQL`\n");
+    expect(context).toContain("  - `components/exportnamed.tsx` -> `PostgreSQL` (`Pool`)\n");
+    expect(context).not.toMatch(/\(exports\)/);
+  });
+
+  it("words every source form of a link to an API route by what is true of all of them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-routes-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "app/api/x"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const route = "../app/api/x/route";
+    const clients: Record<string, string> = {
+      named: `import { helper } from "${route}";\nexport const a = () => helper();`,
+      sideeffect: `import "${route}";\nexport const a = 1;`,
+      require: `const r = require("${route}");\nexport const a = () => r.helper();`,
+      exportstar: `export * from "${route}";`,
+      dynamic: `export const a = async () => (await import("${route}")).helper();`,
+    };
+    const files: Record<string, string> = {
+      "app/api/x/route.ts":
+        'export async function GET() {\n  return new Response("ok");\n}\nexport const helper = () => 1;\n',
+      ...Object.fromEntries(
+        Object.entries(clients).map(([name, body]) => [
+          `components/${name}.tsx`,
+          `"use client";\n${body}\n`,
+        ]),
+      ),
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-routes",
+      commitSha: "eeeeeee",
+    });
+
+    const symbolsOf = (name: string) =>
+      ir.edges.find((e) => e.source === `file:components/${name}.tsx` && e.kind === "import")
+        ?.symbols;
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, symbolsOf(name)]))).toEqual(
+      {
+        named: ["helper"],
+        sideeffect: ["*"],
+        require: ["*"],
+        exportstar: ["*"],
+        dynamic: ["import()"],
+      },
+    );
+    const target = "API route app/api/x/route.ts";
+    const rest = "directly instead of calling it over HTTP or a Server Action.";
+    const summaries = Object.fromEntries(
+      scoreRepoHealth(ir)
+        .issues.filter((i) => i.category === "boundary_leak")
+        .map((i) => [i.affectedFiles[0]?.replace(/^components\/|\.tsx$/g, ""), i.summary]),
+    );
+    expect(summaries).toEqual(
+      Object.fromEntries(
+        Object.entries({
+          named: `imports ${target}`,
+          sideeffect: `loads ${target}`,
+          require: `loads ${target}`,
+          exportstar: `loads ${target}`,
+          dynamic: `loads ${target} with a dynamic import()`,
+        }).map(([name, how]) => [name, `"use client" file components/${name}.tsx ${how} ${rest}`]),
+      ),
+    );
+    const prompts = generateFixPrompts(ir);
+    const how = (name: string) =>
+      prompts
+        .find((p) => p.affectedFiles[0] === `components/${name}.tsx`)
+        ?.prompt.split("\n")[0]
+        ?.replace(/^.*\(`"use client"`\) /, "");
+    expect(Object.fromEntries(Object.keys(clients).map((name) => [name, how(name)]))).toEqual({
+      named: "imports `app/api/x/route.ts` (names in its imports: `helper`) (line 2).",
+      sideeffect: "loads `app/api/x/route.ts` (line 2).",
+      require: "loads `app/api/x/route.ts` (line 2).",
+      exportstar: "loads `app/api/x/route.ts` (line 2).",
+      dynamic: "loads `app/api/x/route.ts` with a dynamic import() (line 2).",
+    });
+
+    const hidden = scoreRepoHealth(redactGraphIR(ir))
+      .issues.filter((i) => i.category === "boundary_leak")
+      .map((i) => i.summary.replace(/redacted\/[0-9a-f]{16}\.tsx?/g, "X"));
+    expect(hidden).toEqual(
+      Object.keys(clients).map(() => `"use client" file X imports API route X ${rest}`),
+    );
+  });
+
+  it("words every source form of a link to a database table by what is true of all of them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-tables-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    for (const folder of ["components", "prisma", "lib", "db"]) {
+      await mkdir(path.join(dir, folder), { recursive: true });
+    }
+    const files: Record<string, string> = {
+      "prisma/schema.prisma": "model User {\n  id Int @id\n}\n",
+      "lib/prisma.ts":
+        'import { PrismaClient } from "@prisma/client";\nexport const prisma = new PrismaClient();\n',
+      "db/index.ts":
+        'import { drizzle } from "drizzle-orm/node-postgres";\nimport * as schema from "./schema";\nexport const db = drizzle(process.env.DATABASE_URL!, { schema });\n',
+      "db/schema.ts":
+        'import { pgTable, text } from "drizzle-orm/pg-core";\nexport const accounts = pgTable("accounts", { id: text("id") });\n',
+      "components/prismacall.tsx":
+        '"use client";\nimport { prisma } from "../lib/prisma";\nexport const a = () => prisma.user.findMany();\n',
+      "components/prismacomputed.tsx":
+        '"use client";\nimport { prisma } from "../lib/prisma";\nconst op = "findMany";\nexport const a = () => prisma.user[op]();\n',
+      "components/drizzleselect.tsx":
+        '"use client";\nimport { db } from "../db";\nimport { accounts } from "../db/schema";\nexport const a = () => db.select().from(accounts);\n',
+      "components/drizzlerelational.tsx":
+        '"use client";\nimport { db } from "../db";\nexport const a = () => db.query.accounts.findMany();\n',
+      "components/localtable.tsx":
+        '"use client";\nimport { pgTable, text } from "drizzle-orm/pg-core";\nimport { db } from "../db";\nexport const notes = pgTable("notes", { id: text("id") });\nexport const a = () => db.select().from(notes);\n',
+    };
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-tables",
+      commitSha: "eeeeeee",
+    });
+
+    const tableLink = (name: string) =>
+      ir.edges.find(
+        (e) => e.source === `file:components/${name}.tsx` && e.target.startsWith("table:"),
+      );
+    expect(
+      Object.fromEntries(
+        ["prismacall", "prismacomputed", "drizzleselect", "drizzlerelational", "localtable"].map(
+          (name) => [name, [tableLink(name)?.kind, tableLink(name)?.symbols]],
+        ),
+      ),
+    ).toEqual({
+      prismacall: ["db_query", ["user.findMany"]],
+      prismacomputed: ["db_query", ["user"]],
+      drizzleselect: ["db_query", ["accounts"]],
+      drizzlerelational: ["db_query", ["accounts.findMany"]],
+      localtable: ["db_query", ["notes"]],
+    });
+
+    const calls = (table: string, file: string) => ({
+      how: `calls the database itself on table ${table} (defined in ${file})`,
+      title: "Remove database call",
+      step1: `1. Remove the direct use of table \`${table}\` from`,
+      step4: '4. Confirm no `"use client"` file calls the database itself.',
+    });
+    const uses = (table: string, file: string) => ({
+      how: `uses the database table ${table} (defined in ${file})`,
+      title: "Remove database access",
+      step1: `1. Remove the use of table \`${table}\` from`,
+      step4: '4. Confirm no `"use client"` file uses a database table.',
+    });
+    const expected = {
+      prismacall: calls("User", "prisma/schema.prisma"),
+      prismacomputed: calls("User", "prisma/schema.prisma"),
+      drizzleselect: uses("accounts", "db/schema.ts"),
+      drizzlerelational: calls("accounts", "db/schema.ts"),
+      localtable: uses("notes", "components/localtable.tsx"),
+    };
+    const issues = scoreRepoHealth(ir).issues.filter((i) =>
+      i.title.startsWith("Client file uses a database table"),
+    );
+    const prompts = generateFixPrompts(ir).filter((p) => p.title.startsWith("Remove database"));
+    expect(issues).toHaveLength(5);
+    for (const [name, want] of Object.entries(expected)) {
+      const file = `components/${name}.tsx`;
+      expect(issues.find((i) => i.affectedFiles[0] === file)?.summary).toBe(
+        `"use client" file ${file} ${want.how}. GitTopo counts database tables as server code. To be safe, use database tables only in server code and call that code through a server route or Server Action.`,
+      );
+      const prompt = prompts.find((p) => p.affectedFiles[0] === file);
+      expect(prompt?.title).toBe(`${want.title} from client file ${file}`);
+      const lines = prompt?.prompt.split("\n") ?? [];
+      expect(lines[0]?.replace(/ \(line \d+\)\.$/, "")).toBe(
+        `Fix the client-to-server boundary leak where \`${file}\` (\`"use client"\`) ${want.how}`,
+      );
+      expect(lines.filter((l) => /^[14]\. /.test(l))).toEqual([
+        `${want.step1} \`${file}\`.`,
+        want.step4,
+      ]);
+      expect(prompt?.prompt).not.toMatch(/imports? (the database table|a database table object)/);
+    }
+  });
+
+  it("words every source form of a server-only mark as loading the module", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gittopo-leak-marks-only-"));
+    tempDirs.push(dir);
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "lib"), { recursive: true });
+    await mkdir(path.join(dir, "components"), { recursive: true });
+    const fmt = "export function fmt(region: string) {\n  return region.toUpperCase();\n}\n";
+    const servers: Record<string, string> = {
+      serveronly: `import "server-only";\n${fmt}`,
+      named: `import { readFileSync } from "fs";\nexport const read = () => readFileSync("x");\n${fmt}`,
+      require: `const fs = require("node:fs");\nexport const read = () => fs.readFileSync("x");\n${fmt}`,
+      dynamic: `export const read = async () => (await import("fs")).readFileSync("x");\n${fmt}`,
+      reexport: `export * from "fs";\n${fmt}`,
+    };
+    const files: Record<string, string> = {};
+    for (const [name, body] of Object.entries(servers)) {
+      files[`lib/${name}.ts`] = body;
+      files[`components/${name}.tsx`] =
+        `"use client";\nimport { fmt } from "../lib/${name}";\nexport const a = () => fmt("eu");\n`;
+    }
+    for (const [file, content] of Object.entries(files)) {
+      await writeFile(path.join(dir, file), content, "utf8");
+    }
+    const ir = await analyzeRepository({
+      rootDir: dir,
+      owner: "acme",
+      name: "leak-marks-only",
+      commitSha: "eeeeeee",
+    });
+
+    const mark =
+      'has a server-only mark (it loads "server-only" or one of the Node.js built-in modules GitTopo counts as server only, such as fs or net).';
+    const issues = scoreRepoHealth(ir).issues.filter((i) => i.category === "boundary_leak");
+    const prompts = generateFixPrompts(ir);
+    for (const name of Object.keys(servers)) {
+      const file = `components/${name}.tsx`;
+      expect(ir.nodes.find((n) => n.id === `file:lib/${name}.ts`)?.serverOnly).toBe(true);
+      expect(issues.find((i) => i.affectedFiles[0] === file)?.summary).toBe(
+        `"use client" file ${file} imports lib/${name}.ts, which holds server code: it ${mark} Names in its imports of lib/${name}.ts: fmt. GitTopo reads the source and does not run the build, so it cannot tell whether a build keeps that server code out of the browser. To be safe, keep the server code in a file that no "use client" file imports or loads; if the imported code runs server code itself, call it through a server route or Server Action instead.`,
+      );
+      expect(prompts.find((p) => p.affectedFiles[0] === file)?.prompt.split("\n")).toContain(
+        `- \`lib/${name}.ts\` holds server code: it ${mark}`,
+      );
+    }
   });
 
   it("follows the compiler settings for kept value imports and reports a client that uses a database driver", async () => {

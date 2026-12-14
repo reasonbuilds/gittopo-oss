@@ -35,7 +35,7 @@ inputs:
     required: false
     default: "false"
   fail-on-leaks:
-    description: "Fail the step when GitTopo confirms that client code uses server code."
+    description: "Fail the step when GitTopo finds client code that uses server code."
     required: false
     default: "false"
   fail-on-upload-error:

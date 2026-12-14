@@ -1303,9 +1303,11 @@ function pointerPart(key: string): string {
 
 /** An object keyed by whole numbers, such as hopBreakdown, which is a list of its entries in key order. */
 function isNumberedMap(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const keys = Object.keys(value);
-  return keys.length > 0 && keys.every((key) => /^(?:0|[1-9]\d*)$/.test(key));
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).every((key) => /^\d+$/.test(key))
+  );
 }
 
 function longestList(value: unknown): number {

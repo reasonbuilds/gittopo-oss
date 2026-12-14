@@ -269,6 +269,23 @@ describe("answers within the output budget", () => {
     expect(shown).toBeGreaterThan(0);
     expect(bytesOf(sent) + bytesOf(JSON.stringify(name)) + 1).toBeGreaterThan(800);
     expect(serializeCompactToolOutput(answer, {}, bytesOf(sent))).toBe(sent);
+    const steps = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [String(i + 1), name]));
+    const stepsSent = serializeCompactToolOutput({ steps }, {}, 800);
+    const stepsShown = Object.keys(JSON.parse(stepsSent).steps).length;
+    expect(stepsShown).toBeGreaterThan(0);
+    expect(bytesOf(stepsSent) + bytesOf(`"200":${JSON.stringify(name)}`) + 1).toBeGreaterThan(800);
+  });
+
+  it("shortens an object keyed by numbers alone as a list, and keeps every key of any other object", () => {
+    const record = {
+      "1": "first",
+      ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`field${i}`, i])),
+    };
+    const answer = { record, names: Array.from({ length: 300 }, (_, i) => `name${i}`) };
+    const sent = JSON.parse(serializeCompactToolOutput(answer, {}, 1000));
+    expect(sent.names.length).toBeGreaterThan(0);
+    expect(sent.names.length).toBeLessThan(Object.keys(record).length);
+    expect(sent.record).toEqual(record);
   });
 
   it("gives back every list of a shortened answer, lists inside the entries of a page too", async () => {

@@ -500,6 +500,7 @@ export async function analyzeRepositoryWithCoverage(
         : {}),
       ...(classification.isUtility ? { isUtility: true } : {}),
       ...(hasServerOnlyMark ? { serverOnly: true } : {}),
+      ...(classification.testFile ? { testFile: true } : {}),
       ...(envSummary ? { summary: envSummary } : {}),
     };
 

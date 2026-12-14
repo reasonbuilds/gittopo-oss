@@ -5636,6 +5636,15 @@ var DATA_PATH_RE = /(^|\/)(?:db|database|prisma|drizzle)\//i;
 var PRISMA_FILE_RE = /(^|\/)prisma\.(?:t|j)s$/i;
 var SERVICE_PATH_RE = /(^|\/)(?:services?|lib|server|domain|core|api)\//i;
 var COMPONENT_PATH_RE = /(^|\/)components\//i;
+var TEST_FILE_NAME_RE = /^.+\.(?:test|spec)\.[^/]+$/;
+function isTestFilePath(filePath) {
+  const segments = filePath.split("/");
+  const fileName = segments[segments.length - 1] ?? "";
+  const inTestsFolder = segments.slice(0, -1).includes("__tests__");
+  if (!TEST_FILE_NAME_RE.test(fileName) && !inTestsFolder)
+    return false;
+  return !isServedByNextjs(filePath);
+}
 function slugify(raw) {
   const cleaned = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return cleaned || "core";
@@ -5852,6 +5861,7 @@ function classifyCodeFile(mod, isPureBarrel) {
     appId,
     domainId: `domain:${domainSlug}`,
     ...isUtility ? { isUtility: true } : {},
+    ...isTestFilePath(filePath) ? { testFile: true } : {},
     ...apiRoutePattern ? { apiRoutePattern } : {}
   };
 }
@@ -8917,7 +8927,8 @@ function redactGraphIR(ir, saltOverride, nodeIdMap = /* @__PURE__ */ new Map()) 
         id: redactedId,
         label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
         filePath: redactedPath,
-        exportedSymbols: node.exportedSymbols.map(hashSymbol)
+        exportedSymbols: node.exportedSymbols.map(hashSymbol),
+        ...isTestMaterialPath(node.filePath ?? "") ? { testMaterial: true } : {}
       };
     }
     nodeIdMap.set(node.id, node.id);
@@ -11126,6 +11137,7 @@ async function analyzeRepositoryWithCoverage(options) {
       ...classification.kind === "api_route" && mod.httpMethods.length > 0 ? { httpMethods: mod.httpMethods } : {},
       ...classification.isUtility ? { isUtility: true } : {},
       ...hasServerOnlyMark ? { serverOnly: true } : {},
+      ...classification.testFile ? { testFile: true } : {},
       ...envSummary ? { summary: envSummary } : {}
     };
     nodeMap.set(nodeId, node);

@@ -1,6 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
-import type { GraphEdge, GraphIR, GraphNode } from "@gittopo/graph-ir";
+import {
+  type GraphEdge,
+  type GraphIR,
+  type GraphNode,
+  isTestMaterialPath,
+} from "@gittopo/graph-ir";
 
 function sha256Hex(salt: string, namespace: string, value: string, length: number): string {
   return createHash("sha256")
@@ -34,6 +39,7 @@ export function redactGraphIR(
         label: isFileNode ? `${pathHash.slice(0, 12)}${ext}` : node.label,
         filePath: redactedPath,
         exportedSymbols: node.exportedSymbols.map(hashSymbol),
+        ...(isTestMaterialPath(node.filePath ?? "") ? { testMaterial: true } : {}),
       };
     }
 

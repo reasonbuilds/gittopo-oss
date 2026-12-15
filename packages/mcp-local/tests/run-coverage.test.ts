@@ -15,10 +15,11 @@ import {
 
 const NOTICES = [
   "Folders not read (listed in .gitignore, or tool folders such as node_modules): 1.",
-  "  Folders not read because .gitignore lists them: generated",
   "Code files with a syntax error, read only in part: 1.",
   "Outside packages that match no known service and get no link: 1.",
 ];
+
+const NAMES = { ignoredFolders: ["generated"] };
 
 let repo: string;
 let ir: GraphIR;
@@ -66,12 +67,13 @@ const CALLS = [
 ];
 
 describe("what a run did not read, in every tool answer", () => {
-  it("states the counts of the run this server just made", async () => {
+  it("states the counts of the run this server just made, and names the folders apart", async () => {
     const client = await connect({ ir, coverage });
     for (const call of CALLS) {
       const result = await client.callTool(call);
       const text = (result.content as Array<{ text: string }>)[0]?.text ?? "";
       expect(JSON.parse(text).coverageNotices, call.name).toEqual(NOTICES);
+      expect(JSON.parse(text).namesNotRead, call.name).toEqual(NAMES);
     }
   });
 
@@ -88,7 +90,7 @@ describe("what a run did not read, in every tool answer", () => {
       { changed_files: ["lib/billing.ts"], base_ir: base },
     );
     expect(answer).toMatchObject({
-      coverageNotices: [NOTICES[0], NOTICES[2], NOTICES[3]],
+      coverageNotices: NOTICES,
       baseCoverageNotices: [
         "Files not read because they are not TypeScript, JavaScript, SQL or Prisma files: 4.",
       ],
@@ -113,10 +115,14 @@ describe("what a run did not read, in every tool answer", () => {
   });
 
   it("keeps the counts when an answer is cut to fit", () => {
-    const output = JSON.parse(
-      serializeCompactToolOutput({ coverageNotices: NOTICES, filler: "x".repeat(9000) }, 1200),
+    const text = serializeCompactToolOutput(
+      { coverageNotices: NOTICES, filler: Array.from({ length: 300 }, () => "x".repeat(30)) },
+      {},
+      1200,
     );
-    expect(output.truncated).toBe(true);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(1200);
+    const output = JSON.parse(text);
+    expect(output.shortened.lists[0]).toMatchObject({ list: "/filler", total: 300 });
     expect(output.coverageNotices).toEqual(NOTICES);
   });
 

@@ -124,17 +124,17 @@ describe("file limit notice in every tool answer", () => {
 });
 
 describe("compact output keeps the file limit notice", () => {
-  it("keeps the notice outside the cut preview", () => {
+  it("keeps the notice whole when a list of the answer is shortened", () => {
     const payload = {
       fileLimitNotice: LIVE_NOTICE,
       baseFileLimitNotice: UNKNOWN_NOTICE,
-      data: 'x"y\\'.repeat(5_000),
+      data: Array.from({ length: 5_000 }, () => 'x"y\\'),
     };
-    for (const maxChars of [400, 1000, 7600]) {
-      const compacted = serializeCompactToolOutput(payload, maxChars);
-      expect(compacted.length).toBeLessThanOrEqual(maxChars);
+    for (const maxBytes of [700, 1000, 5000]) {
+      const compacted = serializeCompactToolOutput(payload, {}, maxBytes);
+      expect(Buffer.byteLength(compacted, "utf8")).toBeLessThanOrEqual(maxBytes);
       const parsed = JSON.parse(compacted);
-      expect(parsed.truncated).toBe(true);
+      expect(parsed.shortened.lists[0]).toMatchObject({ list: "/data", total: 5_000 });
       expect(parsed.fileLimitNotice).toBe(LIVE_NOTICE);
       expect(parsed.baseFileLimitNotice).toBe(UNKNOWN_NOTICE);
     }
@@ -148,16 +148,22 @@ describe("compact output keeps the file limit notice", () => {
       commitSha: "abcdef1234567890",
     });
     const answer = getArchitectureOverview({ ir: truncatedCopy(ir), droppedCodeFiles: 7 });
-    const compacted = serializeCompactToolOutput(answer, 600);
-    expect(compacted.length).toBeLessThanOrEqual(600);
-    expect(JSON.parse(compacted)).toMatchObject({ truncated: true, fileLimitNotice: LIVE_NOTICE });
+    const compacted = serializeCompactToolOutput(answer, {}, 1200);
+    expect(JSON.stringify(answer).length).toBeGreaterThan(1200);
+    expect(Buffer.byteLength(compacted, "utf8")).toBeLessThanOrEqual(1200);
+    expect(JSON.parse(compacted)).toMatchObject({ fileLimitNotice: LIVE_NOTICE });
+    expect(JSON.parse(compacted).shortened.lists.length).toBeGreaterThan(0);
   });
 
   it("leaves output without a notice unchanged", () => {
-    const compacted = serializeCompactToolOutput({ data: "x".repeat(20_000) }, 1000);
-    expect(compacted.length).toBeLessThanOrEqual(1000);
+    const compacted = serializeCompactToolOutput(
+      { data: Array.from({ length: 1_000 }, () => "x".repeat(20)) },
+      {},
+      1000,
+    );
+    expect(Buffer.byteLength(compacted, "utf8")).toBeLessThanOrEqual(1000);
     expect(JSON.parse(compacted)).not.toHaveProperty("fileLimitNotice");
-    expect(JSON.parse(compacted).preview).toHaveLength(918);
+    expect(Object.keys(JSON.parse(compacted))).toEqual(["shortened", "data"]);
   });
 });
 

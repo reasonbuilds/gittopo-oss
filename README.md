@@ -107,7 +107,7 @@ If Node runs out of JavaScript heap, it stops and prints a diagnostic containing
 
 ## MCP Setup for Coding Agents
 
-Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. The GitTopo tool server runs locally over `stdio` and caps every tool response for clean context budgets. It uses the build from [Command Line Tool](#command-line-tool), so build that first.
+Give Claude Code, Codex, or MCP agents deterministic architectural awareness instead of grepping blindly across hundreds of files. The GitTopo tool server runs locally over `stdio`. Every answer is valid JSON of at most 10,000 bytes, unless one entry or notice alone is longer. That keeps it inside 10,000 tokens, the smallest answer limit that Claude Code and Codex document. When a list does not fit, the answer gives its total and the arguments that ask for the rest. An error is sent as JSON too. When the run did not read some files or folders, every answer and every page says how many, and the first answer names them in `namesNotRead`. It uses the build from [Command Line Tool](#command-line-tool), so build that first.
 
 ### Claude Code
 
@@ -163,7 +163,7 @@ Add to your Antigravity MCP config (`~/.gemini/antigravity/mcp_config.json`):
 | `get_blast_radius` | N-hop impacted routes, API endpoints, server actions, DB tables, SDKs, and risk level for target files |
 | `trace_path` | Shortest directed BFS dependency path between any two files, routes, tables, or SDKs with imported symbols |
 | `get_pr_architecture_diff` | Full GraphIR diff or blast-radius report for PR changed files, introduced cycles, and new cross-domain edges |
-| `check_boundary_health` | Tarjan SCC circular dependencies, `'use client'` → server/DB leaks, and top 10 highest-coupling nodes |
+| `check_boundary_health` | Tarjan SCC circular dependencies, `'use client'` → server/DB leaks, and every linked node, most links first |
 
 ---
 
